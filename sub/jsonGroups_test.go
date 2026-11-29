@@ -1,0 +1,314 @@
+package sub
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/shenaba/2s-ui/database"
+	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/service"
+	"gorm.io/gorm"
+)
+
+// setSubJsonExt stores the JSON template as it is, past the checks at save.
+func setSubJsonExt(t *testing.T, template string) {
+	t.Helper()
+	db := database.GetDB()
+	if err := db.Where("key = ?", "subJsonExt").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Setting{Key: "subJsonExt", Value: template}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// saveSubJsonExt goes through the settings save, checks included.
+func saveSubJsonExt(t *testing.T, template string) error {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"subJsonExt": template})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		return (&service.SettingService{}).Save(tx, payload)
+	})
+}
+
+func seedEmptyClient(t *testing.T, subId string) {
+	t.Helper()
+	if err := database.GetDB().Create(&model.Client{
+		Name: subId, Enable: true, Config: json.RawMessage(`{}`),
+		Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type subOutbound struct {
+	Type     string   `json:"type"`
+	Tag      string   `json:"tag"`
+	Members  []string `json:"outbounds"`
+	Default  string   `json:"default"`
+	Interval string   `json:"interval"`
+	Filter   *string  `json:"filter"`
+}
+
+func subJson(t *testing.T, subId string) (string, map[string]subOutbound, map[string]interface{}) {
+	t.Helper()
+	raw, _, err := (&JsonService{}).GetJson(subId, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Outbounds []subOutbound          `json:"outbounds"`
+		Route     map[string]interface{} `json:"route"`
+	}
+	if err := json.Unmarshal([]byte(*raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	byTag := make(map[string]subOutbound, len(doc.Outbounds))
+	for _, outbound := range doc.Outbounds {
+		if _, dup := byTag[outbound.Tag]; dup {
+			t.Fatalf("duplicate outbound tag %q\n%s", outbound.Tag, *raw)
+		}
+		byTag[outbound.Tag] = outbound
+	}
+	return *raw, byTag, doc.Route
+}
+
+const groupsTemplate = `{
+	"outbound_groups": [
+		{"type":"selector","tag":"手动","outbounds":["自动","direct","all"],"default":"multi-in-us"},
+		{"type":"urltest","tag":"自动","outbounds":["ALL"],"interval":"10m"},
+		{"type":"selector","tag":"日本","filter":"-jp$"},
+		{"type":"selector","tag":"测速","outbounds":["auto","direct"]},
+		{"type":"selector","tag":"缺失","outbounds":["all","direct","direct"],"default":"nowhere"}
+	],
+	"rules": [{"action":"route","domain_suffix":["example.org"],"outbound":"日本"}],
+	"final": "手动"
+}`
+
+// The groups are expanded the way the Clash template's are: "all" (any case)
+// is every route, a filter adds the routes it matches, and neither key reaches
+// the subscriber's sing-box.
+func TestJsonOutboundGroupsExpand(t *testing.T) {
+	setupSubDB(t)
+	seedMultiAddrClient(t, "multi", `[{"server":"192.0.2.1","server_port":443,"remark":"-jp"},
+		{"server":"192.0.2.2","server_port":443,"remark":"-us"}]`)
+	setSubJsonExt(t, groupsTemplate)
+
+	raw, outbounds, route := subJson(t, "multi")
+	nodes := []string{"multi-in-jp", "multi-in-us"}
+	for tag, want := range map[string]subOutbound{
+		"手动": {Type: "selector", Members: append([]string{"自动", "direct"}, nodes...), Default: "multi-in-us"},
+		"自动": {Type: "urltest", Members: nodes, Interval: "10m"},
+		"日本": {Type: "selector", Members: []string{"multi-in-jp"}},
+		"测速": {Type: "selector", Members: []string{"auto", "direct"}},
+		// A default naming a route this subscriber lacks is left out:
+		// sing-box refuses a default outside the group.
+		"缺失": {Type: "selector", Members: append(append([]string{}, nodes...), "direct")},
+	} {
+		got := outbounds[tag]
+		if got.Filter != nil {
+			t.Errorf("%s: filter must not reach sing-box", tag)
+		}
+		got.Tag, got.Filter = "", nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: want %+v, got %+v", tag, want, got)
+		}
+	}
+	if route["final"] != "手动" {
+		t.Errorf("route.final: want the group, got %v", route["final"])
+	}
+	buildSingBox(t, raw)
+}
+
+// A subscriber with no routes still gets every group, or the rules naming them
+// would fail the config: a group left with nothing becomes a selector over
+// direct, and "auto" -- not built without routes -- is skipped.
+func TestJsonOutboundGroupsWithoutRoutes(t *testing.T) {
+	setupSubDB(t)
+	seedEmptyClient(t, "empty")
+	setSubJsonExt(t, groupsTemplate)
+
+	raw, outbounds, _ := subJson(t, "empty")
+	for tag, want := range map[string]subOutbound{
+		"手动": {Type: "selector", Members: []string{"自动", "direct"}},
+		"自动": {Type: "selector", Members: []string{"direct"}},
+		"日本": {Type: "selector", Members: []string{"direct"}},
+		"测速": {Type: "selector", Members: []string{"direct"}},
+		"缺失": {Type: "selector", Members: []string{"direct"}},
+	} {
+		got := outbounds[tag]
+		got.Tag = ""
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: want %+v, got %+v", tag, want, got)
+		}
+	}
+	buildSingBox(t, raw)
+}
+
+// A route named like a group is renamed, as one named like "proxy" is: two
+// outbounds on one tag would cost the subscriber the whole config.
+func TestJsonOutboundGroupTagRenamesRoute(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "local", "")
+	setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"v6-in","outbounds":["all"]}]}`)
+
+	raw, outbounds, _ := subJson(t, "local")
+	if outbounds["v6-in-2"].Type != "vless" {
+		t.Fatalf("the route should have been renamed v6-in-2\n%s", raw)
+	}
+	if got := outbounds["v6-in"]; got.Type != "selector" || !reflect.DeepEqual(got.Members, []string{"v6-in-2"}) {
+		t.Errorf("the group should hold the renamed route, got %+v", got)
+	}
+	buildSingBox(t, raw)
+}
+
+// A bad group in a stored template has no partial answer -- rules name the
+// groups -- so the fetch fails and says why.
+func TestJsonOutboundGroupsStoredInvalid(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "local", "")
+	setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"proxy","outbounds":["direct"]}]}`)
+	if _, _, err := (&JsonService{}).GetJson("local", "json"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("want the reserved tag reported, got %v", err)
+	}
+}
+
+func TestSubJsonExtSaveChecks(t *testing.T) {
+	setupSubDB(t)
+	setSubJsonExt(t, `{}`)
+	for name, template := range map[string]string{
+		"not an object":        `[]`,
+		"groups not an array":  `{"outbound_groups":{}}`,
+		"group not an object":  `{"outbound_groups":["proxy"]}`,
+		"no tag":               `{"outbound_groups":[{"type":"selector","outbounds":["direct"]}]}`,
+		"reserved tag":         `{"outbound_groups":[{"type":"selector","tag":"auto","outbounds":["direct"]}]}`,
+		"reserved keyword":     `{"outbound_groups":[{"type":"selector","tag":"All","outbounds":["direct"]}]}`,
+		"member names a route": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["v6-in","direct"]}]}`,
+		"misspelt group":       `{"outbound_groups":[{"type":"selector","tag":"自动","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["自动选泽"]}]}`,
+		"default not a member": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["direct"],"default":"proxy"}]}`,
+		// With all or a filter a default may be a route, but not a group or an
+		// injected tag left out of the members, nor a near miss of one.
+		"default unlisted group":       `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["all"],"default":"a"}]}`,
+		"default in other case":        `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"Direct"}]}`,
+		"default outside filter":       `{"outbound_groups":[{"type":"selector","tag":"g","filter":"-jp$","default":"multi-in-us"}]}`,
+		"resolver names nothing":       `{"default_domain_resolver":"dns"}`,
+		"resolver names a gone server": `{"dns":{"servers":[{"type":"local","tag":"local"}]},"default_domain_resolver":{"server":"dns","strategy":"ipv4_only"}}`,
+		"duplicate tag":                `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["direct"]},{"type":"urltest","tag":"g","outbounds":["all"]}]}`,
+		"unknown type":                 `{"outbound_groups":[{"type":"loadbalance","tag":"g","outbounds":["direct"]}]}`,
+		"unknown option":               `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["direct"],"use":["x"]}]}`,
+		"urltest default":              `{"outbound_groups":[{"type":"urltest","tag":"g","outbounds":["all"],"default":"direct"}]}`,
+		"no members, no filter":        `{"outbound_groups":[{"type":"selector","tag":"g"}]}`,
+		"empty member":                 `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":[""]}]}`,
+		"bad filter":                   `{"outbound_groups":[{"type":"selector","tag":"g","filter":"(jp"}]}`,
+		"cycle":                        `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["b"]},{"type":"selector","tag":"b","outbounds":["a"]}]}`,
+		"self":                         `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["a","direct"]}]}`,
+		"resolver type":                `{"default_domain_resolver":true}`,
+		"resolver no server":           `{"default_domain_resolver":{"strategy":"ipv4_only"}}`,
+		"resolver strategy":            `{"default_domain_resolver":{"server":"dns","strategy":"fastest"}}`,
+		"resolver typo":                `{"default_domain_resolver":{"server":"dns","stratgy":"ipv4_only"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := saveSubJsonExt(t, template)
+			if err == nil {
+				t.Fatal("the save should have been refused")
+			}
+			t.Log(err)
+		})
+	}
+	for name, template := range map[string]string{
+		"empty":           ``,
+		"groups":          groupsTemplate,
+		"resolver tag":    `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":"dns"}`,
+		"resolver object": `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":{"server":"dns","strategy":"ipv4_only","timeout":"5s"}}`,
+		"default a route": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"some-route"}]}`,
+		// Tags are case-sensitive: only "all" is matched in any case.
+		"tag in other case": `{"outbound_groups":[{"type":"selector","tag":"Direct","outbounds":["direct","proxy"]}]}`,
+		"route by filter":   `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^v6-in$","default":"v6-in"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := saveSubJsonExt(t, template); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// The object form of default_domain_resolver used to be dropped, which put
+// dial fields back on dns.final.
+func TestJsonDomainResolverObject(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "local", "")
+	setSubJsonExt(t, `{
+		"dns": {"servers": [
+			{"type":"udp","tag":"dns-proxy","server":"8.8.8.8"},
+			{"type":"udp","tag":"dns-direct","server":"223.5.5.5"}
+		], "final": "dns-proxy"},
+		"default_domain_resolver": {"server":"dns-direct","strategy":"ipv4_only"}
+	}`)
+	raw, _, route := subJson(t, "local")
+	want := map[string]interface{}{"server": "dns-direct", "strategy": "ipv4_only"}
+	if !reflect.DeepEqual(route["default_domain_resolver"], want) {
+		t.Errorf("want %v, got %v", want, route["default_domain_resolver"])
+	}
+	buildSingBox(t, raw)
+}
+
+// A stored resolver sing-box would refuse -- written before the check, or left
+// behind when the dns section went -- falls back to what a template with none
+// gets, rather than failing every fetch.
+func TestJsonDomainResolverStoredInvalid(t *testing.T) {
+	const twoServers = `"dns": {"servers": [
+		{"type":"udp","tag":"dns-proxy","server":"8.8.8.8"},
+		{"type":"udp","tag":"dns-direct","server":"223.5.5.5"}
+	], "final": "dns-proxy"}`
+	for name, expect := range map[string]struct {
+		template string
+		want     interface{}
+	}{
+		"object without server": {`{` + twoServers + `, "default_domain_resolver": {"strategy":"ipv4_only"}}`, "dns-proxy"},
+		"server gone":           {`{` + twoServers + `, "default_domain_resolver": "dns-gone"}`, "dns-proxy"},
+		// What turning the settings page's DNS switch off used to leave.
+		"dns section gone": {`{"default_domain_resolver": {"server":"dns-direct","strategy":"ipv4_only"}}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupSubDB(t)
+			seedLocalIPv6Client(t, "local", "")
+			setSubJsonExt(t, expect.template)
+			raw, _, route := subJson(t, "local")
+			if route["default_domain_resolver"] != expect.want {
+				t.Errorf("want %v, got %v", expect.want, route["default_domain_resolver"])
+			}
+			buildSingBox(t, raw)
+		})
+	}
+}
+
+// The settings page sends every key on every save, and keeps a stored template
+// it cannot parse as it is: one written before these checks must not block a
+// save that does not touch it -- re-indented by the page, or not at all.
+func TestSubJsonExtUnchangedIsNotChecked(t *testing.T) {
+	setupSubDB(t)
+	for name, stored := range map[string]struct{ stored, sent string }{
+		"bad JSON, as it is": {`{bad`, `{bad`},
+		"bad object, re-indented": {`{"default_domain_resolver":{"strategy":"ipv4_only"}}`,
+			"{\n  \"default_domain_resolver\": {\n    \"strategy\": \"ipv4_only\"\n  }\n}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setSubJsonExt(t, stored.stored)
+			if err := saveSubJsonExt(t, stored.sent); err != nil {
+				t.Fatalf("an unchanged template must not be checked: %v", err)
+			}
+			if err := saveSubJsonExt(t, stored.sent+" "); err != nil {
+				t.Fatalf("surrounding whitespace is not a change: %v", err)
+			}
+			if err := saveSubJsonExt(t, `{"default_domain_resolver":true}`); err == nil {
+				t.Fatal("a changed template must still be checked")
+			}
+		})
+	}
+}

@@ -1408,6 +1408,9 @@ const enableDns = computed({
       subJsonExt.value.rules.unshift({ protocol: "dns", action: "hijack-dns" })
     } else {
       delete subJsonExt.value.dns
+      // It names one of the servers just removed: sing-box would refuse the
+      // whole config, and the save refuses the template.
+      delete subJsonExt.value.default_domain_resolver
       const newRules = subJsonExt.value?.rules?.filter((r: any) => r.protocol != "dns") ?? []
       if (newRules.length >= 0) subJsonExt.value.rules = newRules
       if (rules.value?.length == 0) delete subJsonExt.value.rules
@@ -1442,11 +1445,19 @@ const setDnsType = (server: any, t: string) => {
 
 const dnsTags = computed((): string[] => dns.value?.servers?.map((d: any) => d.tag) ?? [])
 
+// default_domain_resolver is a server tag or an object { server, strategy, ... }.
+// The select only picks the server: written in the editor as an object, the
+// other options are kept when the server changes.
 const defaultResolver = computed({
-  get: (): string => subJsonExt.value?.default_domain_resolver ?? '',
+  get: (): string => {
+    const r = subJsonExt.value?.default_domain_resolver
+    return (typeof r == 'object' && r != null ? r.server : r) ?? ''
+  },
   set: (v: string) => {
-    if (v) subJsonExt.value.default_domain_resolver = v
-    else delete subJsonExt.value.default_domain_resolver
+    const r = subJsonExt.value.default_domain_resolver
+    if (!v) delete subJsonExt.value.default_domain_resolver
+    else if (typeof r == 'object' && r != null) subJsonExt.value.default_domain_resolver = { ...r, server: v }
+    else subJsonExt.value.default_domain_resolver = v
   }
 })
 

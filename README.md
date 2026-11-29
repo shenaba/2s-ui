@@ -94,6 +94,33 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 [API-Documentation Wiki](https://github.com/shenaba/2s-ui/wiki/API-Documentation)
 
+## sing-box subscription groups
+
+The JSON subscription template (Settings → JSON subscription) takes a top-level `outbound_groups`: sing-box `selector` / `urltest` groups added to `?format=json` subscriptions, which `rules` and `final` can route to. Members work as in the Clash template's `proxy-groups`, expanded per subscriber by the panel.
+
+<details>
+  <summary>Members and an example</summary>
+
+- `all` (any case) is every route of that subscriber. Unlike in the Clash template, no switch is needed: `all` is always expanded;
+- `filter` is a regex, and the routes it matches are added after the members. To pick one route, write `^its tag$`;
+- any other member must be another group or `proxy`, `auto` or `direct`, and a misspelt one is refused at save. Route tags differ per subscriber, so routes cannot be named as members;
+- a `default` naming a route the subscriber does not have is left out, and `auto` is skipped for a subscriber with no routes.
+
+```json
+{
+  "outbound_groups": [
+    { "type": "urltest", "tag": "Auto select", "outbounds": ["all"], "interval": "10m" },
+    { "type": "selector", "tag": "Japan", "filter": "Japan|JP" },
+    { "type": "selector", "tag": "Video", "outbounds": ["Auto select", "Japan", "direct"], "default": "Auto select" }
+  ],
+  "rules": [{ "action": "route", "domain_suffix": ["youtube.com"], "outbound": "Video" }]
+}
+```
+
+A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be group tags; a route named like a group is renamed.
+
+</details>
+
 ## Default Installation Information
 
 | | Default |

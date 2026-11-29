@@ -84,6 +84,33 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 [API Documentation Wiki](https://github.com/shenaba/2s-ui/wiki/API-Documentation)
 
+## sing-box 订阅分组
+
+「设置 → JSON 订阅」的模板里可以写顶层 `outbound_groups`，为 `?format=json` 订阅添加 sing-box 的 `selector` / `urltest` 分组，`rules` 的 `outbound` 和 `final` 可以指向这些组。成员写法与 Clash 模板的 `proxy-groups` 一致，由面板按每个订阅者展开。
+
+<details>
+  <summary>成员写法与示例</summary>
+
+- `all`（不区分大小写）展开为该订阅者的全部节点。与 Clash 模板不同，这里不需要打开开关，`all` 总会展开；
+- `filter` 是正则，匹配到的节点追加到成员之后。要选单个节点，写 `^节点名$`；
+- 其余成员只能是其他分组或 `proxy`、`auto`、`direct`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
+- `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`。
+
+```json
+{
+  "outbound_groups": [
+    { "type": "urltest", "tag": "自动选择", "outbounds": ["all"], "interval": "10m" },
+    { "type": "selector", "tag": "日本", "filter": "日本|JP" },
+    { "type": "selector", "tag": "视频", "outbounds": ["自动选择", "日本", "direct"], "default": "自动选择" }
+  ],
+  "rules": [{ "action": "route", "domain_suffix": ["youtube.com"], "outbound": "视频" }]
+}
+```
+
+展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。
+
+</details>
+
 ## 默认安装信息
 
 | | 默认值 |

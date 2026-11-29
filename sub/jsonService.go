@@ -8,6 +8,7 @@ import (
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service"
 	"github.com/shenaba/2s-ui/util"
 )
@@ -67,11 +68,24 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	extOutbounds, extTags := j.LinkService.GetExternalOutbounds(&client.Links)
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
-	uniqueOutboundTags(*outbounds, *outTags, defaultOutboundTags...)
+
+	template, err := j.template()
+	if err != nil {
+		return nil, nil, err
+	}
+	groups, err := templateOutboundGroups(template)
+	if err != nil {
+		return nil, nil, err
+	}
+	reserved := append(append([]string{}, defaultOutboundTags...), groupTags(groups)...)
+	uniqueOutboundTags(*outbounds, *outTags, reserved...)
 	resolveDetours(*outbounds, links)
 
 	members := groupMembers(*outTags, links)
 	j.addDefaultOutbounds(outbounds, &members)
+	// Before addOthers: addHTTPClients looks route.final up among the
+	// outbounds, and a template's final may well be one of these groups.
+	*outbounds = appendOutboundGroups(*outbounds, groups, members)
 
 	err = json.Unmarshal([]byte(defaultJson), &jsonConfig)
 	if err != nil {
@@ -88,7 +102,7 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	// their operator's routing had silently gone missing. Failing the fetch
 	// says so instead, and the operator finds out from the first client that
 	// cannot refresh rather than never.
-	if err = j.addOthers(&jsonConfig, *outbounds); err != nil {
+	if err = j.addOthers(&jsonConfig, *outbounds, template); err != nil {
 		return nil, nil, err
 	}
 	// After addOthers: the inbounds and the rules are final only now.
@@ -662,7 +676,20 @@ func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, o
 	*outbounds = append(outbound, *outbounds...)
 }
 
-func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}) error {
+// template is the operator's subJsonExt, parsed; nil when there is none.
+func (j *JsonService) template() (map[string]interface{}, error) {
+	raw, err := j.SettingService.GetSubJsonExt()
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var template map[string]interface{}
+	if err = json.Unmarshal([]byte(raw), &template); err != nil {
+		return nil, err
+	}
+	return template, nil
+}
+
+func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}) error {
 	// Default routing rules, used only when the template doesn't define its own.
 	// When the template provides `rules`, they are used verbatim so the user has
 	// full control over ordering (e.g. rules before sniff) and which rules exist.
@@ -687,18 +714,9 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 		"rules":                 defaultRules,
 	}
 
-	othersStr, err := j.SettingService.GetSubJsonExt()
-	if err != nil {
-		return err
-	}
-	if len(othersStr) == 0 {
+	if othersJson == nil {
 		(*jsonConfig)["route"] = route
 		return nil
-	}
-	var othersJson map[string]interface{}
-	err = json.Unmarshal([]byte(othersStr), &othersJson)
-	if err != nil {
-		return err
 	}
 	if _, ok := othersJson["log"]; ok {
 		(*jsonConfig)["log"] = othersJson["log"]
@@ -724,20 +742,39 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 	if settingRules, ok := othersJson["rules"].([]interface{}); ok {
 		route["rules"] = settingRules
 	}
-	if defaultDomainResolver, ok := othersJson["default_domain_resolver"].(string); ok && defaultDomainResolver != "" {
-		route["default_domain_resolver"] = defaultDomainResolver
-	} else if fallback := fallbackDomainResolver(othersJson); fallback != "" {
-		// With more than one DNS server and no resolver named for dial fields,
-		// sing-box has to guess which one resolves outbound server domains and
-		// reports the guess as deprecated. The template's final server is the
-		// one it would have to fall back to anyway.
-		route["default_domain_resolver"] = fallback
+	if resolver := domainResolver(othersJson); resolver != nil {
+		route["default_domain_resolver"] = resolver
 	}
 	if v, ok := othersJson["override_android_vpn"]; ok {
 		route["override_android_vpn"] = v
 	}
 	(*jsonConfig)["route"] = route
 
+	return nil
+}
+
+// domainResolver is route.default_domain_resolver for the template: its own,
+// as a tag or as an object with options such as strategy, or else the
+// fallback below; nil for none.
+//
+// A stored one sing-box would refuse -- an object the old code ignored, a
+// server the dns section no longer has -- can predate the check at save, so it
+// is skipped with a warning rather than failing every fetch: the fallback is
+// what a subscription with no resolver gets.
+func domainResolver(othersJson map[string]interface{}) interface{} {
+	resolver, err := service.ParseSubDomainResolver(othersJson)
+	if err != nil {
+		logger.Warning("sub: ignoring the template's default_domain_resolver: ", err)
+	} else if resolver != nil {
+		return resolver
+	}
+	// With more than one DNS server and no resolver named for dial fields,
+	// sing-box has to guess which one resolves outbound server domains and
+	// reports the guess as deprecated. The template's final server is the
+	// one it would have to fall back to anyway.
+	if fallback := fallbackDomainResolver(othersJson); fallback != "" {
+		return fallback
+	}
 	return nil
 }
 
