@@ -718,16 +718,10 @@ func parseNaiveLink(u *url.URL, i int) (*map[string]interface{}, string, error) 
 			tls["server_name"] = peer
 		}
 	}
-	if insecure := query.Get("insecure"); insecure == "1" || insecure == "true" {
-		if tls, ok := naive["tls"].(map[string]interface{}); ok {
-			tls["insecure"] = true
-		}
-	}
-	if alpn := query.Get("alpn"); alpn != "" {
-		if tls, ok := naive["tls"].(map[string]interface{}); ok {
-			tls["alpn"] = strings.Split(alpn, ",")
-		}
-	}
+	// insecure= and alpn= are not carried over: sing-box's naive outbound
+	// refuses to be built with either (StripNaiveTls), so honouring them
+	// produced an outbound that could not start, and in a JSON subscription
+	// a config the client refused outright.
 	if u.Scheme == "naive+quic" {
 		naive["quic"] = true
 	}

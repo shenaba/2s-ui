@@ -1007,10 +1007,72 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 			return err
 		}
 	}
+	if err = checkCertPairs(tx, settings); err != nil {
+		return err
+	}
 	if hasZone && newZone != oldZone {
 		return rebaseMonthlyResets(tx, oldZone, newZone, time.Now().Unix())
 	}
 	return err
+}
+
+// certPairSides are the settings each server reads to decide whether it serves
+// its own certificate: web.go and sub.go, in the order they look at them.
+var certPairSides = []struct{ name, cert, key, mode, nginx string }{
+	{"web", "webCertFile", "webKeyFile", "webCertMode", "webNginx"},
+	{"sub", "subCertFile", "subKeyFile", "subCertMode", "subNginx"},
+}
+
+// checkCertPairs refuses a save that leaves a server with only one of its
+// certificate and key (upstream #1363). Both servers refuse to start on that,
+// and the per-key checks in Save cannot see it -- so it used to be stored and
+// only fail at the next restart, with the panel already down and nothing left
+// to fix it from.
+//
+// It reads the rows back through tx, so it judges what the save leaves rather
+// than what it was sent, and only for a side the save touched: one whose pair
+// no restart reads -- the proxy terminates TLS, or ACME issues the certificate
+// -- is not held to it, as the servers do not hold it either.
+func checkCertPairs(tx *gorm.DB, posted map[string]string) error {
+	for _, side := range certPairSides {
+		touched := false
+		for _, key := range []string{side.cert, side.key, side.mode, side.nginx} {
+			if _, ok := posted[key]; ok {
+				touched = true
+			}
+		}
+		if !touched {
+			continue
+		}
+		values := map[string]string{}
+		for _, key := range []string{side.cert, side.key, side.mode, side.nginx} {
+			var row model.Setting
+			if err := tx.Where("key = ?", key).Limit(1).Find(&row).Error; err != nil {
+				return err
+			}
+			if row.Id == 0 {
+				row.Value = defaultValueMap[key]
+			}
+			values[key] = row.Value
+		}
+		if runtime.GOOS != "windows" && values[side.nginx] == "true" {
+			continue
+		}
+		if values[side.mode] == "acme" {
+			continue
+		}
+		cert, key := values[side.cert], values[side.key]
+		if (cert == "") == (key == "") {
+			continue
+		}
+		set, missing := side.cert, side.key
+		if cert == "" {
+			set, missing = side.key, side.cert
+		}
+		return common.NewError(side.name, ": TLS needs both a certificate and a key: ", set,
+			" is set but ", missing, " is empty. Set both to serve HTTPS, or clear both to serve HTTP.")
+	}
+	return nil
 }
 
 func (s *SettingService) GetSubJsonExt() (string, error) {

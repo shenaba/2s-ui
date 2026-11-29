@@ -364,9 +364,18 @@ func ImportDB(file multipart.File) error {
 	if err != nil {
 		return common.NewErrorf("Error checking db: %v", err)
 	}
+	// Opening reads nothing past the header, so a file with the right magic
+	// and corrupt pages got this far and was moved into place (upstream
+	// #1358). quick_check is the cheap scan: integrity_check also re-validates
+	// every index entry, which an upload the operator is waiting on is not
+	// worth.
+	integrity := quickCheck(newDb)
 	newDb_db, _ := newDb.DB()
 	if newDb_db != nil {
 		newDb_db.Close()
+	}
+	if integrity != nil {
+		return integrity
 	}
 
 	// Backup the current database for fallback
@@ -489,4 +498,20 @@ func keepDisabled(tx *gorm.DB, table any, ids []uint) error {
 		}
 	}
 	return nil
+}
+
+// quickCheck runs PRAGMA quick_check on db: nil for "ok", otherwise an error
+// naming the first problems it reports (it reports one per row).
+func quickCheck(db *gorm.DB) error {
+	var results []string
+	if err := db.Raw("PRAGMA quick_check").Scan(&results).Error; err != nil {
+		return common.NewErrorf("Error checking db integrity: %v", err)
+	}
+	if len(results) == 1 && results[0] == "ok" {
+		return nil
+	}
+	if len(results) > 3 {
+		results = append(results[:3], "...")
+	}
+	return common.NewErrorf("Database integrity check failed: %s", strings.Join(results, "; "))
 }

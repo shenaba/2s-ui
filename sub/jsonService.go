@@ -69,6 +69,14 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
 
+	// Last, over everything: a stored out_json may predate the filter in
+	// naiveOut, and a per-address TLS override is a free-form map that can
+	// put alpn or utls straight back. One naive outbound sing-box cannot
+	// build fails the whole subscription.
+	for _, out := range *outbounds {
+		util.StripNaiveTls(out)
+	}
+
 	template, err := j.template()
 	if err != nil {
 		return nil, nil, err

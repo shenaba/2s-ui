@@ -635,3 +635,47 @@ func TestFillOutJsonHysteria2Realm(t *testing.T) {
 		t.Errorf("server = %v, want example.com", out["server"])
 	}
 }
+
+// sing-box's naive outbound refuses to be built with any of these TLS fields
+// (upstream #1360), and addTls copies alpn and the version bounds from the
+// server side -- so a naive inbound on a TLS template with alpn set handed its
+// subscribers a config sing-box would not load at all.
+func TestFillOutJsonNaiveDropsUnsupportedTls(t *testing.T) {
+	inbound := &model.Inbound{
+		Type: "naive", Tag: "naive-in", TlsId: 1,
+		Tls: &model.Tls{
+			Server: json.RawMessage(`{"enabled":true,"server_name":"example.com","alpn":["h2","http/1.1"],"min_version":"1.2","max_version":"1.3","cipher_suites":["TLS_AES_128_GCM_SHA256"]}`),
+			Client: json.RawMessage(`{"insecure":true,"disable_sni":true,"utls":{"enabled":true,"fingerprint":"chrome"},"fragment":true,"certificate_public_key_sha256":["pin"]}`),
+		},
+		Options: json.RawMessage(`{"listen_port":443}`),
+		OutJson: json.RawMessage(`{}`),
+	}
+	if err := FillOutJson(inbound, "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(inbound.OutJson, &out); err != nil {
+		t.Fatal(err)
+	}
+	tls, _ := out["tls"].(map[string]interface{})
+	for _, refused := range naiveUnsupportedTls {
+		if _, ok := tls[refused]; ok {
+			t.Errorf("tls.%s reached a naive client config: %v", refused, tls)
+		}
+	}
+	// What naive does accept is kept.
+	if tls["enabled"] != true || tls["server_name"] != "example.com" || tls["certificate_public_key_sha256"] == nil {
+		t.Errorf("fields a naive outbound accepts were dropped: %v", tls)
+	}
+}
+
+// Only a naive outbound is touched: the same fields are what every other
+// protocol's TLS is made of.
+func TestStripNaiveTlsLeavesOtherTypes(t *testing.T) {
+	out := map[string]interface{}{"type": "trojan", "tls": map[string]interface{}{"alpn": []interface{}{"h2"}}}
+	StripNaiveTls(out)
+	if _, ok := out["tls"].(map[string]interface{})["alpn"]; !ok {
+		t.Errorf("a trojan outbound lost its alpn: %v", out)
+	}
+	StripNaiveTls(map[string]interface{}{"type": "naive"}) // no tls: no panic
+}

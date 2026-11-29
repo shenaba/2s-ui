@@ -96,3 +96,32 @@ func TestSetTransportHostCopies(t *testing.T) {
 		t.Errorf("httpupgrade = %v", hu)
 	}
 }
+
+// HTTP header names are case-insensitive and sing-box sends a "host" header as
+// the Host, so links, JSON and Clash all read it as the transport's own -- and
+// do not add the SNI as a second one (upstream #1368). "Host" itself wins when
+// both are there, so the answer does not depend on map order.
+func TestTransportHostMatchesAnySpelling(t *testing.T) {
+	for _, tc := range []struct {
+		headers map[string]interface{}
+		want    string
+	}{
+		{map[string]interface{}{"host": "lower.example.com"}, "lower.example.com"},
+		{map[string]interface{}{"HOST": []interface{}{"upper.example.com"}}, "upper.example.com"},
+		{map[string]interface{}{"host": "lower.example.com", "Host": "canon.example.com"}, "canon.example.com"},
+		{map[string]interface{}{"host": "lower.example.com", "Host": ""}, "lower.example.com"},
+		{map[string]interface{}{"X-Host": "no.example.com"}, ""},
+	} {
+		if got := TransportHost(map[string]interface{}{"type": "ws", "headers": tc.headers}); got != tc.want {
+			t.Errorf("%v: TransportHost = %q, want %q", tc.headers, got, tc.want)
+		}
+	}
+
+	// Setting the Host replaces every spelling of it, so the copy never
+	// carries two.
+	out := SetTransportHost(map[string]interface{}{"type": "ws", "headers": map[string]interface{}{"host": "old", "X-A": "a"}}, "new")
+	headers := out["headers"].(map[string]interface{})
+	if len(headers) != 2 || headers["Host"] != "new" || headers["X-A"] != "a" {
+		t.Errorf("SetTransportHost headers = %#v", headers)
+	}
+}

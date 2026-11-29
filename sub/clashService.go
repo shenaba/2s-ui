@@ -454,15 +454,32 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 				if path, ok := transport["path"].(string); ok {
 					wsOpts["path"] = path
 				}
-				// Only the Host header is carried into Clash: the transport's
-				// own, else the SNI -- the same rule links and the JSON
-				// subscription follow.
+				// Every header is carried: a server may require any of them
+				// (upstream #1370). mihomo takes one value per header, so a
+				// list gives its first, as a sing-box client sends. Host is
+				// written once, spelled one way, and as the rule links and the
+				// JSON subscription follow -- the transport's own, else the SNI
+				// -- so a "host" kept alongside cannot make it two (#1368).
+				wsHeaders := map[string]interface{}{}
+				if headers, ok := transport["headers"].(map[string]interface{}); ok {
+					for name, value := range headers {
+						if util.IsHostHeader(name) {
+							continue
+						}
+						if values := util.AsStringList(value); len(values) > 0 {
+							wsHeaders[name] = values[0]
+						}
+					}
+				}
 				host := util.TransportHost(transport)
 				if host == "" {
 					host = util.DefaultTransportHost(transport, tls)
 				}
 				if host != "" {
-					wsOpts["headers"] = map[string]interface{}{"Host": host}
+					wsHeaders["Host"] = host
+				}
+				if len(wsHeaders) > 0 {
+					wsOpts["headers"] = wsHeaders
 				}
 				// mihomo needs both keys before it will use early data: the
 				// header name alone leaves max-early-data at 0, which disables it.

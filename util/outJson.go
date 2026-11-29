@@ -251,6 +251,35 @@ func addTls(out *map[string]interface{}, tls *model.Tls) {
 	(*out)["tls"] = tlsConfig
 }
 
+// naiveUnsupportedTls are the TLS fields sing-box's naive outbound refuses to
+// be built with (protocol/naive/outbound.go, upstream s-ui #1360): it speaks
+// through cronet, which picks the ALPN, versions, ciphers and fingerprint
+// itself. A TLS template shared with other inbounds commonly sets alpn, and a
+// sing-box client refuses the whole subscription over one outbound it cannot
+// build -- so the naive subscriber lost every node, not just this one.
+var naiveUnsupportedTls = []string{
+	"disable_sni", "insecure", "alpn", "min_version", "max_version",
+	"cipher_suites", "curve_preferences",
+	"client_certificate", "client_certificate_path", "client_key", "client_key_path",
+	"fragment", "fragment_fallback_delay", "record_fragment",
+	"kernel_tx", "kernel_rx", "utls", "reality",
+}
+
+// StripNaiveTls removes from a naive outbound's TLS object, in place, the
+// fields a naive outbound does not accept. Anything else is left alone.
+func StripNaiveTls(out map[string]interface{}) {
+	if t, _ := out["type"].(string); t != "naive" {
+		return
+	}
+	tls, ok := out["tls"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	for _, key := range naiveUnsupportedTls {
+		delete(tls, key)
+	}
+}
+
 func naiveOut(out *map[string]interface{}, inbound map[string]interface{}) {
 	// FillOutJson merges into the previously stored out_json, and this helper
 	// never removed what it had written before: clearing the QUIC congestion
@@ -259,6 +288,7 @@ func naiveOut(out *map[string]interface{}, inbound map[string]interface{}) {
 	// helpers do (upstream #1243).
 	delete(*out, "quic")
 	delete(*out, "quic_congestion_control")
+	StripNaiveTls(*out)
 
 	if quic_congestion_control, ok := inbound["quic_congestion_control"].(string); ok && quic_congestion_control != "" {
 		(*out)["quic"] = true

@@ -1,6 +1,9 @@
 package util
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // TransportHost is the Host a ws or httpupgrade transport names itself, or ""
 // for none (or another transport type). httpupgrade keeps it in its host
@@ -9,13 +12,28 @@ import "strings"
 // place, as the Clash converter always read them; sing-box refuses a ws
 // transport with a host field, so that fallback only ever sees an external
 // link's.
+//
+// The header is matched however it is spelled: HTTP header names are
+// case-insensitive and sing-box sends a "host" header as the Host, so one
+// written in lower case is the Host too (upstream #1368).
 func TransportHost(t map[string]interface{}) string {
 	var header, field string
 	if headers, ok := t["headers"].(map[string]interface{}); ok {
-		for _, host := range AsStringList(headers["Host"]) {
-			if host = strings.TrimSpace(host); host != "" {
-				header = host
-				break
+		header = firstHost(headers["Host"])
+		// Any other spelling only when "Host" itself names none, sorted so
+		// a map holding two of them answers the same on every call.
+		if header == "" {
+			var names []string
+			for name := range headers {
+				if name != "Host" && IsHostHeader(name) {
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if header = firstHost(headers[name]); header != "" {
+					break
+				}
 			}
 		}
 	}
@@ -72,11 +90,27 @@ func SetTransportHost(transport map[string]interface{}, host string) map[string]
 	headers := map[string]interface{}{"Host": host}
 	if old, ok := transport["headers"].(map[string]interface{}); ok {
 		for key, value := range old {
-			if key != "Host" {
+			if !IsHostHeader(key) {
 				headers[key] = value
 			}
 		}
 	}
 	out["headers"] = headers
 	return out
+}
+
+// IsHostHeader reports whether a transport header name is the Host header,
+// however it is capitalised.
+func IsHostHeader(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "Host")
+}
+
+// firstHost is the first non-blank entry of a Host header's value.
+func firstHost(value interface{}) string {
+	for _, host := range AsStringList(value) {
+		if host = strings.TrimSpace(host); host != "" {
+			return host
+		}
+	}
+	return ""
 }
