@@ -937,6 +937,15 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
+		// Only a template that changed: the settings page sends every key on
+		// every save, and keeps a stored template it cannot parse as it is, so
+		// checking an unchanged one would refuse a port change over a template
+		// written before these checks existed.
+		if key == "subJsonExt" && !subJsonExtUnchanged(tx, obj) {
+			if err = ValidateSubJsonExt(obj); err != nil {
+				return err
+			}
+		}
 		if key == excludePkgURLsKey {
 			urls, perr := parseExcludePkgURLs(obj)
 			if perr != nil {

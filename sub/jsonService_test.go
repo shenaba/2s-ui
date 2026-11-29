@@ -871,10 +871,8 @@ func runAddOthersRoute(t *testing.T, template string) map[string]interface{} {
 		t.Fatal(err)
 	}
 	route := map[string]interface{}{"final": "proxy"}
-	if defaultDomainResolver, ok := othersJson["default_domain_resolver"].(string); ok && defaultDomainResolver != "" {
-		route["default_domain_resolver"] = defaultDomainResolver
-	} else if fallback := fallbackDomainResolver(othersJson); fallback != "" {
-		route["default_domain_resolver"] = fallback
+	if resolver := domainResolver(othersJson); resolver != nil {
+		route["default_domain_resolver"] = resolver
 	}
 	return route
 }
