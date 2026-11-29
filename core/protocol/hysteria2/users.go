@@ -4,9 +4,11 @@ import (
 	"github.com/shenaba/2s-ui/core/quicgrace"
 	"github.com/shenaba/2s-ui/core/usersession"
 
+	"github.com/sagernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-quic/hysteria2"
 )
 
 // UpdateUsers swaps the user table of a running inbound and disconnects
@@ -40,15 +42,47 @@ func (h *Inbound) sessions() *usersession.Registry {
 // closes the service before the listener: the packet goes out over the socket
 // the listener owns. See core/quicgrace.
 //
-// The options are the ones the service passes to qtls.ListenWithOptions itself,
-// which turn on with obfuscation: an obfuscated listener must not answer with
-// a version negotiation or stateless reset packet in the clear.
-func gracefulTLS(config tls.ServerConfig, obfs bool) tls.ServerConfig {
+// The options are the ones the service's Start passes to
+// qtls.ListenWithOptions itself (sing-quic hysteria2/service.go), which the
+// hook does not carry: the obfuscation codec, and with it no version
+// negotiation or stateless reset packet in the clear. Leave the codec out and
+// the listener speaks plain QUIC to clients that obfuscate (#331).
+//
+// A realm inbound is not wrapped: its Start also installs a PacketInterceptor
+// built from the realm server it starts there, which nothing outside the
+// service can reach. It loses the graceful close, not its connectivity.
+func gracefulTLS(config tls.ServerConfig, salamanderPassword, geckoPassword string, geckoMinPacketSize, geckoMaxPacketSize int, realm bool) tls.ServerConfig {
+	if realm {
+		return config
+	}
+	var codec quic.PacketCodec
+	if geckoPassword != "" {
+		// NewService fills these defaults in for its own codec; an invalid
+		// range fails NewService, so the codec built from it is never used.
+		if geckoMinPacketSize == 0 {
+			geckoMinPacketSize = geckoDefaultMinPacketSize
+		}
+		if geckoMaxPacketSize == 0 {
+			geckoMaxPacketSize = geckoDefaultMaxPacketSize
+		}
+		codec = hysteria2.NewGeckoCodec([]byte(geckoPassword), geckoMinPacketSize, geckoMaxPacketSize)
+	} else if salamanderPassword != "" {
+		codec = hysteria2.NewSalamanderCodec([]byte(salamanderPassword))
+	}
 	return quicgrace.Wrap(config, quicgrace.Options{
-		DisableVersionNegotiationPackets: obfs,
-		StatelessReset:                   !obfs,
+		DisableVersionNegotiationPackets: codec != nil,
+		StatelessReset:                   codec == nil,
+		PacketCodec:                      codec,
 	})
 }
+
+// sing-quic's geckoDefaultMinPacketSize and geckoDefaultMaxPacketSize
+// (hysteria2/gecko.go), which are unexported. scripts/check-protocol-copies.sh
+// pins that file, so a change to them shows up there.
+const (
+	geckoDefaultMinPacketSize = 512
+	geckoDefaultMaxPacketSize = 1200
+)
 
 // KickUser cuts the sessions of a user who stays on the inbound -- see
 // Core.DisconnectUser.

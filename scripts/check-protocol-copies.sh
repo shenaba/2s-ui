@@ -23,13 +23,14 @@ cd "$(dirname "$0")/.."
 # while the Go cache was warm -- the first go.sum change (a dependabot PR) got
 # "gone from sing" for a file that was merely not downloaded. A module read
 # below must be listed here.
-go mod download github.com/sagernet/sing-box github.com/sagernet/sing
+go mod download github.com/sagernet/sing-box github.com/sagernet/sing github.com/sagernet/sing-quic
 
 VERSION=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-box)
 MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-box)
 SING_MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing)
+QUIC_MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-quic)
 
-for dir in "$MODDIR" "$SING_MODDIR"; do
+for dir in "$MODDIR" "$SING_MODDIR" "$QUIC_MODDIR"; do
   if [ ! -d "$dir" ]; then
     echo "module not in cache after go mod download: '$dir'" >&2
     exit 1
@@ -293,6 +294,52 @@ if [ "$transport_status" -ne 0 ]; then
   echo
   echo "Upstream changed files that core/transport mirrors." >&2
   echo "Read them in $MODDIR against core/transport, then update transport_sha256." >&2
+  status=1
+fi
+
+# core/quicgrace is not a copy either: it takes over the listening that
+# qtls.ListenWithOptions would do for the QUIC services, through a hook that
+# is not handed the ListenOptions the service's Start built. So the inbounds
+# restate those options themselves (gracefulTLS in each copy's users.go), and
+# hysteria2's states gecko's default packet sizes, which are unexported
+# there. #331 was exactly this going stale: sing-quic moved obfuscation from a
+# wrapped PacketConn onto ListenOptions.PacketCodec, every obfuscated inbound
+# stopped answering, and nothing here noticed because none of it is in
+# sing-box. Pinned the same way: when one changes, read it against
+# core/quicgrace and the gracefulTLS functions, carry over whatever matters,
+# then update the sum. core/quic_obfs_test.go and core/quic_close_test.go are
+# what say the result still works.
+quic_sha256() {
+  case "$1" in
+    quic.go) echo 1bdfbce0fda54feef93b4d488a1f53185f53a86f30960fa7afffd058cf31d6dd ;;
+    hysteria/service.go) echo 033e0bb8c81a1f6bf1849aa457b430b0db1d2fe6e3864d8dd42a7101ac890c1b ;;
+    hysteria2/service.go) echo 29aef21bb887ae734ec0671a3e74dd303194e7eba6d65d3c1f404f4fd7a49c53 ;;
+    hysteria2/gecko.go) echo 5b47ec83d71a73be404c9891d8ee6ccd7aa9316aa64eac62448d9fbf979023af ;;
+    tuic/service.go) echo 57854baf634ac006bb1af58571d2d50c30c07ecac0659c86eacfa1da99ed1b5a ;;
+  esac
+}
+
+echo "checking sing-quic files mirrored by core/quicgrace"
+quic_status=0
+for name in quic.go hysteria/service.go hysteria2/service.go hysteria2/gecko.go tuic/service.go; do
+  upstream_file="$QUIC_MODDIR/$name"
+  if [ ! -f "$upstream_file" ]; then
+    echo "  sing-quic $name: FAIL - gone from sing-quic"
+    quic_status=1
+    continue
+  fi
+  actual=$(sha256_of "$upstream_file")
+  if [ "$actual" = "$(quic_sha256 "$name")" ]; then
+    echo "  sing-quic $name: ok"
+  else
+    echo "  sing-quic $name: CHANGED - sha256 $actual"
+    quic_status=1
+  fi
+done
+if [ "$quic_status" -ne 0 ]; then
+  echo
+  echo "Upstream changed files that core/quicgrace mirrors." >&2
+  echo "Read them in $QUIC_MODDIR against core/quicgrace and gracefulTLS, then update quic_sha256." >&2
   status=1
 fi
 exit "$status"

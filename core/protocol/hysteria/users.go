@@ -7,6 +7,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-quic/hysteria"
 )
 
 // UpdateUsers swaps the user table of a running inbound and disconnects
@@ -46,9 +47,17 @@ func (h *Inbound) sessions() *usersession.Registry {
 // closes the service before the listener: the packet goes out over the socket
 // the listener owns. See core/quicgrace.
 //
-// Empty options: this service listens through plain qtls.Listen/ListenEarly.
-func gracefulTLS(config tls.ServerConfig) tls.ServerConfig {
-	return quicgrace.Wrap(config, quicgrace.Options{})
+// The options are the ones the service's Start passes to
+// qtls.ListenWithOptions itself (sing-quic hysteria/service.go), which the hook
+// does not carry: the xplus codec when obfs is set, and nothing else. Leave
+// the codec out and the listener speaks plain QUIC to clients that obfuscate
+// (#331).
+func gracefulTLS(config tls.ServerConfig, obfs string) tls.ServerConfig {
+	var options quicgrace.Options
+	if obfs != "" {
+		options.PacketCodec = hysteria.NewXPlusCodec([]byte(obfs))
+	}
+	return quicgrace.Wrap(config, options)
 }
 
 // KickUser cuts the sessions of a user who stays on the inbound -- see
