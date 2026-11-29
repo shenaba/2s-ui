@@ -43,10 +43,21 @@ import (
 
 // Options mirror the sing-quic ListenOptions the service would have passed
 // itself. The ServerConfig hook does not carry them, so the inbound states
-// them here; getting them wrong changes what the listener sends unprompted.
+// them here; getting them wrong changes what the listener sends unprompted --
+// or, for PacketCodec, whether it can talk to anyone at all.
+//
+// sing-quic's PacketInterceptor has no counterpart: the one service that sets
+// it (hysteria2's realm) builds it inside its own Start, out of reach, so an
+// inbound that needs it must not be wrapped.
 type Options struct {
 	DisableVersionNegotiationPackets bool
 	StatelessReset                   bool
+	// PacketCodec is the obfuscation the service would have put on its
+	// transport (hysteria's xplus, hysteria2's salamander and gecko). Since
+	// sing-quic stopped wrapping the PacketConn for it and moved it onto
+	// quic.Transport, a transport built here without it speaks plain QUIC to
+	// clients that obfuscate, and every connection times out (#331).
+	PacketCodec quic.PacketCodec
 }
 
 // Wrap returns config with QUIC listening taken over. Everything else is
@@ -123,7 +134,11 @@ func (c *serverConfig) transport(conn net.PacketConn) (*quic.Transport, *tls.Con
 	if err != nil {
 		return nil, nil, err
 	}
-	transport := &quic.Transport{Conn: conn, DisableVersionNegotiationPackets: c.options.DisableVersionNegotiationPackets}
+	transport := &quic.Transport{
+		Conn:                             conn,
+		DisableVersionNegotiationPackets: c.options.DisableVersionNegotiationPackets,
+		PacketCodec:                      c.options.PacketCodec,
+	}
 	transport.SetSingleUse(true)
 	if c.options.StatelessReset {
 		var key quic.StatelessResetKey

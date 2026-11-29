@@ -215,7 +215,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		GeckoPassword:      geckoPassword,
 		GeckoMinPacketSize: geckoMinPacketSize,
 		GeckoMaxPacketSize: geckoMaxPacketSize,
-		TLSConfig:          gracefulTLS(tlsConfig, salamanderPassword != "" || geckoPassword != ""),
+		TLSConfig:          gracefulTLS(tlsConfig, salamanderPassword, geckoPassword, geckoMinPacketSize, geckoMaxPacketSize, realmOptions != nil),
 		QUICOptions: qtls.QUICOptions{
 			IdleTimeout:             options.IdleTimeout.Build(),
 			KeepAlivePeriod:         options.KeepAlivePeriod.Build(),

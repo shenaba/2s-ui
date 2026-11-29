@@ -14,8 +14,14 @@ updates:
         # core/protocol/ go stale, so scripts/check-protocol-copies.sh fails
         # and every copy has to be re-taken from the module cache. That work
         # does not belong in a PR that also moves unrelated dependencies.
+        #
+        # sing-quic stays out for the same reason: core/quicgrace restates
+        # what its services listen with, the script pins those files (#331),
+        # and a bump that moves them turns the whole group red until someone
+        # has read them against core/quicgrace.
         exclude-patterns:
           - "github.com/sagernet/sing-box"
+          - "github.com/sagernet/sing-quic"
         update-types:
           - "minor"
           - "patch"

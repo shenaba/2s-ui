@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sagernet/quic-go"
+	"github.com/sagernet/sing-quic/hysteria"
+	"github.com/sagernet/sing-quic/hysteria2"
 )
 
 // Removing a QUIC inbound has to tell its clients. This is how the panel
@@ -31,16 +32,29 @@ func TestRemovingAQUICInboundTellsItsClients(t *testing.T) {
 		"enabled": true, "server_name": "t.example.com", "alpn": []string{"h3"},
 		"certificate_path": certPath, "key_path": keyPath,
 	}
+	// The obfuscated cases are why the client takes a codec: an obfuscated
+	// inbound must keep its graceful close too, and the obvious fix for #331 --
+	// not wrapping an obfuscated listener at all -- would have given it up.
 	for _, tc := range []struct {
 		name    string
 		options map[string]any
+		codec   func() quic.PacketCodec
 	}{
 		{"hysteria", map[string]any{"type": "hysteria", "up_mbps": 100, "down_mbps": 100,
-			"users": []any{map[string]any{"name": "u", "auth_str": "p"}}}},
+			"users": []any{map[string]any{"name": "u", "auth_str": "p"}}}, nil},
+		{"hysteria obfs", map[string]any{"type": "hysteria", "up_mbps": 100, "down_mbps": 100, "obfs": "o",
+			"users": []any{map[string]any{"name": "u", "auth_str": "p"}}},
+			func() quic.PacketCodec { return hysteria.NewXPlusCodec([]byte("o")) }},
 		{"hysteria2", map[string]any{"type": "hysteria2",
-			"users": []any{map[string]any{"name": "u", "password": "p"}}}},
+			"users": []any{map[string]any{"name": "u", "password": "p"}}}, nil},
+		{"hysteria2 salamander", map[string]any{"type": "hysteria2", "obfs": map[string]any{"type": "salamander", "password": "o"},
+			"users": []any{map[string]any{"name": "u", "password": "p"}}},
+			func() quic.PacketCodec { return hysteria2.NewSalamanderCodec([]byte("o")) }},
+		{"hysteria2 gecko", map[string]any{"type": "hysteria2", "obfs": map[string]any{"type": "gecko", "password": "o"},
+			"users": []any{map[string]any{"name": "u", "password": "p"}}},
+			func() quic.PacketCodec { return hysteria2.NewGeckoCodec([]byte("o"), 512, 1200) }},
 		{"tuic", map[string]any{"type": "tuic", "congestion_control": "cubic",
-			"users": []any{map[string]any{"name": "u", "uuid": "2dd61d93-75d8-4da4-ac0e-6aece7eac365", "password": "p"}}}},
+			"users": []any{map[string]any{"name": "u", "uuid": "2dd61d93-75d8-4da4-ac0e-6aece7eac365", "password": "p"}}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The probed port is free only until the probe closes; something
@@ -80,7 +94,17 @@ func TestRemovingAQUICInboundTellsItsClients(t *testing.T) {
 			// that session is what a rebuild used to strand.
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			client, err := quic.DialAddr(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+			pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = pc.Close() })
+			transport := &quic.Transport{Conn: pc}
+			if tc.codec != nil {
+				transport.PacketCodec = tc.codec()
+			}
+			t.Cleanup(func() { _ = transport.Close() })
+			client, err := transport.Dial(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port},
 				&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},
 				&quic.Config{MaxIdleTimeout: 30 * time.Second})
 			if err != nil {
