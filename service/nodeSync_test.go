@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/shenaba/2s-ui/database"
@@ -16,58 +17,6 @@ import (
 
 	"github.com/op/go-logging"
 )
-
-func TestIsNodeOwnedRemark(t *testing.T) {
-	nodes := []string{"eu", "eu-2", "us west"}
-	tests := []struct {
-		name   string
-		remark string
-		want   bool
-	}{
-		{"exact node link", "[eu] vless-in", true},
-		{"node name with a space", "[us west] tcp", true},
-		// The "] " terminator is what keeps one node's prefix from swallowing
-		// another whose name starts with it; node names may not contain
-		// brackets precisely so this holds.
-		{"longer node name is not a prefix match", "[eu-2] vless-in", true},
-		{"user link that only looks the part", "[backup] vless-in", false},
-		{"bare tag", "vless-in", false},
-		{"empty", "", false},
-		{"prefix without the separator", "[eu]vless-in", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isNodeOwnedRemark(tc.remark, nodes); got != tc.want {
-				t.Errorf("isNodeOwnedRemark(%q) = %v, want %v", tc.remark, got, tc.want)
-			}
-		})
-	}
-}
-
-// Regression guard: an inbound delete used to strip anything shaped like
-// "[...] <tag>", which caught user-authored links too.
-func TestIsNodeLinkFor(t *testing.T) {
-	nodes := []string{"eu", "us"}
-	tests := []struct {
-		name   string
-		remark string
-		tag    string
-		want   bool
-	}{
-		{"node link for this tag", "[eu] vless-in", "vless-in", true},
-		{"node link for another tag", "[eu] trojan-in", "vless-in", false},
-		{"unknown node", "[backup] vless-in", "vless-in", false},
-		{"bare tag is not a node link", "vless-in", "vless-in", false},
-		{"tag is a suffix of a longer one", "[eu] my-vless-in", "vless-in", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isNodeLinkFor(tc.remark, tc.tag, nodes); got != tc.want {
-				t.Errorf("isNodeLinkFor(%q, %q) = %v, want %v", tc.remark, tc.tag, got, tc.want)
-			}
-		})
-	}
-}
 
 // expectedClients is the single place that decides what a node receives, and
 // nothing else asserts on its output: a field dropped from that map would ship
@@ -314,7 +263,7 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 		t.Fatalf("seed replica: %v", err)
 	}
 	// A replica the node no longer lists — renamed there, or deleted. Clients
-	// point their inbounds array at this row, so it must survive untouched.
+	// used to point at this row; it must now be removed.
 	orphan := model.Inbound{
 		Type: "trojan", Tag: "gone-from-node", NodeId: &nid,
 		Options: json.RawMessage(`{"listen_port":8080}`),
@@ -347,12 +296,9 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	// "gone-from-node" is absent from the map on purpose — that is what a rename
 	// or delete on the node side looks like from here.
 	tagToId := map[string]uint{"vless-node": 9}
-	// The return value is what tells runReconcile to regenerate the links right
-	// away instead of waiting for the refreshNodeLinks past the client push,
-	// which every push error returns before reaching. Getting it wrong strands
-	// the panel showing the new port while the subscription serves the old one.
-	if !svc.refreshReplicas(node, srv.Client(), tagToId) {
-		t.Fatal("refreshReplicas reported no change after the node moved the port")
+	// The same transaction refreshes the snapshot and its generated links.
+	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); !changed || err != nil {
+		t.Fatalf("expected port update and replica removal: %v, %v", changed, err)
 	}
 
 	if len(queried) != 1 || queried[0] != "9" {
@@ -393,41 +339,32 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	}
 
 	// The half users actually feel: the subscription link now names the new port.
-	links := genNodeReplicaLinks(&got, &model.Client{
-		Name: "u1", Config: json.RawMessage(`{"vless":{"uuid":"uuid-1"}}`),
-	})
+	links := util.LinkGenerator(json.RawMessage(`{"vless":{"uuid":"uuid-1"}}`), &got, "master.invalid", "")
 	if len(links) != 1 || !strings.Contains(links[0], ":8443") {
 		t.Errorf("regenerated links = %v, want one naming port 8443", links)
 	}
 
-	var stillThere model.Inbound
-	if err := db.Model(model.Inbound{}).Where("id = ?", orphan.Id).Find(&stillThere).Error; err != nil {
-		t.Fatalf("reload orphan replica: %v", err)
+	var removed int64
+	if err := db.Model(model.Inbound{}).Where("id = ?", orphan.Id).Count(&removed).Error; err != nil || removed != 0 {
+		t.Fatalf("deleted replica retained: %d, %v", removed, err)
 	}
-	if stillThere.Tag != "gone-from-node" || !jsonEqual(stillThere.Options, json.RawMessage(`{"listen_port":8080}`)) {
-		t.Errorf("replica absent from the node was modified: %+v", stillThere)
-	}
-
-	// One audit row for the one row that moved.
+	// One audit row for the update and one for the deletion.
 	var changes int64
-	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil {
-		t.Fatalf("count changes: %v", err)
-	}
-	if changes != 1 {
-		t.Fatalf("changes rows = %d after the first refresh, want 1", changes)
+	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil || changes != 2 {
+		t.Fatalf("changes rows = %d, want 2: %v", changes, err)
 	}
 
 	// Idempotence is load-bearing, not tidiness: this runs on the 5s heartbeat
 	// and the hourly sweep, and every write costs an unpruned changes row plus a
 	// LastUpdate bump that repaints every open panel.
-	if svc.refreshReplicas(node, srv.Client(), tagToId) {
-		t.Error("refreshReplicas reported a change on an unchanged round")
+	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); changed || err != nil {
+		t.Errorf("expected unchanged successful refresh: %v, %v", changed, err)
 	}
 	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil {
 		t.Fatalf("count changes: %v", err)
 	}
-	if changes != 1 {
-		t.Errorf("changes rows = %d after an unchanged refresh, want the first 1", changes)
+	if changes != 2 {
+		t.Errorf("changes rows = %d after an unchanged refresh, want the first 2", changes)
 	}
 }
 
@@ -483,7 +420,12 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 		return got
 	}
 
-	if !svc.refreshReplicas(node, srv.Client(), tagToId) {
+	if err := db.Create(&model.Client{Enable: true, Name: "u1", Config: client.Config,
+		Inbounds: json.RawMessage(`[` + strconv.FormatUint(uint64(replica.Id), 10) + `]`),
+		Links:    json.RawMessage(`[{"remark":"vless-node","type":"local","uri":"vless://old"}]`)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); !changed || err != nil {
 		t.Fatal("switching the node's inbound off was not picked up")
 	}
 	got := reload()
@@ -493,7 +435,6 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 	// The links themselves, through the reconcile's own refresh.
 	nodeLinkCount := func() int {
 		t.Helper()
-		svc.refreshNodeLinks(node)
 		var c model.Client
 		if err := db.Where("name = ?", "u1").First(&c).Error; err != nil {
 			t.Fatal(err)
@@ -502,17 +443,12 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 		_ = json.Unmarshal(c.Links, &links)
 		return len(links)
 	}
-	if err := db.Create(&model.Client{Enable: true, Name: "u1", Config: client.Config,
-		Inbounds: json.RawMessage(`[` + strconv.FormatUint(uint64(replica.Id), 10) + `]`),
-		Links:    json.RawMessage(`[{"remark":"[tokyo] vless-node","type":"external","uri":"vless://old"}]`)}).Error; err != nil {
-		t.Fatal(err)
-	}
 	if n := nodeLinkCount(); n != 0 {
 		t.Errorf("a switched-off replica still serves %d links", n)
 	}
 
 	enableField = `,"enable":true`
-	if !svc.refreshReplicas(node, srv.Client(), tagToId) {
+	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); !changed || err != nil {
 		t.Fatal("switching it back on was not picked up")
 	}
 	got = reload()
@@ -525,8 +461,8 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 
 	// An older node says nothing: its inbounds run, so nothing moves.
 	enableField = ``
-	if svc.refreshReplicas(node, srv.Client(), tagToId) {
-		t.Error("a node without the field changed the replica")
+	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); changed || err != nil {
+		t.Error("a node without the field changed the replica or returned an error")
 	}
 	if !reload().Enable {
 		t.Error("a node without the field switched the replica off")
@@ -552,4 +488,148 @@ func TestBuildReplicaInboundCarriesTheSwitch(t *testing.T) {
 	if !old.Enable {
 		t.Error("a node without the field gave a disabled replica")
 	}
+}
+
+// A legacy replica is matched once, then follows its owner ID, not its name.
+func TestReplicaIdentitySurvivesRename(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "identity.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	nodeID := uint(7)
+	replica := model.Inbound{Type: "vless", Tag: "old", NodeId: &nodeID, Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+	if err := db.Create(&replica).Error; err != nil {
+		t.Fatal(err)
+	}
+	local := model.Inbound{Type: "vless", Tag: "local"}
+	if err := db.Create(&local).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := json.Marshal([]uint{replica.Id, local.Id})
+	c := model.Client{Name: "alice", Enable: true, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: ids, Links: json.RawMessage(`[{"remark":"manual","type":"external","uri":"vless://external"}]`)}
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	tag := "old"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") != "12" {
+			t.Errorf("wrong remote ID: %q", r.URL.Query().Get("id"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":12,"type":"vless","tag":"` + tag + `","listen_port":8443,"out_json":{"server":"node.example","server_port":8443},"addrs":[]}]}}`))
+	}))
+	defer srv.Close()
+	node := &model.Node{Id: nodeID, Name: "node", BaseUrl: srv.URL}
+	svc := &NodeSyncService{}
+	refresh := func(inventory map[string]uint) {
+		t.Helper()
+		changed, err := svc.refreshReplicas(node, srv.Client(), inventory)
+		if err != nil || !changed {
+			t.Fatalf("refresh = %v, %v", changed, err)
+		}
+	}
+	refresh(map[string]uint{"old": 12})
+	tag = "new"
+	refresh(map[string]uint{"new": 12, "old": 99})
+	var got model.Inbound
+	if err := db.First(&got, replica.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Tag != "new" || got.RemoteId == nil || *got.RemoteId != 12 {
+		t.Fatalf("wrong replica identity: %+v", got)
+	}
+	want, err := svc.expectedClients(nodeID, map[string]uint{"new": 12, "old": 99})
+	if err != nil || !jsonEqual(want["alice"]["inbounds"], json.RawMessage(`[12]`)) {
+		t.Fatalf("client binding lost: %v, %v", want, err)
+	}
+	var stored model.Client
+	if err := db.First(&stored, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(stored.Inbounds, ids) {
+		t.Fatal("rename changed the master client assignment")
+	}
+	var links []map[string]string
+	if err := json.Unmarshal(stored.Links, &links); err != nil {
+		t.Fatal(err)
+	}
+	if len(links) != 2 || links[0]["remark"] != "new" || links[0]["type"] != "local" || !strings.Contains(links[0]["uri"], "node.example:8443") {
+		t.Fatalf("renamed replica link not refreshed: %s", stored.Links)
+	}
+	refresh(map[string]uint{"new": 99})
+	var count int64
+	if err := db.Model(model.Inbound{}).Where("id = ?", replica.Id).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("deleted replica retained: %d, %v", count, err)
+	}
+	if err := db.First(&stored, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	remaining, _ := json.Marshal([]uint{local.Id})
+	if !jsonEqual(stored.Inbounds, remaining) || !jsonEqual(stored.Links, c.Links) {
+		t.Fatalf("unrelated assignments or links changed: %s %s", stored.Inbounds, stored.Links)
+	}
+	want, err = svc.expectedClients(nodeID, map[string]uint{"new": 99})
+	if err != nil || len(want) != 0 {
+		t.Fatalf("deleted inbound still bound: %v, %v", want, err)
+	}
+}
+
+func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "traffic.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	master := model.Client{Name: "alice", Enable: true}
+	if err := db.Create(&master).Error; err != nil {
+		t.Fatal(err)
+	}
+	var payload atomic.Value
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":100,"down":200}]}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("full") != "" {
+			t.Error("traffic collection requested full client configurations")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":` + payload.Load().(string) + `}`))
+	}))
+	defer srv.Close()
+	node := model.Node{Name: "traffic-node", BaseUrl: srv.URL, Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	var svc NodeSyncService
+	collect := func(up, down int64) {
+		t.Helper()
+		if err := db.First(&node, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.collectNodeTraffic(&node); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&master, master.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if master.Up != up || master.Down != down {
+			t.Fatalf("traffic = %d/%d, want %d/%d", master.Up, master.Down, up, down)
+		}
+	}
+	collect(100, 200)
+	collect(100, 200)
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":150,"down":250}]}`)
+	collect(150, 250)
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
+	collect(160, 270)
+	payload.Store(`{}`)
+	if err := db.First(&node, node.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.collectNodeTraffic(&node); err == nil {
+		t.Fatal("accepted missing clients inventory")
+	}
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
+	collect(160, 270)
 }

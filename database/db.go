@@ -216,6 +216,9 @@ func InitDB(dbPath string) error {
 	if err := backfillMieruClientConfig(); err != nil {
 		log.Printf("clients: mieru credentials not backfilled: %v", err)
 	}
+	if err := migrateReplicaLinks(); err != nil {
+		return err
+	}
 	// The two deprecations that cannot be migrated without changing how names
 	// resolve are reported for the operator instead; see migrateSingBox114.
 	reportSingBox114Manual()

@@ -549,7 +549,7 @@ func (a *ApiService) TwoFaDisable(c *gin.Context) {
 
 // Save handles POST api/save. fanout triggers an immediate node reconcile for
 // client/inbound changes (v1 always; v2 with sync=true). It affects latency
-// only — the hourly ReconcileAllOnline pushes state regardless — and is not
+// only — the periodic ReconcileAllOnline pushes state regardless — and is not
 // what prevents mutual-master ping-pong: a pushed client references the
 // receiving panel's own inbounds, so expectedClients' node_id scoping keeps it
 // out of every outgoing push. hostname feeds generated links; callers pick the

@@ -107,6 +107,9 @@ func TestApplyClusterBansValidatesBeforeReplacingGate(t *testing.T) {
 			t.Errorf("close db: %v", err)
 		}
 	})
+	if err := database.GetDB().Create(&model.Client{Name: "alice", Group: clusterGroup, Enable: true, LimitIp: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
 	ip := netip.MustParseAddr("2.2.2.2")
 	if err := ApplyClusterBans(map[string][]string{"alice": {ip.String()}}); err != nil {
 		t.Fatal(err)
@@ -160,6 +163,24 @@ func TestClusterLeaseOverridesOnlyManagedClientsLocalBans(t *testing.T) {
 		ipLimits.bans = previousBans
 		ipLimits.mu.Unlock()
 	})
+	if err := ApplyClusterBans(map[string][]string{"managed": {clusterBanIP.String()}, "local": {clusterBanIP.String()}}); err != nil {
+		t.Fatal(err)
+	}
+	if !ipLimits.allow("local", clusterBanIP) {
+		t.Fatal("upstream master banned an unrelated local client")
+	}
+	if err := applyClusterBans(map[string][]string{"local": {clusterBanIP.String()}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if ipLimits.allow("managed", clusterBanIP) || ipLimits.allow("local", clusterBanIP) {
+		t.Fatal("local cluster decision erased the upstream master's ban")
+	}
+	if err := ApplyClusterBans(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !ipLimits.allow("managed", clusterBanIP) || ipLimits.allow("local", clusterBanIP) {
+		t.Fatal("upstream clear erased the local cluster's decision")
+	}
 	if err := ApplyClusterBans(map[string][]string{"managed": {clusterBanIP.String()}}); err != nil {
 		t.Fatal(err)
 	}

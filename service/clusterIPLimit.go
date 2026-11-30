@@ -96,19 +96,29 @@ func normalizeClusterIP(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
-// ApplyClusterBans replaces the leased deny set and drops existing connections
-// for the same (client, IP) pairs. The normal local limiter remains in force.
+// ApplyClusterBans applies the upstream master's decision to its clients only.
 func ApplyClusterBans(raw map[string][]string) error {
-	until := time.Now().Add(clusterBanLease).Unix()
-	_, managed, err := loadIPLimits()
+	return applyClusterBans(raw, true)
+}
+
+// A panel may be a master and a node at once. Replace only this owner's
+// bans; the other owner's lease and decisions must not be overwritten.
+func applyClusterBans(raw map[string][]string, upstream bool) error {
+	now := time.Now()
+	until := now.Add(clusterBanLease).Unix()
+	limits, managed, err := loadIPLimits()
 	if err != nil {
 		return fmt.Errorf("read cluster-managed clients: %w", err)
 	}
+	inScope := func(user string) bool { return limits[user] > 0 && managed[user] == upstream }
 	bans := make(map[ipBanKey]int64)
 	drop := make(map[string]map[netip.Addr]struct{})
 	for user, ips := range raw {
 		if user == "" {
 			return fmt.Errorf("cluster IP ban has an empty client name")
+		}
+		if !inScope(user) {
+			continue
 		}
 		for _, ip := range ips {
 			addr, err := normalizeClusterIP(ip)
@@ -127,9 +137,16 @@ func ApplyClusterBans(raw map[string][]string) error {
 		}
 	}
 	ipLimits.mu.Lock()
+	for key, expires := range ipLimits.clusterBans {
+		if expires > now.Unix() && limits[key.user] > 0 && !inScope(key.user) {
+			bans[key] = expires
+		}
+	}
 	ipLimits.clusterBans = bans
-	ipLimits.clusterManaged = managed
-	ipLimits.clusterLeaseUntil = until
+	if upstream {
+		ipLimits.clusterManaged = managed
+		ipLimits.clusterLeaseUntil = until
+	}
 	ipLimits.mu.Unlock()
 	if tracker := liveConnTracker(); tracker != nil && len(drop) > 0 {
 		tracker.CloseConnByUserIPs(drop)
@@ -221,7 +238,7 @@ func EnforceClusterIPLimits() {
 		deactivateClusterIPSnapshot()
 		return
 	}
-	if err := ApplyClusterBans(bans); err != nil {
+	if err := applyClusterBans(bans, false); err != nil {
 		logger.Warning("cluster IP limit: apply local bans: ", err)
 		deactivateClusterIPSnapshot()
 		return

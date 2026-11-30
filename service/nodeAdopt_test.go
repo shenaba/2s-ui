@@ -121,6 +121,9 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 	byTag := map[string]uint{}
 	for _, r := range replicas {
 		byTag[r.Tag] = r.Id
+		if r.RemoteId == nil || !strings.Contains(adoptNodeFull[strconv.FormatUint(uint64(*r.RemoteId), 10)], `"tag":"`+r.Tag+`"`) {
+			t.Fatalf("remote ID not stored for %s", r.Tag)
+		}
 	}
 	if len(byTag) != 5 {
 		t.Fatalf("adopted %v, want the five the node has", byTag)
@@ -142,9 +145,9 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 		if want := []uint{byTag["n-vless"]}; !reflect.DeepEqual(ids, want) {
 			t.Errorf("%s: inbounds %v, want only the vless replica %v", c.Name, ids, want)
 		}
-		// The replica's link is the node's, folded in on reconcile.
-		if strings.Contains(links, "vless://") {
-			t.Errorf("%s: replica got a local link: %s", c.Name, links)
+		// Adoption generates the ordinary share link immediately, using the node host.
+		if !strings.Contains(links, "node.example:443") || !strings.Contains(links, `"type": "local"`) {
+			t.Errorf("%s: replica link missing or wrong: %s", c.Name, links)
 		}
 	}
 	if ids, _ := inboundsOf(upstream.Id); len(ids) != 0 {

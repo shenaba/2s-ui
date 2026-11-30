@@ -758,7 +758,7 @@ func (h *Hub) pushStatsRefresh() {
 	}
 }
 
-// HubPushNodesStatus runs on the NodesJob goroutine after RefreshAll.
+// HubPushNodesStatus runs on the node probe goroutine after RefreshAll.
 func HubPushNodesStatus() {
 	h := getHub()
 	if h == nil {
@@ -766,7 +766,7 @@ func HubPushNodesStatus() {
 	}
 	var ns NodeService
 	statuses := ns.GetStatuses()
-	// Guarded: cron.Stop does not wait for in-flight jobs, so an old NodesJob
+	// Guarded: cron.Stop does not wait for in-flight jobs, so an old node probe
 	// can still be running against this hub when the restarted cron's new
 	// instance (a different mutex) fires.
 	h.nodesMu.Lock()

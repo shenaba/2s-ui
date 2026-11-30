@@ -28,14 +28,44 @@ func JoinRemark(clientRemark, inboundRemark string) string {
 	return inboundRemark
 }
 
-func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname string, clientRemark string) []string {
+func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname string, clientRemark string) (links []string) {
+	// Remote snapshots are untrusted input. Keep the existing protection for
+	// malformed replica options, now at the shared URI generator boundary.
+	if i.NodeId != nil {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Warning("link generation panicked for replica ", i.Tag, ": ", r)
+				links = nil
+			}
+		}()
+	}
 	inbound, err := i.MarshalFull()
 	if err != nil {
 		return []string{}
 	}
 
 	var tls map[string]interface{}
-	if i.TlsId > 0 {
+	port := (*inbound)["listen_port"]
+	hasBaseTLS := i.TlsId > 0
+	if i.NodeId != nil {
+		// The replica's client-side snapshot is authoritative for addressing
+		// and TLS. Its server-local TLS foreign key cannot be used here.
+		var out map[string]interface{}
+		if err := json.Unmarshal(i.OutJson, &out); err != nil {
+			return nil
+		}
+		hostname, _ = out["server"].(string)
+		if hostname == "" {
+			return nil
+		}
+		port = out["server_port"]
+		hasBaseTLS = false
+		if base, ok := out["tls"].(map[string]interface{}); ok {
+			if _, ok := base["enabled"].(bool); ok {
+				tls, hasBaseTLS = base, true
+			}
+		}
+	} else if hasBaseTLS {
 		tls = prepareTls(i.Tls)
 	}
 
@@ -45,16 +75,35 @@ func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname stri
 	}
 
 	var Addrs []map[string]interface{}
-	if err := json.Unmarshal(i.Addrs, &Addrs); err != nil {
+	if i.NodeId != nil {
+		// Older replica snapshots may have no address book. Null rows are
+		// ignored; missing address fields fall back to the snapshot, never
+		// the master's hostname. The common loop below merges TLS overrides.
+		_ = json.Unmarshal(i.Addrs, &Addrs)
+		valid := Addrs[:0]
+		for _, addr := range Addrs {
+			if addr == nil {
+				continue
+			}
+			if _, ok := addr["server"]; !ok {
+				addr["server"] = hostname
+			}
+			if _, ok := addr["server_port"]; !ok {
+				addr["server_port"] = port
+			}
+			valid = append(valid, addr)
+		}
+		Addrs = valid
+	} else if err := json.Unmarshal(i.Addrs, &Addrs); err != nil {
 		return []string{}
 	}
 	if len(Addrs) == 0 {
 		Addrs = append(Addrs, map[string]interface{}{
 			"server":      hostname,
-			"server_port": (*inbound)["listen_port"],
+			"server_port": port,
 			"remark":      JoinRemark(clientRemark, i.Tag),
 		})
-		if i.TlsId > 0 {
+		if hasBaseTLS {
 			Addrs[0]["tls"] = tls
 		}
 	} else {
@@ -68,7 +117,7 @@ func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname stri
 			}
 			addrRemark, _ := addr["remark"].(string)
 			Addrs[index]["remark"] = JoinRemark(clientRemark, i.Tag+addrRemark)
-			if i.TlsId > 0 {
+			if hasBaseTLS {
 				newTls := map[string]interface{}{}
 				for k, v := range tls {
 					newTls[k] = v

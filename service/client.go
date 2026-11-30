@@ -602,14 +602,10 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 		allIds = common.UnionUintArray(allIds, ids)
 	}
 
-	// Zero inbounds means removing local links only.
-	// node_id IS NULL: local links for node replicas would carry THIS panel's
-	// hostname — their real links come back from the node via reconciliation
-	// as type "external" (which the non-local pass below preserves). A disabled
-	// inbound has no links (inboundLinks): its stored ones go with this rebuild.
+	// Generate links for every assigned inbound, regardless of its owner.
 	var inbounds []model.Inbound
 	if len(allIds) > 0 {
-		err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? and type in ? and node_id IS NULL", allIds, util.InboundTypeWithLink).Find(&inbounds).Error
+		err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? and type in ?", allIds, util.InboundTypeWithLink).Find(&inbounds).Error
 		if err != nil {
 			return err
 		}
@@ -617,60 +613,6 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 	inboundById := make(map[uint]*model.Inbound, len(inbounds))
 	for i := range inbounds {
 		inboundById[inbounds[i].Id] = &inbounds[i]
-	}
-
-	// Node links are system-owned (refreshNodeLinks rewrites them), so for an
-	// existing client they come from the stored row, not the request payload: a
-	// tab loaded before the last reconcile would otherwise strip them all, and
-	// nothing repairs that until the next reconcile touches this node.
-	var nodeNames []string
-	if err := tx.Model(model.Node{}).Pluck("name", &nodeNames).Error; err != nil {
-		return err
-	}
-
-	// Replica inbounds the payload still references, by tag. A node link is
-	// re-attached only while its inbound is still bound to the client:
-	// otherwise revoking access would leave a working link in the subscription
-	// until refreshNodeLinks next runs, which needs that node to be online — so
-	// revoking a user from an offline node would not take effect at all.
-	replicaTagById := map[uint]string{}
-	if len(allIds) > 0 {
-		var replicas []model.Inbound
-		if err := tx.Model(model.Inbound{}).Select("id", "tag").
-			Where("id in ? and node_id IS NOT NULL", allIds).Find(&replicas).Error; err != nil {
-			return err
-		}
-		for _, r := range replicas {
-			replicaTagById[r.Id] = r.Tag
-		}
-	}
-
-	// Stored links for the existing clients, in one query rather than one per
-	// client — editbulk submits the whole selection through here. An id missing
-	// from the map is a row that vanished concurrently: nothing to re-attach.
-	storedLinksById := map[uint]json.RawMessage{}
-	if len(nodeNames) > 0 {
-		var ids []uint
-		for _, client := range clients {
-			if client.Id != 0 {
-				ids = append(ids, client.Id)
-			}
-		}
-		if len(ids) > 0 {
-			var rows []struct {
-				Id    uint
-				Links json.RawMessage
-			}
-			if err := tx.Model(model.Client{}).Select("id", "links").
-				Where("id in ?", ids).Scan(&rows).Error; err != nil {
-				// Failing open would persist the list with every node link
-				// stripped — the exact loss this re-attach exists to prevent.
-				return err
-			}
-			for _, r := range rows {
-				storedLinksById[r.Id] = r.Links
-			}
-		}
 	}
 
 	for index, client := range clients {
@@ -695,44 +637,9 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 			}
 		}
 
-		// A client being created has no stored row to re-attach from, so its
-		// payload links are kept verbatim — filtering them would drop a
-		// user-authored link whose remark merely looks node-owned.
-		reattach := client.Id != 0 && len(nodeNames) > 0
-
-		// Add non local links (node-owned ones re-attach from the DB below)
 		for _, clientLink := range clientLinks {
-			if clientLink["type"] == "local" {
-				continue
-			}
-			if reattach && isNodeOwnedRemark(clientLink["remark"], nodeNames) {
-				continue
-			}
-			newClientLinks = append(newClientLinks, clientLink)
-		}
-		if stored := storedLinksById[client.Id]; reattach && len(stored) > 0 {
-			var storedLinks []map[string]string
-			if err := json.Unmarshal(stored, &storedLinks); err != nil {
-				return err
-			}
-			keptTags := map[string]bool{}
-			for _, id := range clientInboundIds[index] {
-				if tag, ok := replicaTagById[id]; ok {
-					keptTags[tag] = true
-				}
-			}
-			for _, l := range storedLinks {
-				// type must be checked too: a local inbound tagged like a
-				// node prefix is regenerated above, and re-appending the
-				// stored copy would duplicate it once per save, forever.
-				if l["type"] == "local" || !isNodeOwnedRemark(l["remark"], nodeNames) {
-					continue
-				}
-				sep := strings.Index(l["remark"], "] ")
-				if sep < 0 || !keptTags[l["remark"][sep+2:]] {
-					continue // inbound no longer bound to this client
-				}
-				newClientLinks = append(newClientLinks, l)
+			if clientLink["type"] != "local" {
+				newClientLinks = append(newClientLinks, clientLink)
 			}
 		}
 
@@ -770,14 +677,7 @@ const bindableClientsWhere = "COALESCE(`group`, '') <> ?"
 // inbounds belong to these clients", whether the inbounds were created here or
 // adopted from a node (issue #287).
 //
-// Links go through inboundLinks, so a disabled local inbound gets none (#306).
-// A node replica gets no local link: one generated here would carry THIS
-// panel's hostname. Its real link is the node's own "external" entry, which
-// refreshNodeLinks folds in on the next reconcile — the same reason the other
-// link paths filter on node_id IS NULL. An id the client already holds is not
-// added twice, and a client id that matches no row is skipped, as before; so
-// is a @cluster client (bindableClientsWhere). It returns the ids of the
-// clients it did bind.
+// Links are generated from the same inbound snapshots as subscriptions.
 func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inboundIds []uint, hostname string) ([]uint, error) {
 	if len(clientIds) == 0 || len(inboundIds) == 0 {
 		return nil, nil
@@ -802,9 +702,7 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 	// under one of these remarks is replaced rather than kept beside the new.
 	localTags := map[string]bool{}
 	for i := range inbounds {
-		if inbounds[i].NodeId == nil {
-			localTags[inbounds[i].Tag] = true
-		}
+		localTags[inbounds[i].Tag] = true
 	}
 	for _, client := range clients {
 		// Add inbounds
@@ -835,9 +733,6 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 		json.Unmarshal(client.Links, &clientLinks)
 		for i := range inbounds {
 			inbound := &inbounds[i]
-			if inbound.NodeId != nil {
-				continue
-			}
 			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark))
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
@@ -848,7 +743,7 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 			}
 		}
 		for _, clientLink := range clientLinks {
-			if !localTags[clientLink["remark"]] {
+			if clientLink["type"] != "local" || !localTags[clientLink["remark"]] {
 				newClientLinks = append(newClientLinks, clientLink)
 			}
 		}
@@ -880,12 +775,6 @@ func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag s
 	if err != nil {
 		return err
 	}
-	// Needed to recognise this inbound's node-owned links below; hoisted out of
-	// the loop since it does not vary per client.
-	var nodeNames []string
-	if err = tx.Model(model.Node{}).Pluck("name", &nodeNames).Error; err != nil {
-		return err
-	}
 	for _, client := range clients {
 		// Delete inbounds
 		// Both start non-nil: a nil slice marshals to `null`, and a client whose
@@ -903,15 +792,13 @@ func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag s
 		if err != nil {
 			return err
 		}
-		// Delete links. A node link for the same inbound carries the tag behind
-		// a "[<node>] " prefix, so an exact match alone would leave it behind
-		// for good: nothing else strips links for an inbound that is gone.
+		// Remove only the generated links for this inbound.
 		var clientLinks []map[string]string
 		newClientLinks := []map[string]string{}
 		json.Unmarshal(client.Links, &clientLinks)
 		for _, clientLink := range clientLinks {
 			remark := clientLink["remark"]
-			if remark == tag || isNodeLinkFor(remark, tag, nodeNames) {
+			if clientLink["type"] == "local" && remark == tag {
 				continue
 			}
 			newClientLinks = append(newClientLinks, clientLink)
@@ -920,7 +807,7 @@ func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag s
 		if err != nil {
 			return err
 		}
-		err = tx.Save(&client).Error
+		err = tx.Model(&client).Select("inbounds", "links").Updates(&client).Error
 		if err != nil {
 			return err
 		}
@@ -967,7 +854,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			if err != nil {
 				return err
 			}
-			err = tx.Save(&client).Error
+			err = tx.Model(&client).Update("links", client.Links).Error
 			if err != nil {
 				return err
 			}
@@ -1781,16 +1668,11 @@ func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, f
 	return diffInbounds, nil
 }
 
-// RebuildLocalLinks regenerates every client's local links from the local
-// inbounds, for a setting that changes how all of them are built.
-//
-// node_id IS NULL, as in updateLinksWithFixedInbounds: a local link for a node
-// replica would carry THIS panel's hostname. Replica links are the node's own
-// "external" entries, rebuilt by refreshNodeLinks on the next reconcile.
+// RebuildLocalLinks regenerates all panel-generated links.
 func (s *ClientService) RebuildLocalLinks(tx *gorm.DB, hostname string) error {
 	var inbounds []model.Inbound
 	err := tx.Model(model.Inbound{}).Preload("Tls").
-		Where("type in ? and node_id IS NULL", util.InboundTypeWithLink).Find(&inbounds).Error
+		Where("type in ?", util.InboundTypeWithLink).Find(&inbounds).Error
 	if err != nil {
 		return err
 	}
