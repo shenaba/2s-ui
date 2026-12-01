@@ -58,5 +58,14 @@ func (o Outbound) MarshalJSON() ([]byte, error) {
 		}
 	}
 
+	// Old outbound forms persisted {} for a disabled transport. Do not send
+	// that placeholder to sing-box, which requires a transport type.
+	if raw, ok := combined["transport"].(json.RawMessage); ok {
+		var transport map[string]json.RawMessage
+		if json.Unmarshal(raw, &transport) == nil && len(transport) == 0 {
+			delete(combined, "transport")
+		}
+	}
+
 	return json.Marshal(combined)
 }

@@ -133,11 +133,20 @@ func TestAnOutboundSavedWhileTheCoreIsDownIsKept(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 	rows := outboundRows(t)
+	if err := save(t, s, "outbounds", "new", `{"type":"direct","tag":"bad","unknown_option":true}`); err == nil {
+		t.Fatal("accepted an invalid outbound while the core was stopped")
+	}
+	if n := outboundRows(t); n != rows {
+		t.Fatalf("invalid outbound was stored: %d", n)
+	}
 	if err := save(t, s, "outbounds", "new", `{"type":"direct","tag":"out1"}`); err != nil {
 		t.Fatalf("save with the core down: %v", err)
 	}
 	if n := outboundRows(t); n != rows+1 {
 		t.Errorf("outbound rows = %d, want %d: the save kept", n, rows+1)
+	}
+	if err := save(t, s, "outbounds", "new", `{"type":"vless","tag":"old-tcp","server":"127.0.0.1","server_port":443,"uuid":"d4c754a0-4b79-4ed1-82bb-c2aa8e12c4d2","transport":{}}`); err != nil {
+		t.Fatalf("legacy empty transport: %v", err)
 	}
 }
 

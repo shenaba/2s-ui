@@ -1,71 +1,27 @@
 <template>
   <MDrawer
-    :open="visible"
-    icon="outbound"
-    :color="outColor(outbound.type)"
-    :title="isNew ? $t('ui.outNew') : outbound.tag"
-    :sub="isNew ? $t('ui.outSub') : subTitle"
+    :open="visible" icon="outbound" :color="outColor(outbound.type)"
+    :title="isNew ? $t('ui.outNew') : outbound.tag" :sub="isNew ? $t('ui.outSub') : outbound.type"
     :save-label="isNew ? $t('ui.create') : $t('actions.save')"
-    :width="500"
-    :loading="loading"
-    @close="$emit('close')"
-    @save="saveChanges"
+    :width="500" :loading="loading" @close="$emit('close')" @save="saveChanges"
   >
     <Tabs v-model="tab" :tabs="tabs" />
-
-    <!-- ===================== basics ===================== -->
     <div v-if="tab === 'basics'">
       <div class="grid2">
         <Field :label="$t('type')">
-          <Select v-model="outboundType">
-            <option v-for="(value, key) in outTypes" :key="value" :value="value">{{ key }}</option>
+          <Select v-model="outboundType" :disabled="!schemaReady || loading">
+            <option v-for="type in types" :key="type" :value="type">{{ type }}</option>
           </Select>
         </Field>
-        <Field :label="$t('objects.tag')">
-          <input class="input mono" v-model="outbound.tag" />
-        </Field>
+        <Field :label="$t('objects.tag')"><input class="input mono" v-model="outbound.tag" /></Field>
       </div>
-
-      <div v-if="!NoServer.includes(outbound.type) && !usesRealm" class="grid2">
-        <Field :label="$t('out.addr')">
-          <input class="input mono" v-model="outbound.server" />
-        </Field>
-        <Field :label="$t('out.port')">
-          <input class="input mono" type="number" min="0" v-model.number="outbound.server_port" />
-        </Field>
-      </div>
-
-      <Direct v-if="outbound.type == outTypes.Direct" :data="outbound" />
-      <Socks v-if="outbound.type == outTypes.SOCKS" :data="outbound" />
-      <Http v-if="outbound.type == outTypes.HTTP" :data="outbound" />
-      <Shadowsocks v-if="outbound.type == outTypes.Shadowsocks" :data="outbound" />
-      <Snell v-if="outbound.type == outTypes.Snell" direction="out" :data="outbound" />
-      <Bridge v-if="outbound.type == outTypes.Bridge" direction="out" :data="outbound" />
-      <Vmess v-if="outbound.type == outTypes.VMess" :data="outbound" />
-      <Trojan v-if="outbound.type == outTypes.Trojan" :data="outbound" />
-      <Hysteria v-if="outbound.type == outTypes.Hysteria" :data="outbound" />
-      <Naive v-if="outbound.type == outTypes.Naive" :data="outbound" />
-      <ShadowTls v-if="outbound.type == outTypes.ShadowTLS" :data="outbound" />
-      <Vless v-if="outbound.type == outTypes.VLESS" :data="outbound" />
-      <Tuic v-if="outbound.type == outTypes.TUIC" :data="outbound" />
-      <Hysteria2 v-if="outbound.type == outTypes.Hysteria2" :data="outbound" />
-      <AnyTls v-if="outbound.type == outTypes.AnyTls" :data="outbound" />
-      <Tor v-if="outbound.type == outTypes.Tor" :data="outbound" />
-      <Ssh v-if="outbound.type == outTypes.SSH" :data="outbound" />
-      <Selector v-if="outbound.type == outTypes.Selector" :data="outbound" :tags="tags" />
-      <UrlTest v-if="outbound.type == outTypes.URLTest" :data="outbound" :tags="tags" />
-
-      <Transport v-if="Object.hasOwn(outbound, 'transport')" :data="outbound" />
-      <OutTLS v-if="Object.hasOwn(outbound, 'tls')" :outbound="outbound" />
-      <Multiplex v-if="Object.hasOwn(outbound, 'multiplex')" :data="outbound" />
-      <Dial v-if="!NoDial.includes(outbound.type)" :dial="outbound" />
+      <p v-if="!schemaReady" style="color: var(--text-3)">{{ loading ? 'Loading core schema…' : 'Core schema unavailable; saving disabled.' }}</p>
+      <p v-else-if="!active" style="color: var(--rose)">This outbound type is not available in the embedded core. Stored values have not been changed.</p>
+      <SchemaField v-else-if="schema" :key="revision" :root="schema" :node="active" v-model="outbound"
+        :hidden="['type', 'tag', 'id']" :primary="primary" :references="references" />
     </div>
-
-    <!-- ===================== external link ===================== -->
     <div v-else>
-      <Field :label="$t('client.external')">
-        <input class="input mono" dir="ltr" v-model="link" />
-      </Field>
+      <Field :label="$t('client.external')"><input class="input mono" dir="ltr" v-model="link" /></Field>
       <div style="display: flex; justify-content: center; margin-bottom: 15px;">
         <Btn variant="primary" :loading="loading" @click="linkConvert">{{ $t('submit') }}</Btn>
       </div>
@@ -74,135 +30,89 @@
 </template>
 
 <script lang="ts" setup>
-import Select from '@/components/ui/Select.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { push } from 'notivue'
 import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
 import RandomUtil from '@/plugins/randomUtil'
 import { outColor } from '@/plugins/colors'
-import { OutTypes, Outbound, createOutbound } from '@/types/outbounds'
-import { checkHopInterval } from '@/types/hysteria2'
-import { push } from 'notivue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import Field from '@/components/ui/Field.vue'
+import Select from '@/components/ui/Select.vue'
 import Btn from '@/components/ui/Btn.vue'
-import Dial from '@/components/forms/out/Dial.vue'
-import Multiplex from '@/components/forms/out/Multiplex.vue'
-import Transport from '@/components/forms/out/Transport.vue'
-import OutTLS from '@/components/forms/out/OutTLS.vue'
-import Direct from '@/components/forms/out/protocols/Direct.vue'
-import Socks from '@/components/forms/out/protocols/Socks.vue'
-import Snell from '@/components/forms/out/protocols/Snell.vue'
-import Bridge from '@/components/forms/out/protocols/Bridge.vue'
-import Http from '@/components/forms/out/protocols/Http.vue'
-import Shadowsocks from '@/components/forms/out/protocols/Shadowsocks.vue'
-import Vmess from '@/components/forms/out/protocols/Vmess.vue'
-import Trojan from '@/components/forms/out/protocols/Trojan.vue'
-import Hysteria from '@/components/forms/out/protocols/Hysteria.vue'
-import Naive from '@/components/forms/out/protocols/Naive.vue'
-import ShadowTls from '@/components/forms/out/protocols/OutShadowTls.vue'
-import Vless from '@/components/forms/out/protocols/Vless.vue'
-import Tuic from '@/components/forms/out/protocols/Tuic.vue'
-import Hysteria2 from '@/components/forms/out/protocols/Hysteria2.vue'
-import AnyTls from '@/components/forms/out/protocols/AnyTls.vue'
-import Tor from '@/components/forms/out/protocols/Tor.vue'
-import Ssh from '@/components/forms/out/protocols/Ssh.vue'
-import Selector from '@/components/forms/out/protocols/Selector.vue'
-import UrlTest from '@/components/forms/out/protocols/UrlTest.vue'
-
-const props = defineProps<{
-  visible: boolean
-  id: number
-  data: string
-  tags: string[]
-}>()
+import SchemaField from './SchemaField.vue'
+import { type Schema, catalog, initial, issue } from './schema'
+const props = defineProps<{ visible: boolean; id: number; data: string; tags: string[] }>()
 const emit = defineEmits<{ close: [] }>()
-
 const { t } = useI18n({ useScope: 'global' })
-
-const outTypes = OutTypes
-const NoDial = [OutTypes.Selector, OutTypes.URLTest]
-const NoServer = [OutTypes.Direct, OutTypes.Selector, OutTypes.URLTest, OutTypes.Tor, OutTypes.Bridge]
-
-const outbound = ref<Outbound>(createOutbound('direct', { tag: '' }))
-// A hysteria2 outbound pointed at a realm learns the server's current address
-// from it, and sing-box refuses the two together. Only that protocol has a
-// realm, so the field is enough to recognise the case.
-const usesRealm = computed(() => (<any>outbound.value).realm != undefined)
-const tab = ref('basics')
-const link = ref('')
-const loading = ref(false)
-
+const outbound = ref<Record<string, any>>({ type: 'direct', tag: '' })
+const schema = ref<Schema>()
+const tab = ref('basics'), link = ref(''), loading = ref(false), revision = ref(0)
 const isNew = computed(() => props.id === 0)
-const subTitle = computed(() =>
-  outbound.value.type + (outbound.value.server ? ' · ' + outbound.value.server : ''))
-const tabs = computed((): [string, string][] => [
-  ['basics', t('client.basics')],
-  ['external', t('client.external')],
-])
-
-const updateData = (id: number) => {
-  if (id > 0) {
-    const newData = JSON.parse(props.data)
-    outbound.value = createOutbound(newData.type, newData)
-  } else {
-    outbound.value = createOutbound('direct', { tag: 'direct-' + RandomUtil.randomSeq(3) })
-  }
-  tab.value = 'basics'
-  link.value = ''
-}
-
-// Tag change only in add outbound; keep previous basics (legacy changeType)
-const outboundType = computed({
-  get: () => outbound.value.type,
-  set: (v: string) => {
-    outbound.value.type = v
-    const tag = props.id > 0 ? outbound.value.tag : outbound.value.type + '-' + RandomUtil.randomSeq(3)
-    const prevConfig = {
-      id: outbound.value.id,
-      tag: tag,
-      listen: outbound.value.listen,
-      listen_port: outbound.value.listen_port,
-    }
-    outbound.value = createOutbound(outbound.value.type, prevConfig)
-  },
+const tabs = computed((): [string, string][] => [['basics', t('client.basics')], ['external', t('client.external')]])
+const variants = computed<Record<string, Schema[]>>(() => schema.value ? catalog(schema.value) : {})
+const schemaReady = computed(() => Object.keys(variants.value).length > 0)
+const types = computed(() => [...new Set([...Object.keys(variants.value), outbound.value.type])].filter(Boolean).sort())
+const active = computed<Schema | undefined>(() => {
+  const options = variants.value[outbound.value.type]
+  return options?.length === 1 ? options[0] : options?.length ? { oneOf: options } : undefined
 })
-
-const saveChanges = async () => {
-  if (!props.visible) return
-  // check duplicate tag
-  const isDuplicatedTag = Data().checkTag('outbound', props.id, outbound.value.tag)
-  if (isDuplicatedTag) return
-  const hopError = checkHopInterval(outbound.value)
-  if (hopError) {
-    push.error({ message: t(hopError) })
-    return
-  }
-
-  // save data
+// Only layout hints: fields are shown iff they actually exist in the core schema.
+const primary = ['server', 'server_port', 'username', 'user', 'password', 'uuid', 'method', 'security', 'version', 'psk', 'flow', 'outbounds', 'tls', 'transport', 'obfs', 'realm', 'multiplex', 'udp_over_tcp']
+const tagsOf = (items: any): string[] => Array.isArray(items) ? items.map(o => o?.tag).filter((tag): tag is string => typeof tag === 'string' && tag !== '') : []
+const references = computed(() => ({
+  outbound: props.tags.filter(tag => tag !== outbound.value.tag),
+  dns_server: tagsOf(Data().config?.dns?.servers),
+  http_client: tagsOf(Data().config?.http_clients),
+  network_namespace: tagsOf(Data().config?.network_namespaces),
+}))
+function resetForm(data: Record<string, any>) {
+  // The DB id is panel metadata, not part of the schema. Attach it only on save.
+  const { id: _id, ...raw } = data
+  // Older forms used an empty transport object as an off switch. It has no
+  // transport parameters and is not a valid sing-box transport variant.
+  if (raw.transport && typeof raw.transport === 'object' && !Array.isArray(raw.transport) && Object.keys(raw.transport).length === 0) delete raw.transport
+  outbound.value = raw; revision.value++
+}
+const outboundType = computed({ get: () => outbound.value.type, set: (type: string) => {
+  if (!schema.value || type === outbound.value.type) return
+  const options = variants.value[type]; if (!options?.length) return
+  resetForm({ ...initial(schema.value, options[0]!), type, tag: props.id ? outbound.value.tag : type + '-' + RandomUtil.randomSeq(3) })
+}})
+let session = 0
+async function saveChanges() {
+  if (!props.visible || loading.value) return
+  if (!schema.value || !active.value) { push.error({ message: 'Core schema unavailable for this outbound' }); return }
+  if (typeof outbound.value.tag !== 'string' || !outbound.value.tag.trim()) { push.error({ message: t('objects.tag') + ': required' }); return }
+  const problem = issue(schema.value, active.value, outbound.value)
+  if (problem) { push.error({ message: problem }); return }
+  if (Data().checkTag('outbound', props.id, outbound.value.tag)) return
+  const current = session
   loading.value = true
-  const success = await Data().save('outbounds', props.id == 0 ? 'new' : 'edit', outbound.value)
-  if (success) emit('close')
-  loading.value = false
+  try {
+    const ok = await Data().save('outbounds', props.id ? 'edit' : 'new', { ...outbound.value, ...(props.id ? { id: props.id } : {}) })
+    if (ok && current === session) emit('close')
+  } finally { if (current === session) loading.value = false }
 }
-
-const linkConvert = async () => {
-  if (link.value.length > 0) {
-    loading.value = true
+async function linkConvert() {
+  if (!link.value || loading.value) return
+  const current = session
+  loading.value = true
+  try {
     const msg = await HttpUtils.post('api/linkConvert', { link: link.value })
-    loading.value = false
-    if (msg.success) {
-      outbound.value = msg.obj
-      if (props.id > 0) outbound.value.id = props.id
-      tab.value = 'basics'
-      link.value = ''
-    }
-  }
+    if (current === session && msg.success && msg.obj) { resetForm(msg.obj); tab.value = 'basics'; link.value = '' }
+  } finally { if (current === session) loading.value = false }
 }
-
-watch(() => props.visible, (v) => {
-  if (v) updateData(props.id)
-})
+watch(() => props.visible, async visible => {
+  const current = ++session
+  if (!visible) { loading.value = false; return }
+  resetForm(props.id ? JSON.parse(props.data) : { type: 'direct', tag: 'direct-' + RandomUtil.randomSeq(3) })
+  tab.value = 'basics'; link.value = ''; schema.value = undefined; loading.value = true
+  try {
+    const msg = await HttpUtils.get('api/outboundSchema')
+    if (current === session && msg.success && msg.obj) schema.value = msg.obj
+  } finally { if (current === session) loading.value = false }
+}, { immediate: true })
 </script>

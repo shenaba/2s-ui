@@ -110,7 +110,7 @@ const linkCheck = async () => {
     if (msg.obj?.length > 0) {
       msg.obj.forEach((o: any, index: number) => {
         if (newOutboundTags.value.includes(o.tag)) o.tag = o.tag + '-' + (index + 1)
-        outbounds.value.push(createOutbound(o.type, o))
+        outbounds.value.push({ ...o })
         outChecks.value.push(0)
       })
       if (addUrlTest.value) {

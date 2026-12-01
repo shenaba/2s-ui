@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -127,5 +129,80 @@ func TestGetExternalSubBodyForms(t *testing.T) {
 				t.Errorf("got %v, want the two nodes", got)
 			}
 		})
+	}
+}
+
+// Import uses the same parser as the exports, but refuses lossy server links.
+func TestServerOutboundImport(t *testing.T) {
+	pin := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	vm := base64.StdEncoding.EncodeToString([]byte(`{"add":"example.com","port":"443","id":"test","net":"ws","path":"/ws?ed=1024","aid":"1","scy":"aes-128-gcm","tls":"tls","allowInsecure":false}`))
+	for _, c := range []struct {
+		name, uri string
+		want      map[string]interface{}
+	}{
+		{"hy2", "hy2://user:pass@example.com:443,10000-11000?obfs=salamander&obfs-password=x&pinSHA256=" + url.QueryEscape(pin), map[string]interface{}{"server_port": 443, "password": "user:pass", "server_ports": []string{"443:443", "10000:11000"}, "tls.certificate_public_key_sha256": []string{pin}, "obfs.password": "x"}},
+		{"hy", "hy://example.com?auth=a&upmbps=80&downmbps=100&obfs=x&mport=443,9000-9100", map[string]interface{}{"server_port": 443, "obfs": "x", "auth_str": "a", "server_ports": []string{"443:443", "9000:9100"}}},
+		{"vless", "vless://test@example.com?security=tls&type=ws&path=%2Fws%3Ffoo%3D1%26ed%3D2048", map[string]interface{}{"server_port": 443, "transport.path": "/ws?foo=1", "transport.max_early_data": 2048, "transport.early_data_header_name": "Sec-WebSocket-Protocol"}},
+		{"vmess", "vmess://" + vm, map[string]interface{}{"security": "aes-128-gcm", "alter_id": 1, "tls.insecure": nil, "transport.max_early_data": 1024}},
+		{"vless-tcp", "vless://test@example.com:443?type=tcp", map[string]interface{}{"transport": nil, "tls": nil}},
+		{"trojan", "trojan://pw@example.com", map[string]interface{}{"server_port": 443, "tls.enabled": true, "transport": nil}},
+		{"trojan-no-tls", "trojan://pw@example.com:80?security=none", map[string]interface{}{"tls.enabled": nil}},
+		{"anytls", "anytls://a:b@example.com", map[string]interface{}{"password": "a:b"}},
+		{"tuic", "tuic://test:pw@example.com?zero-rtt-handshake=1&udp-over-stream=1&heartbeat=10s", map[string]interface{}{"zero_rtt_handshake": true, "udp_over_stream": true, "heartbeat": "10s"}},
+		{"ss", "ss://aes-128-gcm:pw@example.com:8388?type=ws&host=s.example&path=%2Fws&security=tls", map[string]interface{}{"plugin": "v2ray-plugin", "plugin_opts": "tls;host=s.example;path=/ws"}},
+		{"ss-plain", "ss://aes-128-gcm:pw@example.com:8388?type=tcp&plugin=none", map[string]interface{}{"plugin": nil}},
+		{"naive", "naive+quic://u:p@example.com?sni=s.example&tfo=1", map[string]interface{}{"quic": true, "tcp_fast_open": true, "tls.server_name": "s.example"}},
+		{"https", "https://u:p@example.com:443?sni=s.example", map[string]interface{}{"tls.server_name": "s.example"}},
+		{"socks", "socks5://u:p@example.com:1080", map[string]interface{}{"server_port": 1080, "username": "u", "password": "p"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, tag, err := GetServerOutbound(c.uri, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (*out)["server"] != "example.com" || tag == "" {
+				t.Fatal("missing endpoint or tag")
+			}
+			for key, want := range c.want {
+				var got interface{} = *out
+				for _, part := range strings.Split(key, ".") {
+					m, _ := got.(map[string]interface{})
+					got = m[part]
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s = %#v, want %#v", key, got, want)
+				}
+			}
+		})
+	}
+	for _, uri := range []string{
+		"vless://test@example.com:443?type=xhttp", "vless://test@example.com:443?encryption=mlkem", "vless://test@example.com:0", "vless://test@example.com:65536", "vless://example.com:443", "hy2://pw@example.com?obfs=gecko", "hy2://pw@example.com?mport=9000-8000", "hy2://pw@example.com?pinSHA256=" + strings.Repeat("a", 64), "naive+https://u:p@example.com?insecure=1",
+	} {
+		if _, _, err := GetServerOutbound(uri, 0); err == nil {
+			t.Errorf("accepted %s", uri)
+		}
+	}
+}
+
+func TestServerOutboundBulkImport(t *testing.T) {
+	legacy := "http2://" + base64.StdEncoding.EncodeToString([]byte("u:p@example.com:443")) + "#old"
+	modern := "naive+https://u:p@example.com:443#new"
+	h3 := "naive+quic://u:p@example.com:443#h3"
+	for _, c := range []struct {
+		body  string
+		count int
+	}{{strings.Join([]string{legacy, modern, h3}, "\n"), 2}, {modern + "\ninvalid", 0}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(c.body)) }))
+		out, err := GetServerExternalSub(srv.URL)
+		srv.Close()
+		if c.count == 0 {
+			if err == nil || !strings.Contains(err.Error(), "link 2") {
+				t.Fatal("expected indexed error", err)
+			}
+			continue
+		}
+		if err != nil || len(out) != c.count {
+			t.Fatalf("got %d, err %v", len(out), err)
+		}
 	}
 }

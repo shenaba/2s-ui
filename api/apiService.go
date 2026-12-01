@@ -691,13 +691,13 @@ func (a *ApiService) ResetTraffic(c *gin.Context) {
 
 func (a *ApiService) LinkConvert(c *gin.Context) {
 	link := c.Request.FormValue("link")
-	result, _, err := util.GetOutbound(link, 0)
+	result, _, err := util.GetServerOutbound(link, 0)
 	jsonObj(c, result, err)
 }
 
 func (a *ApiService) SubConvert(c *gin.Context) {
 	link := c.Request.FormValue("link")
-	result, err := util.GetExternalSub(link)
+	result, err := util.GetServerExternalSub(link)
 	jsonObj(c, result, err)
 }
 
