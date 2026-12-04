@@ -300,28 +300,27 @@ fi
 # core/quicgrace is not a copy either: it takes over the listening that
 # qtls.ListenWithOptions would do for the QUIC services, through a hook that
 # is not handed the ListenOptions the service's Start built. So the inbounds
-# restate those options themselves (gracefulTLS in each copy's users.go), and
-# hysteria2's states gecko's default packet sizes, which are unexported
-# there. #331 was exactly this going stale: sing-quic moved obfuscation from a
-# wrapped PacketConn onto ListenOptions.PacketCodec, every obfuscated inbound
-# stopped answering, and nothing here noticed because none of it is in
-# sing-box. Pinned the same way: when one changes, read it against
-# core/quicgrace and the gracefulTLS functions, carry over whatever matters,
-# then update the sum. core/quic_obfs_test.go and core/quic_close_test.go are
-# what say the result still works.
+# restate those options themselves (gracefulTLS in each copy's users.go). #331
+# was exactly this going stale: for sing-box 1.14.6 sing-quic moved
+# obfuscation from a wrapped PacketConn onto ListenOptions.PacketCodec, every
+# obfuscated inbound stopped answering, and nothing here noticed because none
+# of it is in sing-box; with 1.14.7 it moved back, and a codec restated here
+# would have obfuscated twice. Pinned the same way: when one changes, read it
+# against core/quicgrace and the gracefulTLS functions, carry over whatever
+# matters, then update the sum. core/quic_obfs_test.go and
+# core/quic_close_test.go are what say the result still works.
 quic_sha256() {
   case "$1" in
-    quic.go) echo 1bdfbce0fda54feef93b4d488a1f53185f53a86f30960fa7afffd058cf31d6dd ;;
-    hysteria/service.go) echo 033e0bb8c81a1f6bf1849aa457b430b0db1d2fe6e3864d8dd42a7101ac890c1b ;;
-    hysteria2/service.go) echo 29aef21bb887ae734ec0671a3e74dd303194e7eba6d65d3c1f404f4fd7a49c53 ;;
-    hysteria2/gecko.go) echo 5b47ec83d71a73be404c9891d8ee6ccd7aa9316aa64eac62448d9fbf979023af ;;
+    quic.go) echo 4fac91cdfc7d5c3b5b460095912f66f9a35e7e5a3d6bf338b911fe3f4f5e06ac ;;
+    hysteria/service.go) echo bcb9fe10d2fb6f4af48432d37e29705d9d7c3d2225c4adccf10311b5b5434498 ;;
+    hysteria2/service.go) echo 8a8720cd5dbd4c58f6372b6b103d38575150a831c3d724b5a0ff3640d6a98b14 ;;
     tuic/service.go) echo 57854baf634ac006bb1af58571d2d50c30c07ecac0659c86eacfa1da99ed1b5a ;;
   esac
 }
 
 echo "checking sing-quic files mirrored by core/quicgrace"
 quic_status=0
-for name in quic.go hysteria/service.go hysteria2/service.go hysteria2/gecko.go tuic/service.go; do
+for name in quic.go hysteria/service.go hysteria2/service.go tuic/service.go; do
   upstream_file="$QUIC_MODDIR/$name"
   if [ ! -f "$upstream_file" ]; then
     echo "  sing-quic $name: FAIL - gone from sing-quic"
