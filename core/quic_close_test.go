@@ -32,27 +32,28 @@ func TestRemovingAQUICInboundTellsItsClients(t *testing.T) {
 		"enabled": true, "server_name": "t.example.com", "alpn": []string{"h3"},
 		"certificate_path": certPath, "key_path": keyPath,
 	}
-	// The obfuscated cases are why the client takes a codec: an obfuscated
-	// inbound must keep its graceful close too, and the obvious fix for #331 --
-	// not wrapping an obfuscated listener at all -- would have given it up.
+	// The obfuscated cases are why the client obfuscates its socket: an
+	// obfuscated inbound must keep its graceful close too, and the obvious fix
+	// for #331 -- not wrapping an obfuscated listener at all -- would have
+	// given it up.
 	for _, tc := range []struct {
 		name    string
 		options map[string]any
-		codec   func() quic.PacketCodec
+		obfs    func(net.PacketConn) net.PacketConn
 	}{
 		{"hysteria", map[string]any{"type": "hysteria", "up_mbps": 100, "down_mbps": 100,
 			"users": []any{map[string]any{"name": "u", "auth_str": "p"}}}, nil},
 		{"hysteria obfs", map[string]any{"type": "hysteria", "up_mbps": 100, "down_mbps": 100, "obfs": "o",
 			"users": []any{map[string]any{"name": "u", "auth_str": "p"}}},
-			func() quic.PacketCodec { return hysteria.NewXPlusCodec([]byte("o")) }},
+			func(c net.PacketConn) net.PacketConn { return hysteria.NewXPlusPacketConn(c, []byte("o")) }},
 		{"hysteria2", map[string]any{"type": "hysteria2",
 			"users": []any{map[string]any{"name": "u", "password": "p"}}}, nil},
 		{"hysteria2 salamander", map[string]any{"type": "hysteria2", "obfs": map[string]any{"type": "salamander", "password": "o"},
 			"users": []any{map[string]any{"name": "u", "password": "p"}}},
-			func() quic.PacketCodec { return hysteria2.NewSalamanderCodec([]byte("o")) }},
+			func(c net.PacketConn) net.PacketConn { return hysteria2.NewSalamanderConn(c, []byte("o")) }},
 		{"hysteria2 gecko", map[string]any{"type": "hysteria2", "obfs": map[string]any{"type": "gecko", "password": "o"},
 			"users": []any{map[string]any{"name": "u", "password": "p"}}},
-			func() quic.PacketCodec { return hysteria2.NewGeckoCodec([]byte("o"), 512, 1200) }},
+			func(c net.PacketConn) net.PacketConn { return hysteria2.NewGeckoConn(c, []byte("o"), 512, 1200) }},
 		{"tuic", map[string]any{"type": "tuic", "congestion_control": "cubic",
 			"users": []any{map[string]any{"name": "u", "uuid": "2dd61d93-75d8-4da4-ac0e-6aece7eac365", "password": "p"}}}, nil},
 	} {
@@ -99,10 +100,11 @@ func TestRemovingAQUICInboundTellsItsClients(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = pc.Close() })
-			transport := &quic.Transport{Conn: pc}
-			if tc.codec != nil {
-				transport.PacketCodec = tc.codec()
+			var clientConn net.PacketConn = pc
+			if tc.obfs != nil {
+				clientConn = tc.obfs(pc)
 			}
+			transport := &quic.Transport{Conn: clientConn}
 			t.Cleanup(func() { _ = transport.Close() })
 			client, err := transport.Dial(ctx, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port},
 				&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},

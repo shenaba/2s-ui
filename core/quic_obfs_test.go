@@ -30,11 +30,8 @@ func TestObfuscatedQUICInboundsAnswerTheirClients(t *testing.T) {
 	clientTLS := map[string]any{"enabled": true, "server_name": "t.example.com", "insecure": true,
 		"alpn": []string{"h3"}}
 	salamander := map[string]any{"type": "salamander", "password": "obfs-pass"}
-	// No sizes, so the server's codec takes the defaults gracefulTLS restates.
-	// This proves it connects, not that those defaults are sing-quic's: gecko
-	// uses the sizes only to pad what it sends, never to decode, so a server
-	// padding to the wrong range still talks to every client. What guards the
-	// values is the pin on hysteria2/gecko.go in check-protocol-copies.sh.
+	// No sizes, so the service fills in its own defaults; the sized case is
+	// the one that hands them through.
 	gecko := map[string]any{"type": "gecko", "password": "obfs-pass"}
 	geckoSized := map[string]any{"type": "gecko", "password": "obfs-pass",
 		"min_packet_size": 600, "max_packet_size": 1000}
