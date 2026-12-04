@@ -159,6 +159,9 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		if err != nil {
 			return err
 		}
+		if act == "new" {
+			inbound.Id = 0
+		}
 		// Node replicas are read-only on this panel (edit them on their node;
 		// reconciliation refreshes the copy). Rejecting here also prevents an
 		// edit without node_id from silently flipping a replica into a local
@@ -179,7 +182,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		if act == "edit" {
 			var old model.Inbound
 			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down").
-				Where("id = ?", inbound.Id).Find(&old).Error
+				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
 				return err
 			}

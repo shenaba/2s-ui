@@ -558,7 +558,7 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		if err != nil {
 			return err
 		}
-		// Remove adopted inbounds before deleting their node.
+		// Refuse deletion while adopted inbounds still reference this node.
 		var replicas int64
 		err = tx.Model(model.Inbound{}).Where("node_id = ?", id).Count(&replicas).Error
 		if err != nil {

@@ -43,8 +43,9 @@ func TestExpectedClientsCarriesLimitIp(t *testing.T) {
 
 	const nodeId = uint(7)
 	node := nodeId
+	remote := uint(42)
 	replica := model.Inbound{
-		Type: "vless", Tag: "vless-replica", NodeId: &node,
+		Type: "vless", Tag: "vless-replica", NodeId: &node, RemoteId: &remote,
 		Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`), Options: json.RawMessage(`{}`),
 	}
 	if err := db.Create(&replica).Error; err != nil {
@@ -63,7 +64,7 @@ func TestExpectedClientsCarriesLimitIp(t *testing.T) {
 	}
 
 	var svc NodeSyncService
-	expected, err := svc.expectedClients(nodeId, vlessInventory(map[string]uint{"vless-replica": 42}))
+	expected, _, err := svc.expectedClients(nodeId, vlessInventory(map[string]uint{"vless-replica": 42}))
 	if err != nil {
 		t.Fatalf("expectedClients: %v", err)
 	}
@@ -253,8 +254,9 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	nid := nodeId
 	// The snapshot as adoption left it. Both halves carry the old port: Options
 	// is what the inbounds list reads, OutJson is what link generation reads.
+	remote := uint(9)
 	adopted := model.Inbound{
-		Type: "vless", Tag: "vless-node", NodeId: &nid,
+		Type: "vless", Tag: "vless-node", NodeId: &nid, RemoteId: &remote,
 		Options: json.RawMessage(`{"listen_port":443}`),
 		OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`),
 		Addrs:   json.RawMessage(`[]`),
@@ -386,9 +388,9 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 		}
 	})
 
-	nid := uint(3)
+	nid, remote := uint(3), uint(9)
 	replica := model.Inbound{
-		Type: "vless", Tag: "vless-node", NodeId: &nid,
+		Type: "vless", Tag: "vless-node", NodeId: &nid, RemoteId: &remote,
 		Options: json.RawMessage(`{"listen_port":443}`),
 		OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`),
 		Addrs:   json.RawMessage(`[]`),
@@ -501,8 +503,8 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = database.CloseDBForTest() })
 	db := database.GetDB()
-	nodeID := uint(7)
-	replica := model.Inbound{Type: "vless", Tag: "old", NodeId: &nodeID, Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+	nodeID, remote := uint(7), uint(12)
+	replica := model.Inbound{Type: "vless", Tag: "old", NodeId: &nodeID, RemoteId: &remote, Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
 	if err := db.Create(&replica).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -543,8 +545,8 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	if got.Tag != "new" || got.RemoteId == nil || *got.RemoteId != 12 {
 		t.Fatalf("wrong replica identity: %+v", got)
 	}
-	want, err := svc.expectedClients(nodeID, vlessInventory(map[string]uint{"new": 12, "old": 99}))
-	if err != nil || !jsonEqual(want["alice"]["inbounds"], json.RawMessage(`[12]`)) {
+	want, retained, err := svc.expectedClients(nodeID, vlessInventory(map[string]uint{"new": 12, "old": 99}))
+	if err != nil || retained["alice"] || !jsonEqual(want["alice"]["inbounds"], json.RawMessage(`[12]`)) {
 		t.Fatalf("client binding lost: %v, %v", want, err)
 	}
 	var stored model.Client
@@ -561,36 +563,41 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	if len(links) != 2 || links[0]["remark"] != "new" || links[0]["type"] != "local" || !strings.Contains(links[0]["uri"], "node.example:8443") {
 		t.Fatalf("renamed replica link not refreshed: %s", stored.Links)
 	}
-	// Gone from the node: id 12 and the tag "new" are both absent. The row and
-	// every assignment to it stay; it is switched off, which takes its links.
-	refresh(map[string]uint{"other": 99})
-	if err := db.First(&got, replica.Id).Error; err != nil {
-		t.Fatalf("replica gone from the node was deleted: %v", err)
+	// The old ID is absent, even though its tag has been reused by ID 99.
+	// The master snapshot, enable flag, links and assignments must not change.
+	before := got
+	beforeLinks := append(json.RawMessage(nil), stored.Links...)
+	missing := vlessInventory(map[string]uint{"new": 99})
+	if changed, err := svc.refreshReplicas(node, srv.Client(), missing); changed || err != nil {
+		t.Fatalf("missing ID must not change replica: %v, %v", changed, err)
 	}
-	if got.Enable || got.Tag != "new" || got.RemoteId == nil || *got.RemoteId != 12 {
-		t.Fatalf("replica gone from the node: %+v, want it kept, switched off", got)
+	if err := db.First(&got, replica.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enable || got.Tag != before.Tag || got.RemoteId == nil || *got.RemoteId != 12 ||
+		!jsonEqual(got.Options, before.Options) || !jsonEqual(got.OutJson, before.OutJson) || !jsonEqual(got.Addrs, before.Addrs) {
+		t.Fatalf("missing ID changed replica: %+v", got)
 	}
 	if err := db.First(&stored, c.Id).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !jsonEqual(stored.Inbounds, ids) {
-		t.Fatalf("assignments changed: %s, want %s", stored.Inbounds, ids)
+	if !jsonEqual(stored.Inbounds, ids) || !jsonEqual(stored.Links, beforeLinks) {
+		t.Fatalf("missing ID changed assignments or links: %s %s", stored.Inbounds, stored.Links)
 	}
-	if !jsonEqual(stored.Links, c.Links) {
-		t.Fatalf("links of a switched-off replica: %s, want only %s", stored.Links, c.Links)
+	want, retained, err = svc.expectedClients(nodeID, missing)
+	if err != nil || len(want) != 0 || !retained["alice"] {
+		t.Fatalf("missing ID must not push or delete client: %v, %v, %v", want, retained, err)
 	}
-	want, err = svc.expectedClients(nodeID, vlessInventory(map[string]uint{"other": 99}))
-	if err != nil || len(want) != 0 {
-		t.Fatalf("a replica gone from the node is still pushed: %v, %v", want, err)
+	if changed, err := svc.refreshReplicas(node, srv.Client(), missing); changed || err != nil {
+		t.Fatalf("second missing round changed replica: %v, %v", changed, err)
 	}
-	// Once switched off, the next round writes nothing.
-	if changed, err := svc.refreshReplicas(node, srv.Client(), vlessInventory(map[string]uint{"other": 99})); changed || err != nil {
-		t.Fatalf("second round on a switched-off replica = %v, %v", changed, err)
+	// An explicit unassignment is different from a missing remote inbound.
+	if err := db.Model(&stored).Update("inbounds", json.RawMessage(`[]`)).Error; err != nil {
+		t.Fatal(err)
 	}
-	// It comes back on by itself when its inbound reappears there.
-	refresh(map[string]uint{"new": 12})
-	if err := db.First(&got, replica.Id).Error; err != nil || !got.Enable {
-		t.Fatalf("replica not back on after its inbound reappeared: %+v, %v", got, err)
+	want, retained, err = svc.expectedClients(nodeID, missing)
+	if err != nil || len(want) != 0 || retained["alice"] {
+		t.Fatalf("explicit unassignment was not recognized: %v, %v, %v", want, retained, err)
 	}
 }
 
@@ -605,16 +612,16 @@ func TestMatchReplicas(t *testing.T) {
 		{Id: 8, Tag: "retyped", Type: "trojan"},
 	})
 	replicas := []model.Inbound{
-		{Id: 10, Tag: "a", Type: "vless"},                        // legacy, by tag
-		{Id: 11, Tag: "c", Type: "vless", RemoteId: id(2)},       // id reused by an unrelated inbound
-		{Id: 12, Tag: "d", Type: "vless", RemoteId: id(4)},       // recreated under the same tag
+		{Id: 10, Tag: "a", Type: "vless"},                        // legacy: no automatic match
+		{Id: 11, Tag: "c", Type: "vless", RemoteId: id(2)},       // same stored ID, mutable tag and type
+		{Id: 12, Tag: "d", Type: "vless", RemoteId: id(4)},       // new ID, same tag: no match
 		{Id: 13, Tag: "old", Type: "vless", RemoteId: id(7)},     // renamed on the node
 		{Id: 14, Tag: "retyped", Type: "vless", RemoteId: id(8)}, // its type edited on the node
 		{Id: 15, Tag: "gone", Type: "vless", RemoteId: id(9)},    // deleted there
 		{Id: 16, Tag: "gone-legacy", Type: "vless"},              // legacy, deleted or renamed there
 	}
 	got := matchReplicas(replicas, inv)
-	want := map[uint]uint{10: 1, 12: 5, 13: 7, 14: 8}
+	want := map[uint]uint{11: 2, 13: 7, 14: 8}
 	if len(got) != len(want) {
 		t.Errorf("matched %d replicas, want %d: %v", len(got), len(want), got)
 	}
@@ -623,8 +630,7 @@ func TestMatchReplicas(t *testing.T) {
 			t.Errorf("replica %d matched %d, want %d", rid, got[rid].Id, remote)
 		}
 	}
-	// Two replicas never claim one node inbound: a bound one keeps its own id
-	// ahead of a legacy one carrying the same tag.
+	// A legacy row never claims a remote inbound by tag.
 	clash := matchReplicas([]model.Inbound{
 		{Id: 20, Tag: "a", Type: "vless"},
 		{Id: 21, Tag: "renamed-away", Type: "vless", RemoteId: id(1)},
@@ -678,7 +684,7 @@ func TestReplicaRenameCollisionDoesNotStopThePush(t *testing.T) {
 	if err := db.First(&got, replica.Id).Error; err != nil || got.Tag != "vless-e" {
 		t.Fatalf("replica after a refused rename: %+v, %v", got, err)
 	}
-	want, err := svc.expectedClients(nodeID, inv)
+	want, retained, err := svc.expectedClients(nodeID, inv)
 	if err != nil {
 		t.Fatalf("expectedClients: %v", err)
 	}
@@ -686,8 +692,8 @@ func TestReplicaRenameCollisionDoesNotStopThePush(t *testing.T) {
 	if !ok || !jsonEqual(bob["inbounds"], json.RawMessage(`[4]`)) || bob["enable"] != false {
 		t.Fatalf("bob not pushed switched off onto inbound 4: %v", want)
 	}
-	if _, ok := want["broken"]; ok {
-		t.Error("a client with unreadable assignments was pushed")
+	if _, ok := want["broken"]; ok || !retained["broken"] {
+		t.Error("a client with unreadable assignments must be neither pushed nor deleted")
 	}
 }
 

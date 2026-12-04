@@ -138,25 +138,8 @@ func newNodeInventory(rows []remoteInbound) nodeInventory {
 	return inv
 }
 
-// matchReplicas decides which node inbound each of this node's replicas
-// stands for. It is the one identity rule refreshReplicas and expectedClients
-// share, so a replica the refresh would not follow is never pushed onto that
-// inbound either.
-//
-// A bound replica follows its remote id while the inbound there is still
-// recognisably the same one: same type (a rename) or same tag (an edit of the
-// type). An id whose inbound changed both is not taken as the same inbound:
-// node ids are only stable within one database, and a node rebuilt from
-// scratch or restored from an older backup hands the same id to an unrelated
-// inbound.
-//
-// What is left is matched by tag, once per node inbound: a legacy replica
-// (adopted before remote ids existed) by tag alone, as it always was, and a
-// bound one only to an inbound of its own type -- deleted and recreated under
-// the same tag on the node, which gives it a new id.
-//
-// A replica with no match is absent from the result. Nothing here deletes it:
-// the row carries every client's assignment to it.
+// matchReplicas uses only the stored remote ID within the given node.
+// Missing or unbound rows remain untouched; only explicit import binds an ID.
 func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteInbound {
 	matched := make(map[uint]remoteInbound, len(replicas))
 	claimed := make(map[uint]bool, len(replicas))
@@ -165,17 +148,7 @@ func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteI
 			continue
 		}
 		ib, ok := inv.byID[*r.RemoteId]
-		if !ok || claimed[ib.Id] || (ib.Type != r.Type && ib.Tag != r.Tag) {
-			continue
-		}
-		matched[r.Id], claimed[ib.Id] = ib, true
-	}
-	for _, r := range replicas {
-		if _, done := matched[r.Id]; done {
-			continue
-		}
-		ib, ok := inv.byTag[r.Tag]
-		if !ok || claimed[ib.Id] || (r.RemoteId != nil && ib.Type != r.Type) {
+		if !ok || claimed[ib.Id] {
 			continue
 		}
 		matched[r.Id], claimed[ib.Id] = ib, true
@@ -565,7 +538,7 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 		return err
 	}
 
-	expected, err := s.expectedClients(nodeId, inv)
+	expected, retained, err := s.expectedClients(nodeId, inv)
 	if err != nil {
 		return err
 	}
@@ -596,7 +569,7 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 	}
 	// del: on the node, in @cluster, but no longer expected
 	for name, cur := range actual {
-		if _, ok := expected[name]; !ok {
+		if _, ok := expected[name]; !ok && !retained[name] {
 			if _, err := s.pushClient(node, client, "del", cur.Id); err != nil {
 				logger.Warning("reconcile: push del ", name, " to node ", node.Name, ": ", err)
 				return err
@@ -630,13 +603,13 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 // master client that references at least one of the node's replica inbounds,
 // shaped as a node-local client (Volume=0, Expiry copied, Group=@cluster,
 // Inbounds mapped tag->node id, Links omitted so the node generates them).
-func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[string]map[string]interface{}, error) {
+func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[string]map[string]interface{}, map[string]bool, error) {
 	db := database.GetDB()
 
 	// Master inbound ID -> remote inbound ID, for this node
 	var replicas []model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The same identity rule the refresh just applied: a replica it could not
 	// match is pushed onto nothing, rather than onto whatever now holds its id.
@@ -644,29 +617,42 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[s
 	for id, ib := range matchReplicas(replicas, inv) {
 		replicaIDs[id] = ib.Id
 	}
-	if len(replicaIDs) == 0 {
-		return map[string]map[string]interface{}{}, nil
+	owned := make(map[uint]model.Inbound, len(replicas))
+	for _, r := range replicas {
+		owned[r.Id] = r
 	}
 
 	var clients []model.Client
 	if err := db.Model(model.Client{}).Find(&clients).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	expected := map[string]map[string]interface{}{}
+	retained := map[string]bool{}
 	for i := range clients {
 		c := &clients[i]
 		var ids []uint
 		if err := json.Unmarshal(c.Inbounds, &ids); err != nil {
 			// One unreadable row must not hold back every other client's push.
 			logger.Warning("reconcile: client ", c.Name, " has unreadable inbound assignments: ", err)
+			retained[c.Name] = true
 			continue
 		}
 		var nodeLocalIds []uint
+		unmatched, unbound := false, false
 		for _, id := range ids {
 			if remoteID, ok := replicaIDs[id]; ok {
 				nodeLocalIds = append(nodeLocalIds, remoteID)
+			} else if replica, ok := owned[id]; ok {
+				unmatched = true
+				unbound = unbound || replica.RemoteId == nil
 			}
+		}
+		// An old row with no recorded remote ID has no safe mapping. Do not
+		// replace that client's node assignments with a partial guess.
+		if unbound || (unmatched && len(nodeLocalIds) == 0) {
+			retained[c.Name] = true
+			continue
 		}
 		if len(nodeLocalIds) == 0 {
 			continue
@@ -690,7 +676,7 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[s
 			"limitIp": c.LimitIp,
 		}
 	}
-	return expected, nil
+	return expected, retained, nil
 }
 
 func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Client, full bool) (map[string]nodeClientState, error) {
@@ -796,9 +782,6 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		r := &replicas[i]
 		ib, ok := matched[r.Id]
 		if !ok {
-			if s.orphanReplica(node, r) {
-				touched = true
-			}
 			continue
 		}
 		byRemote[ib.Id] = r
@@ -847,14 +830,8 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			// Preserve the local row ID and all assignments. A tag collision
 			// rolls back this snapshot rather than overwriting another inbound.
-			q := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ?", cur.Id, node.Id)
-			if cur.RemoteId == nil {
-				q = q.Where("remote_id IS NULL")
-			} else {
-				q = q.Where("remote_id = ?", *cur.RemoteId)
-			}
-			res := q.Updates(map[string]interface{}{
-				"remote_id": remoteID, "tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
+			res := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ? AND remote_id = ?", cur.Id, node.Id, remoteID).Updates(map[string]interface{}{
+				"tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
 				"options": fresh.Options, "out_json": fresh.OutJson, "addrs": fresh.Addrs,
 			})
 			if res.Error != nil {
@@ -883,51 +860,7 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		}
 		touched = true
 	}
-	for id, cur := range byRemote {
-		if !seen[id] {
-			logger.Warning("reconcile: node ", node.Name, ": no snapshot returned for ", cur.Tag)
-		}
-	}
 	return touched, nil
-}
-
-// orphanReplica handles a replica matchReplicas found no inbound for. A bound
-// one is switched off, once, with its links; it is not deleted. A legacy one
-// is left alone. It reports whether it wrote anything.
-func (s *NodeSyncService) orphanReplica(node *model.Node, r *model.Inbound) bool {
-	if r.RemoteId == nil {
-		logger.Warning("reconcile: node ", node.Name, ": replica ", r.Tag, " not found there; left unchanged")
-		return false
-	}
-	if !r.Enable {
-		return false
-	}
-	logger.Warning("reconcile: node ", node.Name, ": replica ", r.Tag, " (inbound ", *r.RemoteId,
-		") is gone from the node; switched off here, delete or re-adopt it on the Inbounds page")
-	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ? AND remote_id = ?", r.Id, node.Id, *r.RemoteId).
-			Update("enable", false)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 1 {
-			return common.NewErrorf("replica %q changed during refresh", r.Tag)
-		}
-		off := *r
-		off.Enable = false
-		if err := (&ClientService{}).UpdateLinksByInboundChange(tx, &[]model.Inbound{off}, "", r.Tag); err != nil {
-			return err
-		}
-		return tx.Create(&model.Changes{
-			DateTime: time.Now().Unix(), Actor: "NodeSync", Key: "inbounds", Action: "edit",
-			Obj: json.RawMessage(mustJSON(map[string]interface{}{"tag": r.Tag, "node": node.Name, "enable": false})),
-		}).Error
-	})
-	if err != nil {
-		logger.Warning("reconcile: node ", node.Name, ": switch off replica ", r.Tag, ": ", err)
-		return false
-	}
-	return true
 }
 
 // ---------- dirty tracking / triggers ----------

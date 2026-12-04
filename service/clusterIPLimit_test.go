@@ -218,6 +218,7 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 		server *httptest.Server
 		mu     sync.Mutex
 		bans   map[string][]string
+		pushes int
 	}
 	makeNode := func(name, ip string) (model.Node, *fakeNode) {
 		t.Helper()
@@ -236,6 +237,7 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 				}
 				fake.mu.Lock()
 				fake.bans = bans
+				fake.pushes++
 				fake.mu.Unlock()
 				w.Write([]byte(`{"success":true,"obj":null}`))
 			default:
@@ -281,7 +283,23 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 	nodeStatuses[two.Id] = NodeStatus{State: "offline"}
 	nodeStatusMu.Unlock()
 	EnforceClusterIPLimits()
+	if !ClusterIPActive() || GetIPCounts()["alice"] != 1 {
+		t.Fatalf("available node lost its cluster limit: active=%v counts=%v", ClusterIPActive(), GetIPCounts())
+	}
+	first.mu.Lock()
+	firstPushes := first.pushes
+	first.mu.Unlock()
+	second.mu.Lock()
+	secondPushes := second.pushes
+	second.mu.Unlock()
+	if firstPushes != 2 || secondPushes != 1 {
+		t.Fatalf("expected continued enforcement only on the available node, pushes=%d/%d", firstPushes, secondPushes)
+	}
+	nodeStatusMu.Lock()
+	nodeStatuses[one.Id] = NodeStatus{State: "offline"}
+	nodeStatusMu.Unlock()
+	EnforceClusterIPLimits()
 	if ClusterIPActive() {
-		t.Fatal("cluster count stayed active with an unavailable node")
+		t.Fatal("cluster should fall back to local limits when no nodes respond")
 	}
 }

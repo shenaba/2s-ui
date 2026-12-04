@@ -187,12 +187,6 @@ func EnforceClusterIPLimits() {
 
 	all := clusterIPSnapshot(limits)
 	status := (&NodeService{}).GetStatuses()
-	for _, node := range nodes {
-		if status[node.Id].State != "online" {
-			deactivateClusterIPSnapshot()
-			return
-		}
-	}
 	snapshots := make([]map[string][]string, len(nodes))
 	errs := make([]error, len(nodes))
 	var wg sync.WaitGroup
@@ -217,14 +211,26 @@ func EnforceClusterIPLimits() {
 		}(i)
 	}
 	wg.Wait()
+	available := 0
 	for i, err := range errs {
+		if status[nodes[i].Id].State != "online" {
+			continue
+		}
 		if err != nil {
 			logger.Warning("cluster IP limit: read ", nodes[i].Name, ": ", err)
-			deactivateClusterIPSnapshot()
-			return
+			continue
 		}
+		available++
 	}
-	for _, snapshot := range snapshots {
+	if available == 0 {
+		// The ordinary local IP limiter continues to enforce the local cap.
+		deactivateClusterIPSnapshot()
+		return
+	}
+	for i, snapshot := range snapshots {
+		if status[nodes[i].Id].State != "online" || errs[i] != nil {
+			continue
+		}
 		for user, ips := range snapshot {
 			if limits[user] > 0 {
 				all[user] = append(all[user], ips...)
@@ -252,7 +258,7 @@ func EnforceClusterIPLimits() {
 	wg = sync.WaitGroup{}
 	sem = make(chan struct{}, nodeProbeParallel)
 	for i := range nodes {
-		if status[nodes[i].Id].State != "online" {
+		if status[nodes[i].Id].State != "online" || errs[i] != nil {
 			continue
 		}
 		wg.Add(1)
@@ -265,15 +271,10 @@ func EnforceClusterIPLimits() {
 		}(i)
 	}
 	wg.Wait()
-	failed := false
 	for i, err := range errs {
 		if err != nil {
-			logger.Warning("cluster IP limit: apply bans to ", nodes[i].Name, ": ", err)
-			failed = true
+			logger.Warning("cluster IP limit: node ", nodes[i].Name, ": ", err)
 		}
-	}
-	if failed {
-		deactivateClusterIPSnapshot()
 	}
 }
 
