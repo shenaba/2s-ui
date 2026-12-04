@@ -63,7 +63,7 @@ func TestExpectedClientsCarriesLimitIp(t *testing.T) {
 	}
 
 	var svc NodeSyncService
-	expected, err := svc.expectedClients(nodeId, map[string]uint{"vless-replica": 42})
+	expected, err := svc.expectedClients(nodeId, vlessInventory(map[string]uint{"vless-replica": 42}))
 	if err != nil {
 		t.Fatalf("expectedClients: %v", err)
 	}
@@ -231,8 +231,8 @@ func TestClientDiffers(t *testing.T) {
 // most visibly -- reached neither this panel's inbounds list nor the "[node] "
 // links it regenerates into the subscription, so the master went on handing out
 // a dead port. What matters about refreshReplicas is that it rewrites the row
-// from the node, keeps the columns adoption deliberately owns, leaves a replica
-// the node no longer lists alone, and writes nothing when nothing moved.
+// from the node, keeps the columns adoption deliberately owns, leaves a legacy
+// replica the node no longer lists alone, and writes nothing when nothing moved.
 func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 
@@ -262,8 +262,8 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	if err := db.Create(&adopted).Error; err != nil {
 		t.Fatalf("seed replica: %v", err)
 	}
-	// A replica the node no longer lists — renamed there, or deleted. Clients
-	// used to point at this row; it must now be removed.
+	// A legacy replica (no remote id) the node no longer lists -- renamed there,
+	// or deleted. Clients point at this row, so it is left exactly as it is.
 	orphan := model.Inbound{
 		Type: "trojan", Tag: "gone-from-node", NodeId: &nid,
 		Options: json.RawMessage(`{"listen_port":8080}`),
@@ -293,12 +293,12 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	node.BaseUrl = srv.URL
 
 	var svc NodeSyncService
-	// "gone-from-node" is absent from the map on purpose — that is what a rename
-	// or delete on the node side looks like from here.
-	tagToId := map[string]uint{"vless-node": 9}
+	// "gone-from-node" is absent from the inventory on purpose -- that is what a
+	// rename or delete on the node side looks like from here.
+	tagToId := vlessInventory(map[string]uint{"vless-node": 9})
 	// The same transaction refreshes the snapshot and its generated links.
 	if changed, err := svc.refreshReplicas(node, srv.Client(), tagToId); !changed || err != nil {
-		t.Fatalf("expected port update and replica removal: %v, %v", changed, err)
+		t.Fatalf("expected port update: %v, %v", changed, err)
 	}
 
 	if len(queried) != 1 || queried[0] != "9" {
@@ -344,14 +344,17 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 		t.Errorf("regenerated links = %v, want one naming port 8443", links)
 	}
 
-	var removed int64
-	if err := db.Model(model.Inbound{}).Where("id = ?", orphan.Id).Count(&removed).Error; err != nil || removed != 0 {
-		t.Fatalf("deleted replica retained: %d, %v", removed, err)
+	var kept model.Inbound
+	if err := db.Where("id = ?", orphan.Id).First(&kept).Error; err != nil {
+		t.Fatalf("legacy replica missing from the node was deleted: %v", err)
 	}
-	// One audit row for the update and one for the deletion.
+	if !kept.Enable || kept.RemoteId != nil || kept.Tag != "gone-from-node" {
+		t.Errorf("legacy replica missing from the node was changed: %+v", kept)
+	}
+	// One audit row, for the update.
 	var changes int64
-	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil || changes != 2 {
-		t.Fatalf("changes rows = %d, want 2: %v", changes, err)
+	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil || changes != 1 {
+		t.Fatalf("changes rows = %d, want 1: %v", changes, err)
 	}
 
 	// Idempotence is load-bearing, not tidiness: this runs on the 5s heartbeat
@@ -363,8 +366,8 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	if err := db.Model(model.Changes{}).Count(&changes).Error; err != nil {
 		t.Fatalf("count changes: %v", err)
 	}
-	if changes != 2 {
-		t.Errorf("changes rows = %d after an unchanged refresh, want the first 2", changes)
+	if changes != 1 {
+		t.Errorf("changes rows = %d after an unchanged refresh, want the first 1", changes)
 	}
 }
 
@@ -405,7 +408,7 @@ func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 	defer srv.Close()
 	node.BaseUrl = srv.URL
 	var svc NodeSyncService
-	tagToId := map[string]uint{"vless-node": 9}
+	tagToId := vlessInventory(map[string]uint{"vless-node": 9})
 	client := &model.Client{Name: "u1", Config: json.RawMessage(`{"vless":{"uuid":"uuid-1"}}`)}
 
 	reload := func() model.Inbound {
@@ -525,7 +528,7 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	svc := &NodeSyncService{}
 	refresh := func(inventory map[string]uint) {
 		t.Helper()
-		changed, err := svc.refreshReplicas(node, srv.Client(), inventory)
+		changed, err := svc.refreshReplicas(node, srv.Client(), vlessInventory(inventory))
 		if err != nil || !changed {
 			t.Fatalf("refresh = %v, %v", changed, err)
 		}
@@ -540,7 +543,7 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	if got.Tag != "new" || got.RemoteId == nil || *got.RemoteId != 12 {
 		t.Fatalf("wrong replica identity: %+v", got)
 	}
-	want, err := svc.expectedClients(nodeID, map[string]uint{"new": 12, "old": 99})
+	want, err := svc.expectedClients(nodeID, vlessInventory(map[string]uint{"new": 12, "old": 99}))
 	if err != nil || !jsonEqual(want["alice"]["inbounds"], json.RawMessage(`[12]`)) {
 		t.Fatalf("client binding lost: %v, %v", want, err)
 	}
@@ -558,22 +561,143 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 	if len(links) != 2 || links[0]["remark"] != "new" || links[0]["type"] != "local" || !strings.Contains(links[0]["uri"], "node.example:8443") {
 		t.Fatalf("renamed replica link not refreshed: %s", stored.Links)
 	}
-	refresh(map[string]uint{"new": 99})
-	var count int64
-	if err := db.Model(model.Inbound{}).Where("id = ?", replica.Id).Count(&count).Error; err != nil || count != 0 {
-		t.Fatalf("deleted replica retained: %d, %v", count, err)
+	// Gone from the node: id 12 and the tag "new" are both absent. The row and
+	// every assignment to it stay; it is switched off, which takes its links.
+	refresh(map[string]uint{"other": 99})
+	if err := db.First(&got, replica.Id).Error; err != nil {
+		t.Fatalf("replica gone from the node was deleted: %v", err)
+	}
+	if got.Enable || got.Tag != "new" || got.RemoteId == nil || *got.RemoteId != 12 {
+		t.Fatalf("replica gone from the node: %+v, want it kept, switched off", got)
 	}
 	if err := db.First(&stored, c.Id).Error; err != nil {
 		t.Fatal(err)
 	}
-	remaining, _ := json.Marshal([]uint{local.Id})
-	if !jsonEqual(stored.Inbounds, remaining) || !jsonEqual(stored.Links, c.Links) {
-		t.Fatalf("unrelated assignments or links changed: %s %s", stored.Inbounds, stored.Links)
+	if !jsonEqual(stored.Inbounds, ids) {
+		t.Fatalf("assignments changed: %s, want %s", stored.Inbounds, ids)
 	}
-	want, err = svc.expectedClients(nodeID, map[string]uint{"new": 99})
+	if !jsonEqual(stored.Links, c.Links) {
+		t.Fatalf("links of a switched-off replica: %s, want only %s", stored.Links, c.Links)
+	}
+	want, err = svc.expectedClients(nodeID, vlessInventory(map[string]uint{"other": 99}))
 	if err != nil || len(want) != 0 {
-		t.Fatalf("deleted inbound still bound: %v, %v", want, err)
+		t.Fatalf("a replica gone from the node is still pushed: %v, %v", want, err)
 	}
+	// Once switched off, the next round writes nothing.
+	if changed, err := svc.refreshReplicas(node, srv.Client(), vlessInventory(map[string]uint{"other": 99})); changed || err != nil {
+		t.Fatalf("second round on a switched-off replica = %v, %v", changed, err)
+	}
+	// It comes back on by itself when its inbound reappears there.
+	refresh(map[string]uint{"new": 12})
+	if err := db.First(&got, replica.Id).Error; err != nil || !got.Enable {
+		t.Fatalf("replica not back on after its inbound reappeared: %+v, %v", got, err)
+	}
+}
+
+// The identity rule refreshReplicas and expectedClients share.
+func TestMatchReplicas(t *testing.T) {
+	id := func(v uint) *uint { return &v }
+	inv := newNodeInventory([]remoteInbound{
+		{Id: 1, Tag: "a", Type: "vless"},
+		{Id: 2, Tag: "trojan-new", Type: "trojan"},
+		{Id: 5, Tag: "d", Type: "vless"},
+		{Id: 7, Tag: "renamed", Type: "vless"},
+		{Id: 8, Tag: "retyped", Type: "trojan"},
+	})
+	replicas := []model.Inbound{
+		{Id: 10, Tag: "a", Type: "vless"},                        // legacy, by tag
+		{Id: 11, Tag: "c", Type: "vless", RemoteId: id(2)},       // id reused by an unrelated inbound
+		{Id: 12, Tag: "d", Type: "vless", RemoteId: id(4)},       // recreated under the same tag
+		{Id: 13, Tag: "old", Type: "vless", RemoteId: id(7)},     // renamed on the node
+		{Id: 14, Tag: "retyped", Type: "vless", RemoteId: id(8)}, // its type edited on the node
+		{Id: 15, Tag: "gone", Type: "vless", RemoteId: id(9)},    // deleted there
+		{Id: 16, Tag: "gone-legacy", Type: "vless"},              // legacy, deleted or renamed there
+	}
+	got := matchReplicas(replicas, inv)
+	want := map[uint]uint{10: 1, 12: 5, 13: 7, 14: 8}
+	if len(got) != len(want) {
+		t.Errorf("matched %d replicas, want %d: %v", len(got), len(want), got)
+	}
+	for rid, remote := range want {
+		if got[rid].Id != remote {
+			t.Errorf("replica %d matched %d, want %d", rid, got[rid].Id, remote)
+		}
+	}
+	// Two replicas never claim one node inbound: a bound one keeps its own id
+	// ahead of a legacy one carrying the same tag.
+	clash := matchReplicas([]model.Inbound{
+		{Id: 20, Tag: "a", Type: "vless"},
+		{Id: 21, Tag: "renamed-away", Type: "vless", RemoteId: id(1)},
+	}, inv)
+	if len(clash) != 1 || clash[21].Id != 1 {
+		t.Errorf("one node inbound claimed twice or by the wrong replica: %v", clash)
+	}
+}
+
+// A rename on the node onto a tag this panel already uses cannot be applied,
+// and used to abort the whole reconcile. It must leave the row alone, and the
+// replica must still be pushed by its id -- which is how a client switched
+// off here gets switched off on the node.
+func TestReplicaRenameCollisionDoesNotStopThePush(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "collision.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	nodeID, remote := uint(7), uint(4)
+	replica := model.Inbound{Type: "vless", Tag: "vless-e", NodeId: &nodeID, RemoteId: &remote, Enable: true,
+		Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+	if err := db.Create(&replica).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Inbound{Type: "vless", Tag: "taken", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := json.Marshal([]uint{replica.Id})
+	for _, c := range []model.Client{
+		{Name: "bob", Enable: false, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: ids, Links: json.RawMessage(`[]`)},
+		{Name: "broken", Enable: true, Config: json.RawMessage(`{}`), Inbounds: json.RawMessage(`not json`), Links: json.RawMessage(`[]`)},
+	} {
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":4,"type":"vless","tag":"taken","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}]}}`))
+	}))
+	defer srv.Close()
+	node := &model.Node{Id: nodeID, Name: "node", BaseUrl: srv.URL}
+	svc := &NodeSyncService{}
+	inv := vlessInventory(map[string]uint{"taken": 4})
+	if changed, err := svc.refreshReplicas(node, srv.Client(), inv); changed || err != nil {
+		t.Fatalf("refresh with a colliding rename = %v, %v; want no write and no error", changed, err)
+	}
+	var got model.Inbound
+	if err := db.First(&got, replica.Id).Error; err != nil || got.Tag != "vless-e" {
+		t.Fatalf("replica after a refused rename: %+v, %v", got, err)
+	}
+	want, err := svc.expectedClients(nodeID, inv)
+	if err != nil {
+		t.Fatalf("expectedClients: %v", err)
+	}
+	bob, ok := want["bob"]
+	if !ok || !jsonEqual(bob["inbounds"], json.RawMessage(`[4]`)) || bob["enable"] != false {
+		t.Fatalf("bob not pushed switched off onto inbound 4: %v", want)
+	}
+	if _, ok := want["broken"]; ok {
+		t.Error("a client with unreadable assignments was pushed")
+	}
+}
+
+// vlessInventory builds a node inventory of vless inbounds from tag -> id.
+func vlessInventory(tagToId map[string]uint) nodeInventory {
+	rows := make([]remoteInbound, 0, len(tagToId))
+	for tag, id := range tagToId {
+		rows = append(rows, remoteInbound{Id: id, Tag: tag, Type: "vless"})
+	}
+	return newNodeInventory(rows)
 }
 
 func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
