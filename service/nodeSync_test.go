@@ -22,7 +22,7 @@ import (
 // nothing else asserts on its output: a field dropped from that map would ship
 // silently, leaving the node to enforce a limit it was never told about. That
 // makes it worth pinning the payload here rather than only in a live cluster.
-func TestExpectedClientsCarriesLimitIp(t *testing.T) {
+func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	// expectedClients reads the package-level handle rather than taking one, so
 	// the DB has to be installed globally. CloseDBForTest puts it back on the way
 	// out: leaving a closed pool behind the global would fail whatever ran next
@@ -57,6 +57,8 @@ func TestExpectedClientsCarriesLimitIp(t *testing.T) {
 	}
 	seed := model.Client{
 		Name: "capped", Enable: true, LimitIp: 3, Volume: 100 << 30, Expiry: 1786000000,
+		AutoReset: true, ResetDays: 30, NextReset: 1986000000, TrafficResetAt: 1786000000000,
+		Desc: "description", Remark: "remark", Up: 123, Down: 456,
 		Inbounds: inbounds, Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`),
 	}
 	if err := db.Create(&seed).Error; err != nil {
@@ -76,13 +78,48 @@ func TestExpectedClientsCarriesLimitIp(t *testing.T) {
 	if limitIp, _ := util.AsInt64(got["limitIp"]); limitIp != 3 {
 		t.Errorf("limitIp = %v, want the master's 3 copied verbatim", got["limitIp"])
 	}
-	// The contrast that makes the above meaningful: a quota is additive across
-	// nodes so it is deliberately zeroed, an IP cap is not so it is replicated.
-	if volume, _ := util.AsInt64(got["volume"]); volume != 0 {
-		t.Errorf("volume = %v, want 0 — quota stays the master's job", got["volume"])
+	if volume, _ := util.AsInt64(got["volume"]); volume != seed.Volume {
+		t.Errorf("volume = %v, want %d", got["volume"], seed.Volume)
 	}
 	if expiry, _ := util.AsInt64(got["expiry"]); expiry != 1786000000 {
 		t.Errorf("expiry = %v, want it copied", got["expiry"])
+	}
+	for key, value := range map[string]interface{}{
+		"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0,
+		"nextReset": int64(1986000000), "trafficResetAt": int64(1786000000000),
+		"desc": seed.Desc, "remark": seed.Remark,
+	} {
+		if got[key] != value {
+			t.Errorf("%s = %v, want %v", key, got[key], value)
+		}
+	}
+	for _, key := range []string{"up", "down", "totalUp", "totalDown"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("server-local counter %s leaked into settings sync", key)
+		}
+	}
+	rows, err := (&ClientService{}).GetAllWithConfig()
+	if err != nil || len(*rows) != 1 {
+		t.Fatalf("full client projection: %v", err)
+	}
+	projected := (*rows)[0]
+	projected.Inbounds = json.RawMessage(`[42]`)
+	raw, err := json.Marshal(projected)
+	if err != nil { t.Fatal(err) }
+	var cur nodeClientState
+	if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
+	if clientDiffers(got, cur) {
+		t.Fatalf("identical client settings differ: %s", raw)
+	}
+	for key, value := range map[string]interface{}{
+		"volume": int64(1), "autoReset": false, "delayStart": true,
+		"resetDays": 31, "resetDayOfMonth": 1, "nextReset": int64(1986000001),
+		"trafficResetAt": int64(1786000000001), "desc": "new", "remark": "new",
+	} {
+		old := got[key]
+		got[key] = value
+		if !clientDiffers(got, cur) { t.Errorf("changed %s not detected", key) }
+		got[key] = old
 	}
 }
 
@@ -762,4 +799,18 @@ func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
 	}
 	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
 	collect(160, 270)
+}
+
+
+func TestCompletedNodeResetDoesNotRewindSchedule(t *testing.T) {
+	raw := []byte(`{"autoReset":true,"delayStart":false,"resetDays":30,"resetDayOfMonth":0,"nextReset":2592001,"trafficResetAt":1000}`)
+	var cur nodeClientState
+	if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
+	want := map[string]interface{}{"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0, "nextReset": int64(1)}
+	keepCompletedReset(want, cur)
+	if want["nextReset"] != int64(2592001) { t.Fatalf("completed boundary rewound: %v", want) }
+	want["nextReset"] = int64(1)
+	want["resetDays"] = 31
+	keepCompletedReset(want, cur)
+	if want["nextReset"] != int64(1) { t.Fatalf("master's policy change was ignored: %v", want) }
 }

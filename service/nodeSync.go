@@ -471,7 +471,16 @@ type nodeClientState struct {
 	// Pointer so "the node is too old to have the column" stays distinct from
 	// "the node really has no limit": read as 0, a limited client would differ
 	// on every round forever, re-pushed each time into an unpruned changes row.
-	LimitIp *int `json:"limitIp"`
+	LimitIp         *int    `json:"limitIp"`
+	Volume          *int64  `json:"volume"`
+	Desc            *string `json:"desc"`
+	Remark          *string `json:"remark"`
+	AutoReset       *bool   `json:"autoReset"`
+	DelayStart      *bool   `json:"delayStart"`
+	ResetDays       *int    `json:"resetDays"`
+	ResetDayOfMonth *int    `json:"resetDayOfMonth"`
+	NextReset       *int64  `json:"nextReset"`
+	TrafficResetAt  *int64  `json:"trafficResetAt"`
 }
 
 // Reconcile makes a node's @cluster clients match the master's expectation:
@@ -556,11 +565,14 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 				logger.Warning("reconcile: push new ", name, " to node ", node.Name, ": ", err)
 				pushErr = errors.Join(pushErr, err)
 			}
-		} else if clientDiffers(want, cur) {
-			want["id"] = cur.Id // node-local id for the edit
-			if _, err := s.pushClient(node, client, "edit", want); err != nil {
-				logger.Warning("reconcile: push edit ", name, " to node ", node.Name, ": ", err)
-				pushErr = errors.Join(pushErr, err)
+		} else {
+			keepCompletedReset(want, cur)
+			if clientDiffers(want, cur) {
+				want["id"] = cur.Id // node-local id for the edit
+				if _, err := s.pushClient(node, client, "edit", want); err != nil {
+					logger.Warning("reconcile: push edit ", name, " to node ", node.Name, ": ", err)
+					pushErr = errors.Join(pushErr, err)
+				}
 			}
 		}
 	}
@@ -601,8 +613,8 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 
 // expectedClients builds the desired @cluster client set for a node: every
 // master client that references at least one of the node's replica inbounds,
-// shaped as a node-local client (Volume=0, Expiry copied, Group=@cluster,
-// Inbounds mapped tag->node id, Links omitted so the node generates them).
+// shaped as a node-local client: all master-owned settings copied, Group=@cluster,
+// inbound IDs translated and links generated locally. Counters stay server-local.
 func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[string]map[string]interface{}, map[string]bool, error) {
 	db := database.GetDB()
 
@@ -666,14 +678,19 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[s
 			// links must be present (even empty): the node's link-refresh path
 			// unmarshals it and a nil RawMessage is "unexpected end of JSON input".
 			// The node regenerates the actual links from the request Host.
-			"links":  json.RawMessage("[]"),
-			"volume": 0,        // quota is the master's job only
-			"expiry": c.Expiry, // absolute; node self-expires consistently
-			"group":  clusterGroup,
-			"desc":   c.Desc,
-			// Keep the local cap as a fallback when cluster coordination cannot
-			// reach the node. The master also applies the same cap across nodes.
-			"limitIp": c.LimitIp,
+			"links":           json.RawMessage("[]"),
+			"volume":          c.Volume,
+			"expiry":          c.Expiry,
+			"group":           clusterGroup,
+			"desc":            c.Desc,
+			"remark":          c.Remark,
+			"limitIp":         c.LimitIp,
+			"autoReset":       c.AutoReset,
+			"delayStart":      c.DelayStart,
+			"resetDays":       c.ResetDays,
+			"resetDayOfMonth": c.ResetDayOfMonth,
+			"nextReset":       c.NextReset,
+			"trafficResetAt":  c.TrafficResetAt,
 		}
 	}
 	return expected, retained, nil
@@ -703,6 +720,25 @@ func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Cl
 		}
 	}
 	return out, nil
+}
+
+// A node can execute the same scheduled reset before the master's cron tick.
+// Do not send an already-completed boundary back while the master catches up.
+func keepCompletedReset(want map[string]interface{}, cur nodeClientState) {
+	boundary, _ := util.AsInt64(want["nextReset"])
+	days, _ := util.AsInt64(want["resetDays"])
+	monthDay, _ := util.AsInt64(want["resetDayOfMonth"])
+	if boundary <= 0 || !util.AsBool(want["autoReset"]) || util.AsBool(want["delayStart"]) ||
+		cur.AutoReset == nil || !*cur.AutoReset || cur.DelayStart == nil || *cur.DelayStart ||
+		cur.ResetDays == nil || int64(*cur.ResetDays) != days ||
+		cur.ResetDayOfMonth == nil || int64(*cur.ResetDayOfMonth) != monthDay ||
+		cur.NextReset == nil || *cur.NextReset <= boundary ||
+		cur.TrafficResetAt == nil || *cur.TrafficResetAt < boundary*1000 {
+		return
+	}
+	if boundary <= time.Now().Unix() {
+		want["nextReset"] = *cur.NextReset
+	}
 }
 
 // clientDiffers compares the master's desired client against the node's current
@@ -740,6 +776,34 @@ func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
 	// limited client on every round.
 	limitIp, _ := util.AsInt64(want["limitIp"])
 	if cur.LimitIp != nil && int(limitIp) != *cur.LimitIp {
+		return true
+	}
+	if v, ok := util.AsInt64(want["volume"]); ok && cur.Volume != nil && v != *cur.Volume {
+		return true
+	}
+	if v, ok := want["desc"].(string); ok && cur.Desc != nil && v != *cur.Desc {
+		return true
+	}
+	if v, ok := want["remark"].(string); ok && cur.Remark != nil && v != *cur.Remark {
+		return true
+	}
+	if v, ok := want["autoReset"].(bool); ok && cur.AutoReset != nil && v != *cur.AutoReset {
+		return true
+	}
+	if v, ok := want["delayStart"].(bool); ok && cur.DelayStart != nil && v != *cur.DelayStart {
+		return true
+	}
+	if v, ok := util.AsInt64(want["resetDays"]); ok && cur.ResetDays != nil && v != int64(*cur.ResetDays) {
+		return true
+	}
+	if v, ok := util.AsInt64(want["resetDayOfMonth"]); ok && cur.ResetDayOfMonth != nil && v != int64(*cur.ResetDayOfMonth) {
+		return true
+	}
+	if v, ok := util.AsInt64(want["nextReset"]); ok && cur.NextReset != nil && v != *cur.NextReset {
+		return true
+	}
+	// A later reset on the node is not a reason to rewind or reset it again.
+	if v, ok := util.AsInt64(want["trafficResetAt"]); ok && cur.TrafficResetAt != nil && v > *cur.TrafficResetAt {
 		return true
 	}
 	return false

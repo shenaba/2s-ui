@@ -74,7 +74,7 @@ func (s *ClientService) GetAllWithConfig() (*[]model.Client, error) {
 	db := database.GetDB()
 	var clients []model.Client
 	err := db.Model(model.Client{}).
-		Select(clientListColumns + ", `config`").
+		Select(clientListColumns + ", `config`, `reset_days`, `reset_day_of_month`, `traffic_reset_at`").
 		Scan(&clients).Error
 	if err != nil {
 		return nil, err
@@ -127,6 +127,8 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				Name: client.Name, CreatedAt: client.CreatedAt, OnlineAt: client.OnlineAt,
 				DelayStart: client.DelayStart, AutoReset: client.AutoReset, ResetDays: client.ResetDays,
 				ResetDayOfMonth: client.ResetDayOfMonth, NextReset: client.NextReset,
+				TrafficResetAt: client.TrafficResetAt,
+				Up: client.Up, Down: client.Down, TotalUp: client.TotalUp, TotalDown: client.TotalDown,
 			}
 		}
 		if err = json.Unmarshal(data, &client); err != nil {
@@ -138,7 +140,28 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err = normalizeClientName(&client); err != nil {
 			return nil, err
 		}
-		normalizeResetSchedule(&client, payloadFields(data), stored)
+		fields := payloadFields(data)
+		normalizeResetSchedule(&client, fields, stored)
+		if stored != nil {
+			if client.Group == clusterGroup && fields["trafficResetAt"] {
+				// Ordinary client sync carries settings, never another server's bytes.
+				// A newer reset event clears this client's local counters exactly once.
+				if client.TrafficResetAt > stored.TrafficResetAt {
+					client.TotalUp = stored.TotalUp + stored.Up
+					client.TotalDown = stored.TotalDown + stored.Down
+					client.Up, client.Down = 0, 0
+				} else {
+					client.TrafficResetAt = stored.TrafficResetAt
+				}
+			} else {
+				client.TrafficResetAt = stored.TrafficResetAt
+				// The existing drawer explicitly sends both zero counters on reset,
+				// even when the displayed counters are already zero.
+				if fields["up"] && fields["down"] && client.Up == 0 && client.Down == 0 {
+					client.TrafficResetAt = max(time.Now().UnixMilli(), stored.TrafficResetAt+1)
+				}
+			}
+		}
 		if err = validateResetSchedule(&client); err != nil {
 			return nil, err
 		}
@@ -190,7 +213,11 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				return nil, err
 			}
 		}
-		alignNextReset(&client, stored, time.Now().Unix(), panelLocation())
+		// An explicitly synchronized future boundary belongs to the master.
+		// Do not recompute it using the node's timezone or time of receipt.
+		if !(client.Group == clusterGroup && fields["nextReset"] && client.AutoReset && !client.DelayStart && client.NextReset > 0) {
+			alignNextReset(&client, stored, time.Now().Unix(), panelLocation())
+		}
 		err = tx.Save(&client).Error
 		if err != nil {
 			return nil, err
@@ -1427,9 +1454,8 @@ func alignNextReset(client, stored *model.Client, dt int64, loc *time.Location) 
 }
 
 // ResetClients applies the per-client periodic reset. It returns the affected
-// local inbound ids (to hot-restart) and the names it re-enabled, which the
-// caller has to fan out to nodes for the same reason DepleteJob fans out a
-// disable: the node keeps rejecting a paid-up user until it hears otherwise.
+// local inbound ids (to hot-restart) and the names whose reset state changed,
+// which the caller fans out through the existing node reconciliation.
 //
 // loc is the panel's configured timezone, which only the monthly mode reads: a
 // day-of-month boundary is a local midnight, while a plain N-day period is
@@ -1460,6 +1486,9 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 			client.NextReset = nextResetAt(client, dt, loc)
 		}
 		client.DelayStart = false
+		if client.Group != clusterGroup {
+			reenabled = append(reenabled, client.Name)
+		}
 		changes = append(changes, model.Changes{
 			DateTime: dt,
 			Actor:    "ResetJob",
@@ -1483,14 +1512,19 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 		return nil, nil, false, err
 	}
 	for _, client := range resetClients {
+		// Record the actual scheduled boundary, not the cron tick time. A node
+		// which already ran this reset will not clear its new bytes a second time.
+		client.TrafficResetAt = max(client.TrafficResetAt, client.NextReset*1000)
 		client.NextReset = nextResetAt(client, dt, loc)
 		client.TotalUp += client.Up
 		client.TotalDown += client.Down
 		client.Up = 0
 		client.Down = 0
+		if client.Group != clusterGroup || !client.Enable {
+			reenabled = append(reenabled, client.Name)
+		}
 		if !client.Enable {
 			client.Enable = true
-			reenabled = append(reenabled, client.Name)
 			var clientInboundIds []uint
 			json.Unmarshal(client.Inbounds, &clientInboundIds)
 			inboundIds = common.UnionUintArray(inboundIds, clientInboundIds)
@@ -1580,6 +1614,14 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 				return err
 			}
 			marked = true
+		}
+		// Record the reset for every master-owned client, including zero counters:
+		// an unreachable node may still have bytes which have not been collected.
+		// Managed clients belong to their own master's reset policy.
+		stamp := time.Now().UnixMilli()
+		if err := tx.Model(model.Client{}).Where("COALESCE(`group`, '') <> ?", clusterGroup).
+			UpdateColumn("traffic_reset_at", gorm.Expr("CASE WHEN traffic_reset_at >= ? THEN traffic_reset_at + 1 ELSE ? END", stamp, stamp)).Error; err != nil {
+			return err
 		}
 		// Even when nothing needed resetting: the boundary still has to move.
 		if within != nil {
