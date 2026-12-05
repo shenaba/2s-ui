@@ -85,9 +85,9 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
 		}
 	}
-	for _, key := range []string{"up", "down", "totalUp", "totalDown"} {
+	for _, key := range []string{"up", "down", "totalUp", "totalDown", "links"} {
 		if _, ok := got[key]; ok {
-			t.Errorf("server-local counter %s leaked into settings sync", key)
+			t.Errorf("server-local field %s leaked into settings sync", key)
 		}
 	}
 	rows, err := (&ClientService{}).GetAllWithConfig()

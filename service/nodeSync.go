@@ -682,9 +682,6 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 			"enable":   c.Enable,
 			"config":   c.Config,
 			"inbounds": json.RawMessage(inboundsJSON),
-			// Do not copy the master's subscription links. The ordinary node save
-			// regenerates its own local links from the assigned local inbounds.
-			"links":           json.RawMessage("[]"),
 			"volume":          c.Volume,
 			"expiry":          c.Expiry,
 			"group":           clusterGroup,
