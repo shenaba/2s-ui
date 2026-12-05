@@ -931,8 +931,8 @@ func splitMixed(protocol string, out map[string]interface{}) []map[string]interf
 	return []map[string]interface{}{socksOut, httpOut}
 }
 
-// nodeRemark is the remark node names are prefixed with: the client's own, or
-// none when the subRemarkPrefix setting turns the prefix off.
+// nodeRemark supplies the client's remark prefix for outbound names when enabled.
+// It does not depend on the name of a remote panel.
 func nodeRemark(settings *service.SettingService, client *model.Client) string {
 	if !settings.SubRemarkPrefix(database.GetDB()) {
 		return ""

@@ -170,7 +170,7 @@ func nodeInboundTakesUsers(inboundType string, users json.RawMessage) bool {
 	return listed && (&InboundService{}).hasUser(inboundType)
 }
 
-// nodeClient builds a short-lived HTTP client honouring the node's TLS mode,
+// nodePushClient builds a short-lived HTTP client honouring the node's TLS mode,
 // with the longer push timeout.
 //
 // Every caller must defer closeIdle: the client is short-lived but its
@@ -334,7 +334,7 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 			if _, ok := takes[meta.Tag]; !ok {
 				continue
 			}
-			// tag must be globally unique (DB constraint + reconciliation key).
+			// The local tag must be unique; remote identity is the stored ID.
 			var count int64
 			if err := tx.Model(model.Inbound{}).Where("tag = ?", meta.Tag).Count(&count).Error; err != nil {
 				return err
@@ -460,7 +460,6 @@ type nodeClientState struct {
 	Inbounds json.RawMessage `json:"inbounds"`
 	Expiry   int64           `json:"expiry"`
 	Group    string          `json:"group"`
-	Links    json.RawMessage `json:"links"`
 	Up       *int64          `json:"up"`
 	Down     *int64          `json:"down"`
 	// Pointer so "the node is too old to have the column" stays distinct from
@@ -627,12 +626,8 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
 		return nil, nil, err
 	}
-	// The same identity rule the refresh just applied: a replica it could not
-	// match is pushed onto nothing, rather than onto whatever now holds its id.
-	replicaIDs := map[uint]uint{}
-	for id, ib := range matchReplicas(replicas, inv) {
-		replicaIDs[id] = ib.Id
-	}
+	// Use the same ID-only mapping as refreshReplicas.
+	matched := matchReplicas(replicas, inv)
 	owned := make(map[uint]model.Inbound, len(replicas))
 	for _, r := range replicas {
 		owned[r.Id] = r
@@ -657,8 +652,8 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 		var nodeLocalIds []uint
 		unmatched, unbound := false, false
 		for _, id := range ids {
-			if remoteID, ok := replicaIDs[id]; ok {
-				nodeLocalIds = append(nodeLocalIds, remoteID)
+			if ib, ok := matched[id]; ok {
+				nodeLocalIds = append(nodeLocalIds, ib.Id)
 			} else if replica, ok := owned[id]; ok {
 				unmatched = true
 				unbound = unbound || replica.RemoteId == nil
@@ -680,9 +675,8 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 			"enable":   c.Enable,
 			"config":   c.Config,
 			"inbounds": json.RawMessage(inboundsJSON),
-			// links must be present (even empty): the node's link-refresh path
-			// unmarshals it and a nil RawMessage is "unexpected end of JSON input".
-			// The node regenerates the actual links from the request Host.
+			// Do not copy the master's subscription links. The ordinary node save
+			// regenerates its own local links from the assigned local inbounds.
 			"links":           json.RawMessage("[]"),
 			"volume":          c.Volume,
 			"expiry":          c.Expiry,
@@ -719,7 +713,10 @@ func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Cl
 		return nil, nil, common.NewError("unexpected clients payload from node")
 	}
 	out := map[uint]nodeClientState{}
-	legacy := map[string][]nodeClientState{}
+	var legacy map[string][]nodeClientState
+	if full {
+		legacy = make(map[string][]nodeClientState)
+	}
 	for _, c := range clients {
 		if c.Group != clusterGroup { continue }
 		if full && c.Id == 0 { return nil, nil, common.NewError("managed node client has no local ID") }
@@ -788,23 +785,19 @@ func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
 	if expiry, _ := util.AsInt64(want["expiry"]); expiry != cur.Expiry {
 		return true
 	}
-	// Compare config only when both sides actually carry one. jsonEqual fails on
-	// a nil operand, so an absent config would report EVERY client as changed on
-	// EVERY round — which is exactly what an older node yields, since its clients
-	// projection has no config column, and what a client saved without a config
-	// yields on either end. The cost of a false "differs" is a re-push per client
-	// per round, each writing a credential-bearing changes row that nothing
-	// prunes, so treat absence as "cannot compare", not as "differs".
-	//
-	// The price of that choice: a node-side config that was CLEARED (someone
-	// edited an @cluster client in the node's own UI) reads as "cannot compare"
-	// too, so the safety net will not repair it — this diff self-heals a changed
-	// config, not a deleted one. Comparing whenever either side has a config
-	// would cover it, at the cost of re-pushing every client every round against
-	// any node too old to return the column.
-	wantConfig, _ := want["config"].(json.RawMessage)
-	if len(wantConfig) > 0 && len(cur.Config) > 0 && !jsonEqual(wantConfig, cur.Config) {
-		return true
+	// MasterId-capable peers return the full config projection. Missing config
+	// on either side is equivalent to JSON null, not an exemption from sync.
+	if wantConfig, ok := want["config"].(json.RawMessage); ok {
+		currentConfig := cur.Config
+		if len(bytes.TrimSpace(wantConfig)) == 0 {
+			wantConfig = json.RawMessage("null")
+		}
+		if len(bytes.TrimSpace(currentConfig)) == 0 {
+			currentConfig = json.RawMessage("null")
+		}
+		if !jsonEqual(wantConfig, currentConfig) {
+			return true
+		}
 	}
 	if !jsonEqual(want["inbounds"], cur.Inbounds) {
 		return true
@@ -847,26 +840,12 @@ func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
 	return false
 }
 
-// refreshReplicas pulls the node's own definition of every replica it can
-// match (matchReplicas) and rewrites the row when it moved: port, TLS,
-// transport, the node's switch, a rename. A legacy replica is bound to its
-// remote id here, by tag, the first time it is seen; a replica whose inbound
-// was recreated under the same tag is bound to the new id.
-//
-// A replica it cannot match is never deleted: its row carries every client's
-// assignment to it, and "not in this inventory" also covers a node rebuilt or
-// restored from a backup. A bound one is switched off instead, which takes its
-// links out of every subscription while keeping the assignments, and it comes
-// back on by itself if its inbound reappears there. A legacy one is left as it
-// is -- that is how it was treated before remote ids existed, and an inbound
-// renamed on the node still answers on the port the old snapshot names.
-//
-// Only a failure to talk to the node is returned. A problem with one replica
-// (a rename onto a tag taken on this panel, a snapshot that does not parse) is
-// logged and leaves that row as it was: reconcile is also how a depleted or
-// expired client gets switched off on the node, and one bad row must not hold
-// that back for every other client.
-func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client, inv nodeInventory) (touched bool, refreshErr error) {
+// refreshReplicas copies settings for the stored (node_id, remote_id) only.
+// Missing or unbound inbounds keep their row, enable state, assignments and links.
+// A different remote ID is never adopted automatically, even with the same tag.
+// Individual invalid snapshots do not prevent other valid updates.
+func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client, inv nodeInventory) (bool, error) {
+	touched := false
 	db := database.GetDB()
 	var replicas []model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", node.Id).Find(&replicas).Error; err != nil {
@@ -1256,27 +1235,10 @@ func jsonEqual(a interface{}, b json.RawMessage) bool {
 	if err := json.Unmarshal(b, &bv); err != nil {
 		return false
 	}
-	am, _ := json.Marshal(canonical(av))
-	bm, _ := json.Marshal(canonical(bv))
-	return string(am) == string(bm)
-}
-
-// canonical recursively normalises maps so Marshal is order-stable.
-func canonical(v interface{}) interface{} {
-	switch t := v.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(t))
-		for k, val := range t {
-			out[k] = canonical(val)
-		}
-		return out
-	case []interface{}:
-		for i := range t {
-			t[i] = canonical(t[i])
-		}
-		return t
-	}
-	return v
+	// encoding/json already sorts map keys, including nested maps.
+	am, _ := json.Marshal(av)
+	bm, _ := json.Marshal(bv)
+	return bytes.Equal(am, bm)
 }
 
 func mustJSON(v interface{}) []byte {

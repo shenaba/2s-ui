@@ -18,6 +18,25 @@ import (
 	"github.com/op/go-logging"
 )
 
+func TestEmptyNodeClientListsAreArrays(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "empty-clients.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	svc := &ClientService{}
+	for _, read := range []func() (*[]model.Client, error){svc.GetAll, svc.GetAllWithConfig} {
+		rows, err := read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(rows)
+		if err != nil || string(raw) != "[]" {
+			t.Fatalf("empty client inventory = %s, %v; want []", raw, err)
+		}
+	}
+}
+
 // expectedClients is the single place that decides what a node receives, and
 // nothing else asserts on its output: a field dropped from that map would ship
 // silently, leaving the node to enforce a limit it was never told about. That
@@ -210,36 +229,27 @@ func TestClientDiffers(t *testing.T) {
 		}
 	})
 
-	// The reason the both-sides-present guard exists: an older node's clients
-	// projection has no config column, and treating that as "differs" re-pushed
-	// every client every round, each push appending a credential-bearing
-	// changes row that nothing prunes.
-	//
-	// The same assertion pins the accepted cost of that guard: a node-side
-	// config someone CLEARED is indistinguishable from an old node's missing
-	// column, so the safety net will not repair it either.
-	t.Run("absent node config is not a difference", func(t *testing.T) {
-		c := cur
-		c.Config = nil
-		if clientDiffers(want(nil), c) {
-			t.Error("node without a config column reported as differing")
-		}
-		c.Config = json.RawMessage("")
-		if clientDiffers(want(nil), c) {
-			t.Error("node with an empty config reported as differing")
+	t.Run("cleared node config is restored", func(t *testing.T) {
+		for _, empty := range []json.RawMessage{nil, json.RawMessage(""), json.RawMessage("null")} {
+			c := cur
+			c.Config = empty
+			if !clientDiffers(want(nil), c) {
+				t.Error("missing node config was not detected")
+			}
 		}
 	})
-	t.Run("absent master config is not a difference", func(t *testing.T) {
-		if clientDiffers(want(map[string]interface{}{"config": json.RawMessage(nil)}), cur) {
-			t.Error("configless master client reported as differing")
+	t.Run("cleared master config is authoritative", func(t *testing.T) {
+		w := want(map[string]interface{}{"config": json.RawMessage(nil)})
+		if !clientDiffers(w, cur) {
+			t.Fatal("master clearing config was not detected")
 		}
-	})
-	// Other fields must still be compared when config cannot be.
-	t.Run("other fields still compared without config", func(t *testing.T) {
 		c := cur
-		c.Config = nil
+		c.Config = json.RawMessage("null")
+		if clientDiffers(w, c) {
+			t.Error("null and absent config should not cause repeated writes")
+		}
 		c.Enable = false
-		if !clientDiffers(want(nil), c) {
+		if !clientDiffers(w, c) {
 			t.Error("enable change missed when config was absent")
 		}
 	})
@@ -265,13 +275,8 @@ func TestClientDiffers(t *testing.T) {
 	})
 }
 
-// Adoption stores a snapshot of the node's inbound and, until issue #196,
-// nothing ever refreshed it: an edit made on the node itself -- the listen port,
-// most visibly -- reached neither this panel's inbounds list nor the "[node] "
-// links it regenerates into the subscription, so the master went on handing out
-// a dead port. What matters about refreshReplicas is that it rewrites the row
-// from the node, keeps the columns adoption deliberately owns, leaves a legacy
-// replica the node no longer lists alone, and writes nothing when nothing moved.
+// Refresh updates an imported inbound by its stored ID and regenerates the
+// master's ordinary local links. Missing IDs and unchanged rows are untouched.
 func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 
@@ -411,9 +416,8 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	}
 }
 
-// A node's own switch reaches its replica here: switched off there, the replica
-// reads off and its "[node] " links go; back on, they return. A node too old to
-// send the field keeps its replicas on, and the field never lands in Options.
+// An explicit enable change on an existing remote ID updates the replica and
+// its ordinary generated links. This is not the missing-ID case.
 func TestRefreshReplicasFollowsTheNodeSwitch(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 	if err := database.InitDB(filepath.Join(t.TempDir(), "replicas.db")); err != nil {

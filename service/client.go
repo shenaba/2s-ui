@@ -47,7 +47,7 @@ func (s *ClientService) getById(id string) (*[]model.Client, error) {
 
 func (s *ClientService) GetAll() (*[]model.Client, error) {
 	db := database.GetDB()
-	var clients []model.Client
+	clients := []model.Client{}
 	err := db.Model(model.Client{}).
 		Select(clientListColumns).
 		Scan(&clients).Error
@@ -72,7 +72,7 @@ const clientListColumns = "`id`, `enable`, `name`, `desc`, `group`, `remark`, `i
 // every client every round. Reached solely by the node-facing apiv2 clients read.
 func (s *ClientService) GetAllWithConfig() (*[]model.Client, error) {
 	db := database.GetDB()
-	var clients []model.Client
+	clients := []model.Client{}
 	err := db.Model(model.Client{}).
 		Select(clientListColumns + ", `config`, `reset_days`, `reset_day_of_month`").
 		Scan(&clients).Error
@@ -577,12 +577,8 @@ func defaultClientJSONFields(client *model.Client) {
 	}
 }
 
-// ensureNameAvailable rejects duplicate local names because the core uses
-// the name as its authentication/accounting label. Cluster identity is MasterId. There is no unique index to lean on (the column predates
-// the cluster feature and existing installs may already hold duplicates), and the
-// only guard until now was the SPA's own check, which apiv2 callers bypass. Same
-// loud-failure stance as the adoption tag-collision check. excludeId skips the row
-// being edited; pass 0 for a create.
+// ensureNameAvailable keeps local core names unique; cluster identity is MasterId.
+// excludeId skips the row being edited; pass 0 for a create.
 func (s *ClientService) ensureNameAvailable(tx *gorm.DB, name string, excludeId uint) error {
 	q := tx.Model(model.Client{}).Where("name = ?", name)
 	if excludeId != 0 {
