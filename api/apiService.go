@@ -330,7 +330,7 @@ func (a *ApiService) GetClusterIps(c *gin.Context) {
 }
 
 func (a *ApiService) ApplyClusterBans(c *gin.Context) {
-	var bans map[string][]string
+	var bans service.ClusterIPData
 	if err := json.Unmarshal([]byte(c.PostForm("data")), &bans); err != nil {
 		jsonMsg(c, "clusterBans", err)
 		return

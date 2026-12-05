@@ -70,7 +70,7 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expectedClients: %v", err)
 	}
-	got, ok := expected["capped"]
+	got, ok := expected[seed.Id]
 	if !ok {
 		t.Fatalf("client missing from the push payload: %v", expected)
 	}
@@ -87,7 +87,7 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	for key, value := range map[string]interface{}{
 		"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0,
 		"nextReset": int64(1986000000), "trafficResetAt": int64(1786000000000),
-		"desc": seed.Desc, "remark": seed.Remark,
+		"desc": seed.Desc, "remark": seed.Remark, "masterId": seed.Id,
 	} {
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
@@ -103,6 +103,7 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 		t.Fatalf("full client projection: %v", err)
 	}
 	projected := (*rows)[0]
+	projected.MasterId = seed.Id
 	projected.Inbounds = json.RawMessage(`[42]`)
 	raw, err := json.Marshal(projected)
 	if err != nil { t.Fatal(err) }
@@ -583,7 +584,7 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 		t.Fatalf("wrong replica identity: %+v", got)
 	}
 	want, retained, err := svc.expectedClients(nodeID, vlessInventory(map[string]uint{"new": 12, "old": 99}))
-	if err != nil || retained["alice"] || !jsonEqual(want["alice"]["inbounds"], json.RawMessage(`[12]`)) {
+	if err != nil || retained[c.Id] || !jsonEqual(want[c.Id]["inbounds"], json.RawMessage(`[12]`)) {
 		t.Fatalf("client binding lost: %v, %v", want, err)
 	}
 	var stored model.Client
@@ -622,7 +623,7 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 		t.Fatalf("missing ID changed assignments or links: %s %s", stored.Inbounds, stored.Links)
 	}
 	want, retained, err = svc.expectedClients(nodeID, missing)
-	if err != nil || len(want) != 0 || !retained["alice"] {
+	if err != nil || len(want) != 0 || !retained[c.Id] {
 		t.Fatalf("missing ID must not push or delete client: %v, %v, %v", want, retained, err)
 	}
 	if changed, err := svc.refreshReplicas(node, srv.Client(), missing); changed || err != nil {
@@ -633,7 +634,7 @@ func TestReplicaIdentitySurvivesRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, retained, err = svc.expectedClients(nodeID, missing)
-	if err != nil || len(want) != 0 || retained["alice"] {
+	if err != nil || len(want) != 0 || retained[c.Id] {
 		t.Fatalf("explicit unassignment was not recognized: %v, %v, %v", want, retained, err)
 	}
 }
@@ -725,11 +726,14 @@ func TestReplicaRenameCollisionDoesNotStopThePush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expectedClients: %v", err)
 	}
-	bob, ok := want["bob"]
+	var bobRow, brokenRow model.Client
+	if err := db.Where("name = ?", "bob").First(&bobRow).Error; err != nil { t.Fatal(err) }
+	if err := db.Where("name = ?", "broken").First(&brokenRow).Error; err != nil { t.Fatal(err) }
+	bob, ok := want[bobRow.Id]
 	if !ok || !jsonEqual(bob["inbounds"], json.RawMessage(`[4]`)) || bob["enable"] != false {
 		t.Fatalf("bob not pushed switched off onto inbound 4: %v", want)
 	}
-	if _, ok := want["broken"]; ok || !retained["broken"] {
+	if _, ok := want[brokenRow.Id]; ok || !retained[brokenRow.Id] {
 		t.Error("a client with unreadable assignments must be neither pushed nor deleted")
 	}
 }
@@ -755,7 +759,7 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload atomic.Value
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":100,"down":200}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":100,"down":200}]}`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("full") != "" {
 			t.Error("traffic collection requested full client configurations")
@@ -786,9 +790,9 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	}
 	collect(100, 200)
 	collect(100, 200)
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":150,"down":250}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":150,"down":250}]}`)
 	collect(150, 250)
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":10,"down":20}]}`)
 	collect(10, 20)
 	payload.Store(`{}`)
 	if err := db.First(&node, node.Id).Error; err != nil {
@@ -797,17 +801,17 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if err := svc.collectNodeTraffic(&node); err == nil {
 		t.Fatal("accepted missing clients inventory")
 	}
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":10,"down":20}]}`)
 	collect(10, 20)
 	payload.Store(`{"clients":[]}`)
 	collect(10, 20)
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":0}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":0}]}`)
 	collect(10, 20)
 	other := model.Node{Name: "second", BaseUrl: srv.URL, Enable: true, Token: "test"}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":30,"down":40}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":30,"down":40}]}`)
 	if err := svc.collectNodeTraffic(&other); err != nil {
 		t.Fatal(err)
 	}
@@ -815,14 +819,14 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if err := db.Model(&master).UpdateColumns(map[string]interface{}{"up": 45, "down": 67}).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":20,"down":30}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":20,"down":30}]}`)
 	collect(55, 77)
 	// A failed poll cannot remove the second node's contribution.
 	payload.Store(`{}`)
 	if err := svc.collectNodeTraffic(&other); err == nil {
 		t.Fatal("accepted missing clients inventory")
 	}
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":20,"down":30}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":20,"down":30}]}`)
 	collect(55, 77)
 	// Connection edits keep the existing snapshot; only explicit deletion
 	// removes the node's contribution from the sum.
@@ -845,12 +849,57 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if master.TrafficResetAt == 0 {
 		t.Fatal("reset stamp missing")
 	}
-	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":1,"down":2,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
+	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":1,"down":2,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
 	collect(1, 2)
+	if err := db.Model(&master).UpdateColumn("name", "renamed").Error; err != nil { t.Fatal(err) }
+	// The node has not yet received the new name, but its master ID is unchanged.
+	collect(1, 2)
+	payload.Store(`{"clients":[{"id":91,"name":"renamed","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":3,"down":4,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
+	collect(3, 4)
 	// A second, identical sample must not increase the total.
-	collect(1, 2)
+	collect(3, 4)
 }
 
+
+func TestTrafficCacheMigrationKeepsNumericNamesDistinctFromIDs(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	path := filepath.Join(t.TempDir(), "traffic-id.db")
+	if err := database.InitDB(path); err != nil { t.Fatal(err) }
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	master := model.Client{Id: 7, Name: "123", Enable: true, Up: 15, Down: 25}
+	if err := db.Create(&master).Error; err != nil { t.Fatal(err) }
+	node := model.Node{Name: "legacy", Enable: true, Baselines: json.RawMessage(`{"123":{"up":10,"down":20}}`)}
+	if err := db.Create(&node).Error; err != nil { t.Fatal(err) }
+	if err := database.CloseDBForTest(); err != nil { t.Fatal(err) }
+	if err := database.InitDB(path); err != nil { t.Fatal(err) }
+	db = database.GetDB()
+	if err := db.First(&node, node.Id).Error; err != nil { t.Fatal(err) }
+	snapshot, err := readTrafficSnapshot(node.Baselines)
+	if err != nil || len(snapshot) != 1 || snapshot[master.Id].Up != 10 || snapshot[master.Id].Down != 20 {
+		t.Fatalf("legacy traffic cache not converted by client ID: %v, %v", snapshot, err)
+	}
+	up, down := int64(11), int64(21)
+	if err := replaceNodeTraffic(db, node.Id, map[uint]nodeClientState{master.Id: {Up: &up, Down: &down}}, false); err != nil { t.Fatal(err) }
+	if err := db.First(&master, master.Id).Error; err != nil { t.Fatal(err) }
+	if master.Up != 16 || master.Down != 26 { t.Fatalf("migration double-counted traffic: %+v", master) }
+}
+
+func TestMasterIDIdentityAndLegacyBinding(t *testing.T) {
+	id, zero := uint(5), uint(0)
+	want := map[uint]map[string]interface{}{5: {"masterId": id, "name": "renamed"}}
+	bound := nodeClientState{Id: 91, MasterId: &id, Name: "old"}
+	if !clientDiffers(want[5], bound) { t.Fatal("rename not detected") }
+	actual := map[uint]nodeClientState{5: bound}
+	matches, unresolved := matchLegacyClients(want, actual, nil)
+	if unresolved || len(matches) != 0 || actual[5].Id != 91 { t.Fatal("bound client must keep its local ID") }
+	legacy := map[string][]nodeClientState{"renamed": {{Id: 92, MasterId: &zero, Name: "renamed"}}}
+	matches, unresolved = matchLegacyClients(want, nil, legacy)
+	if unresolved || matches[5].Id != 92 || !clientDiffers(want[5], matches[5]) { t.Fatal("legacy client not bound in place") }
+	legacy = map[string][]nodeClientState{"other": {{Id: 93, MasterId: &zero, Name: "other"}}}
+	matches, unresolved = matchLegacyClients(want, nil, legacy)
+	if !unresolved || len(matches) != 0 { t.Fatal("ambiguous old client must not be guessed") }
+}
 
 func TestCompletedNodeResetDoesNotRewindSchedule(t *testing.T) {
 	raw := []byte(`{"autoReset":true,"delayStart":false,"resetDays":30,"resetDayOfMonth":0,"nextReset":2592001,"trafficResetAt":1000}`)

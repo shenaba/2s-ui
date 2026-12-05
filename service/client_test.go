@@ -181,9 +181,9 @@ func TestSaveReportsTheRowsItWrote(t *testing.T) {
 	})
 }
 
-// runReconcile aborts the WHOLE round on a failed push, so one collision would
-// stop that node syncing entirely — worse than the duplicate the check prevents.
-func TestSaveNameCheckExemptsClusterPush(t *testing.T) {
+// The core's name-based local accounting requires unique local names even
+// though the controller identifies managed clients by their master ID.
+func TestSaveRejectsDuplicateClusterName(t *testing.T) {
 	db := newTestDB(t)
 	var svc ClientService
 
@@ -202,17 +202,33 @@ func TestSaveNameCheckExemptsClusterPush(t *testing.T) {
 		}
 	})
 
-	t.Run("cluster push goes through", func(t *testing.T) {
-		data := json.RawMessage(`{"name":"X","group":"@cluster","inbounds":[],"links":[],"config":{}}`)
-		if _, err := svc.Save(db, "new", data, "example.com"); err != nil {
-			t.Fatalf("cluster push rejected by the name check: %v", err)
-		}
+	t.Run("cluster push cannot overwrite a local user", func(t *testing.T) {
+		data := json.RawMessage(`{"name":"X","masterId":5,"group":"@cluster","inbounds":[],"links":[],"config":{}}`)
+		if _, err := svc.Save(db, "new", data, "example.com"); err == nil { t.Fatal("duplicate local name accepted") }
 		var n int64
 		db.Model(model.Client{}).Where("name = ?", "X").Count(&n)
-		if n != 2 {
-			t.Errorf("expected the pushed @cluster client alongside the local one, got %d rows", n)
-		}
+		if n != 1 { t.Fatalf("local client changed: %d rows", n) }
 	})
+}
+
+func TestManagedClientKeepsLocalIDAndTrafficOnRename(t *testing.T) {
+	db := newTestDB(t)
+	svc := &ClientService{}
+	local := model.Client{Id: 5, Name: "local"}
+	if err := db.Create(&local).Error; err != nil { t.Fatal(err) }
+	data := json.RawMessage(`{"id":5,"masterId":5,"name":"old","group":"@cluster","inbounds":[],"links":[],"config":{}}`)
+	created, err := svc.Save(db, "new", data, "example.com")
+	if err != nil { t.Fatal(err) }
+	id := created.Ids[0]
+	if id == local.Id { t.Fatal("master ID replaced a local primary key") }
+	if err := db.Model(model.Client{}).Where("id = ?", id).UpdateColumns(map[string]interface{}{"up": 123, "down": 456}).Error; err != nil { t.Fatal(err) }
+	edit := json.RawMessage(`{"id":` + strconv.FormatUint(uint64(id), 10) + `,"masterId":5,"name":"new","group":"@cluster"}`)
+	if _, err := svc.Save(db, "edit", edit, "example.com"); err != nil { t.Fatal(err) }
+	var got model.Client
+	if err := db.First(&got, id).Error; err != nil { t.Fatal(err) }
+	if got.MasterId != 5 || got.Name != "new" || got.Up != 123 || got.Down != 456 { t.Fatalf("rename changed identity or counters: %+v", got) }
+	if _, err := svc.Save(db, "new", json.RawMessage(`{"masterId":5,"name":"duplicate","group":"@cluster","inbounds":[],"links":[],"config":{}}`), "example.com"); err == nil { t.Fatal("duplicate master ID accepted") }
+	if _, err := svc.Save(db, "edit", json.RawMessage(`{"id":` + strconv.FormatUint(uint64(id), 10) + `,"masterId":8}`), "example.com"); err == nil { t.Fatal("bound master ID was changed") }
 }
 
 // editbulk validates only the names that actually change: the SPA submits the

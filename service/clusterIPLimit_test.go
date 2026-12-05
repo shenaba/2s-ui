@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -107,23 +108,23 @@ func TestApplyClusterBansValidatesBeforeReplacingGate(t *testing.T) {
 			t.Errorf("close db: %v", err)
 		}
 	})
-	if err := database.GetDB().Create(&model.Client{Name: "alice", Group: clusterGroup, Enable: true, LimitIp: 1}).Error; err != nil {
+	if err := database.GetDB().Create(&model.Client{Name: "alice", MasterId: 42, Group: clusterGroup, Enable: true, LimitIp: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 	ip := netip.MustParseAddr("2.2.2.2")
-	if err := ApplyClusterBans(map[string][]string{"alice": {ip.String()}}); err != nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{42: {ip.String()}}}); err != nil {
 		t.Fatal(err)
 	}
 	if ipLimits.allow("alice", ip) || !ipLimits.allow("bob", ip) {
 		t.Fatal("cluster ban did not target only alice's IP")
 	}
-	if err := ApplyClusterBans(map[string][]string{"alice": {"invalid"}}); err == nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{42: {"invalid"}}}); err == nil {
 		t.Fatal("invalid IP was accepted")
 	}
 	if ipLimits.allow("alice", ip) {
 		t.Fatal("invalid replacement erased the previous ban")
 	}
-	if err := ApplyClusterBans(nil); err != nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if !ipLimits.allow("alice", ip) {
@@ -142,8 +143,8 @@ func TestClusterLeaseOverridesOnlyManagedClientsLocalBans(t *testing.T) {
 		}
 	})
 	for _, client := range []model.Client{
-		{Name: "managed", Group: clusterGroup, Enable: true, LimitIp: 1},
-		{Name: "local", Enable: true, LimitIp: 1},
+		{Name: "managed", MasterId: 42, Group: clusterGroup, Enable: true, LimitIp: 1},
+		{Id: 42, Name: "local", Enable: true, LimitIp: 1},
 	} {
 		if err := database.GetDB().Create(&client).Error; err != nil {
 			t.Fatal(err)
@@ -163,25 +164,25 @@ func TestClusterLeaseOverridesOnlyManagedClientsLocalBans(t *testing.T) {
 		ipLimits.bans = previousBans
 		ipLimits.mu.Unlock()
 	})
-	if err := ApplyClusterBans(map[string][]string{"managed": {clusterBanIP.String()}, "local": {clusterBanIP.String()}}); err != nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{42: {clusterBanIP.String()}, 999: {clusterBanIP.String()}}}); err != nil {
 		t.Fatal(err)
 	}
 	if !ipLimits.allow("local", clusterBanIP) {
 		t.Fatal("upstream master banned an unrelated local client")
 	}
-	if err := applyClusterBans(map[string][]string{"local": {clusterBanIP.String()}}, false); err != nil {
+	if err := applyClusterBans(map[string][]string{"local": {clusterBanIP.String()}}, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if ipLimits.allow("managed", clusterBanIP) || ipLimits.allow("local", clusterBanIP) {
 		t.Fatal("local cluster decision erased the upstream master's ban")
 	}
-	if err := ApplyClusterBans(nil); err != nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if !ipLimits.allow("managed", clusterBanIP) || ipLimits.allow("local", clusterBanIP) {
 		t.Fatal("upstream clear erased the local cluster's decision")
 	}
-	if err := ApplyClusterBans(map[string][]string{"managed": {clusterBanIP.String()}}); err != nil {
+	if err := ApplyClusterBans(ClusterIPData{ByID: map[uint][]string{42: {clusterBanIP.String()}}}); err != nil {
 		t.Fatal(err)
 	}
 	if !ipLimits.allow("managed", localBanIP) || ipLimits.allow("managed", clusterBanIP) {
@@ -210,14 +211,15 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 		}
 	})
 	db := database.GetDB()
-	if err := db.Create(&model.Client{Name: "alice", Enable: true, LimitIp: 1}).Error; err != nil {
+	master := model.Client{Name: "alice", Enable: true, LimitIp: 1}
+	if err := db.Create(&master).Error; err != nil {
 		t.Fatalf("seed client: %v", err)
 	}
 
 	type fakeNode struct {
 		server *httptest.Server
 		mu     sync.Mutex
-		bans   map[string][]string
+		bans   map[uint][]string
 		pushes int
 	}
 	makeNode := func(name, ip string) (model.Node, *fakeNode) {
@@ -229,14 +231,14 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/app/apiv2/clusterIps":
-				w.Write([]byte(`{"success":true,"obj":{"alice":["` + ip + `"]}}`))
+				w.Write([]byte(`{"success":true,"obj":{"byId":{"` + strconv.FormatUint(uint64(master.Id), 10) + `":["` + ip + `"]}}}`))
 			case "/app/apiv2/clusterBans":
-				var bans map[string][]string
+				var bans ClusterIPData
 				if err := json.Unmarshal([]byte(r.FormValue("data")), &bans); err != nil {
 					t.Errorf("%s: decode bans: %v", name, err)
 				}
 				fake.mu.Lock()
-				fake.bans = bans
+				fake.bans = bans.ByID
 				fake.pushes++
 				fake.mu.Unlock()
 				w.Write([]byte(`{"success":true,"obj":null}`))
@@ -273,7 +275,7 @@ func TestClusterIPLimitPushesOneGlobalDecisionToEveryNode(t *testing.T) {
 	}
 	for _, fake := range []*fakeNode{first, second} {
 		fake.mu.Lock()
-		got := fake.bans["alice"]
+		got := fake.bans[master.Id]
 		fake.mu.Unlock()
 		if !reflect.DeepEqual(got, []string{"2.2.2.2"}) {
 			t.Errorf("node bans = %v, want 2.2.2.2", got)

@@ -90,6 +90,23 @@ func TestFetchNodeInboundsReportsTakesUsers(t *testing.T) {
 	}
 }
 
+func TestFetchNodeInboundsAdoptionUsesOnlyID(t *testing.T) {
+	nodeID, _ := adoptTestNode(t)
+	db := database.GetDB()
+	remote := uint(2)
+	for _, row := range []model.Inbound{
+		{NodeId: &nodeID, Tag: "n-vless", Type: "vless"},
+		{NodeId: &nodeID, RemoteId: &remote, Tag: "old-tag", Type: "shadowsocks"},
+	} {
+		if err := db.Create(&row).Error; err != nil { t.Fatal(err) }
+	}
+	list, err := (&NodeSyncService{}).FetchNodeInbounds(nodeID)
+	if err != nil { t.Fatal(err) }
+	for _, row := range list {
+		if row.Adopted != (row.Id == remote) { t.Fatalf("adopted flag did not use only remote ID: %+v", row) }
+	}
+}
+
 // Issue #287: adoption binds the named clients, through the same path a new
 // local inbound uses, to the adopted replicas that take users -- and only those.
 func TestAdoptInboundsBindsClients(t *testing.T) {
