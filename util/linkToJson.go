@@ -14,39 +14,227 @@ import (
 )
 
 func GetOutbound(uri string, i int) (*map[string]interface{}, string, error) {
+	return getOutbound(uri, i, false)
+}
+
+// Server imports reject options that would silently change the connection.
+// Subscription exports retain their existing compatibility behavior.
+func GetServerOutbound(uri string, i int) (*map[string]interface{}, string, error) {
+	return getOutbound(uri, i, true)
+}
+
+func getOutbound(uri string, i int, strict bool) (*map[string]interface{}, string, error) {
+	uri = strings.TrimSpace(uri)
+	scheme, rest, _ := strings.Cut(uri, "://")
+	scheme = strings.ToLower(scheme)
+	if scheme == "vmess" {
+		out, tag, err := vmess(vmessPayload(uri), i, strict)
+		return finishLink(out, tag, err, strict)
+	}
+	if scheme == "http2" {
+		payload := vmessPayload(uri)
+		if decoded, err := decodeAnyBase64(payload); err == nil {
+			uri = "http2://" + base64.RawURLEncoding.EncodeToString(decoded) + rest[len(payload):]
+		}
+	}
+	if scheme == "hy" || scheme == "hysteria" || scheme == "hy2" || scheme == "hysteria2" {
+		// Hysteria allows comma-separated port ranges in the URI authority.
+		end := strings.IndexAny(rest, "/?#")
+		if end < 0 {
+			end = len(rest)
+		}
+		authority := rest[:end]
+		at := strings.LastIndex(authority, "@") + 1
+		if host, ports, err := net.SplitHostPort(authority[at:]); err == nil && strings.ContainsAny(ports, ",-:") {
+			ranges := serverPortsFromMport(ports)
+			if len(ranges) == 0 || (strict && len(ranges) != len(strings.Split(ports, ","))) {
+				return nil, "", common.NewError("invalid port range")
+			}
+			first, _, _ := strings.Cut(ranges[0], ":")
+			u, err := url.Parse(scheme + "://" + authority[:at] + net.JoinHostPort(host, first) + rest[end:])
+			if err != nil {
+				return nil, "", common.NewError("invalid link format")
+			}
+			q := u.Query()
+			if strict && q.Has("mport") {
+				return nil, "", common.NewError("conflicting port ranges")
+			}
+			q.Set("mport", ports)
+			u.RawQuery = q.Encode()
+			uri = u.String()
+		}
+	}
 	u, err := url.Parse(uri)
 	if isShadowsocksLink(uri) && (err != nil || u.User == nil) {
 		if rebuilt, ok := rebuildShadowsocksLink(uri); ok {
 			u, err = rebuilt, nil
 		}
 	}
-	if err == nil {
+	if err != nil {
+		return nil, "", common.NewError("invalid link format")
+	}
+	if strict {
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return nil, "", common.NewError("invalid link query")
+		}
 		switch u.Scheme {
-		case "vmess":
-			return vmess(vmessPayload(uri), i)
-		case "vless":
-			return vless(u, i)
-		case "trojan":
-			return trojan(u, i)
-		case "hy", "hysteria":
-			return hy(u, i)
-		case "hy2", "hysteria2":
-			return hy2(u, i)
-		case "anytls":
-			return anytls(u, i)
-		case "tuic":
-			return tuic(u, i)
+		case "vless", "trojan":
+			switch strings.ToLower(q.Get("type")) {
+			case "", "tcp", "raw", "ws", "http", "h2", "grpc", "quic", "httpupgrade":
+			default:
+				return nil, "", common.NewError("unsupported sing-box transport")
+			}
+			if tp := strings.ToLower(q.Get("type")); tp == "" || tp == "tcp" || tp == "raw" {
+				if header := q.Get("headerType"); header != "" && header != "none" {
+					return nil, "", common.NewError("unsupported raw TCP header")
+				}
+			}
+			if enc := q.Get("encryption"); u.Scheme == "vless" && enc != "" && enc != "none" {
+				return nil, "", common.NewError("unsupported VLESS encryption")
+			}
+			if u.Scheme == "trojan" && !q.Has("security") {
+				q.Set("security", "tls")
+				u.RawQuery = q.Encode()
+			}
 		case "ss", "shadowsocks":
-			return ss(u, i)
+			if tp := q.Get("type"); tp != "" && tp != "tcp" && tp != "ws" && tp != "quic" && q.Get("plugin") == "" {
+				return nil, "", common.NewError("unsupported Shadowsocks transport")
+			}
+		case "hy2", "hysteria2":
+			obfs, password := q.Get("obfs"), q.Get("obfs-password")
+			if (obfs != "" || password != "") && ((obfs != Hysteria2ObfsSalamander && obfs != Hysteria2ObfsGecko) || password == "") {
+				return nil, "", common.NewError("invalid Hysteria2 obfuscation")
+			}
 		case "naive+https", "naive+quic", "http2":
-			return parseNaiveLink(u, i)
-		case "socks", "socks5":
-			return socksProxy(u, i)
-		case "http", "https":
-			return httpProxy(u, i)
+			if q.Get("security") != "" && q.Get("security") != "tls" {
+				return nil, "", common.NewError("Naive requires TLS")
+			}
+			if linkBool(q.Get("insecure")) || linkBool(q.Get("allowInsecure")) {
+				return nil, "", common.NewError("Naive does not support disabling certificate verification")
+			}
+		}
+		if security := q.Get("security"); security != "" && security != "tls" && security != "none" && security != "reality" {
+			return nil, "", common.NewError("unsupported TLS mode")
+		}
+
+		if ports := q.Get("mport"); ports != "" && (scheme == "hy" || scheme == "hy2" || strings.HasPrefix(scheme, "hysteria")) {
+			ranges := serverPortsFromMport(ports)
+			if len(ranges) != len(strings.Split(ports, ",")) {
+				return nil, "", common.NewError("invalid port range")
+			}
+			for _, part := range ranges {
+				start, end, _ := strings.Cut(part, ":")
+				a, _ := strconv.Atoi(start)
+				b, _ := strconv.Atoi(end)
+				if a < 1 || a > b {
+					return nil, "", common.NewError("invalid port range")
+				}
+			}
 		}
 	}
-	return nil, "", common.NewError("Unsupported link format")
+	var parse func(*url.URL, int) (*map[string]interface{}, string, error)
+	switch u.Scheme {
+	case "vless":
+		parse = vless
+	case "trojan":
+		parse = trojan
+	case "hy", "hysteria":
+		parse = hy
+	case "hy2", "hysteria2":
+		parse = hy2
+	case "anytls":
+		parse = anytls
+	case "tuic":
+		parse = tuic
+	case "ss", "shadowsocks":
+		parse = ss
+	case "naive+https", "naive+quic", "http2":
+		parse = parseNaiveLink
+	case "socks", "socks5":
+		parse = socksProxy
+	case "http", "https":
+		parse = httpProxy
+	default:
+		return nil, "", common.NewError("Unsupported link format")
+	}
+	out, tag, err := parse(u, i)
+	if err == nil && strict {
+		q := u.Query()
+		if q.Get("pinSHA256") != "" || q.Get("pcs") != "" {
+			tls, _ := (*out)["tls"].(map[string]interface{})
+			if tls["certificate_public_key_sha256"] == nil || !AsBool(tls["enabled"]) {
+				return nil, "", common.NewError("unsupported certificate pin")
+			}
+		}
+	}
+	return finishLink(out, tag, err, strict)
+}
+
+func finishLink(out *map[string]interface{}, tag string, err error, strict bool) (*map[string]interface{}, string, error) {
+	if err != nil || !strict {
+		return out, tag, err
+	}
+	// Empty optional sections were UI placeholders, not actual core options.
+	// Keep the legacy client-export parser unchanged.
+	for _, key := range []string{"transport", "tls"} {
+		if section, ok := (*out)[key].(map[string]interface{}); ok && len(section) == 0 {
+			delete(*out, key)
+		}
+	}
+	typ := AsString((*out)["type"])
+	switch typ {
+	case "vless", "vmess", "tuic":
+		if AsString((*out)["uuid"]) == "" {
+			return nil, "", common.NewError("missing UUID")
+		}
+	case "trojan", "hysteria2", "anytls":
+		if AsString((*out)["password"]) == "" {
+			return nil, "", common.NewError("missing password")
+		}
+	}
+	switch typ {
+	case "naive", "hysteria", "hysteria2", "anytls", "tuic":
+		tls, _ := (*out)["tls"].(map[string]interface{})
+		if !AsBool(tls["enabled"]) {
+			return nil, "", common.NewError("TLS is required by this protocol")
+		}
+	}
+	if tag == "" {
+		tag = typ + "-" + AsString((*out)["server"])
+		(*out)["tag"] = tag
+	}
+	return out, tag, nil
+}
+
+func linkEndpoint(u *url.URL, defaultPort int) (string, int, error) {
+	port := defaultPort
+	if p := u.Port(); p != "" {
+		port, _ = strconv.Atoi(p)
+	}
+	if u.Hostname() == "" || port < 1 || port > 65535 || strings.HasSuffix(u.Host, ":") {
+		return "", 0, common.NewError("invalid server or port")
+	}
+	return u.Hostname(), port, nil
+}
+
+func linkTag(tag string, i int) string {
+	if i > 0 {
+		return fmt.Sprintf("%d.%s", i, tag)
+	}
+	return tag
+}
+
+func linkPassword(u *url.URL) string {
+	password := u.User.Username()
+	if suffix, ok := u.User.Password(); ok {
+		password += ":" + suffix
+	}
+	return password
+}
+
+func linkBool(value interface{}) bool {
+	return value == true || value == "1" || value == "true" || value == float64(1)
 }
 
 // socksProxy and httpProxy read back the links socksLink and httpLink write.
@@ -66,15 +254,7 @@ func proxyEndpoint(u *url.URL) (string, int, error) {
 	if u.Path != "" && u.Path != "/" {
 		return "", 0, common.NewError("Unsupported link format")
 	}
-	host, portStr, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		return "", 0, common.NewError("Unsupported link format")
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
-		return "", 0, common.NewError("Unsupported link format")
-	}
-	return host, port, nil
+	return linkEndpoint(u, 0)
 }
 
 // proxyCredentials copies the userinfo proxyUserinfo wrote. Both fields are
@@ -95,10 +275,7 @@ func socksProxy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	socks := map[string]interface{}{
 		"type":        "socks",
 		"tag":         tag,
@@ -118,10 +295,7 @@ func httpProxy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	http := map[string]interface{}{
 		"type":        "http",
 		"tag":         tag,
@@ -133,7 +307,8 @@ func httpProxy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		// the scheme is the only thing in the link that says the listener
 		// speaks TLS. server_name is left to sing-box, which defaults it to
 		// the server address -- which is what the link carries.
-		http["tls"] = map[string]interface{}{"enabled": true}
+		q := u.Query()
+		http["tls"] = getTls("tls", &q)
 	}
 	proxyCredentials(http, u)
 	return &http, tag, nil
@@ -154,7 +329,7 @@ func vmessPayload(uri string) string {
 	return payload
 }
 
-func vmess(data string, i int) (*map[string]interface{}, string, error) {
+func vmess(data string, i int, strict bool) (*map[string]interface{}, string, error) {
 	dataByte, err := B64StrToByte(data)
 	if err != nil {
 		return nil, "", err
@@ -164,84 +339,42 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	transport := map[string]interface{}{}
-	tp_net, _ := dataJson["net"].(string)
-	tp_type, _ := dataJson["type"].(string)
-	tp_host, _ := dataJson["host"].(string)
-	tp_path, _ := dataJson["path"].(string)
-	switch strings.ToLower(tp_net) {
-	case "tcp", "":
-		if tp_type == "http" {
-			transport["type"] = tp_type
-			if len(tp_host) > 0 {
-				transport["host"] = strings.Split(tp_host, ",")
-			}
-			transport["path"] = tp_path
+	// VMess encodes its URI fields as JSON. Translate their names once and
+	// use the same TLS and transport readers as VLESS and Trojan.
+	q := url.Values{}
+	for _, key := range []string{"host", "path", "sni", "alpn", "fp", "ech", "pcs", "pinSHA256"} {
+		if value := AsString(dataJson[key]); value != "" {
+			q.Set(key, value)
 		}
-	case "http", "h2":
-		transport["type"] = "http"
-		if len(tp_host) > 0 {
-			transport["host"] = strings.Split(tp_host, ",")
-		}
-		transport["path"] = tp_path
-	case "ws":
-		transport["type"] = tp_net
-		transport["path"] = tp_path
-		transport["early_data_header_name"] = "Sec-WebSocket-Protocol"
-		if len(tp_host) > 0 {
-			transport["headers"] = map[string]interface{}{
-				"Host": tp_host,
-			}
-		}
-	case "quic":
-		transport["type"] = tp_net
-	case "grpc":
-		transport["type"] = tp_net
-		transport["service_name"] = tp_path
-	case "httpupgrade":
-		transport["type"] = tp_net
-		transport["path"] = tp_path
-		transport["host"] = tp_host
-	default:
+	}
+	q.Set("headerType", AsString(dataJson["type"]))
+	q.Set("serviceName", AsString(dataJson["path"]))
+	network := strings.ToLower(AsString(dataJson["net"]))
+	if strict && (network == "" || network == "tcp") && q.Get("headerType") != "" && q.Get("headerType") != "none" {
+		return nil, "", common.NewError("unsupported raw TCP header")
+	}
+	transport := getTransport(network, &q)
+	if len(transport) == 0 && network != "" && network != "tcp" {
 		return nil, "", common.NewError("Invalid vmess")
 	}
 	tls := map[string]interface{}{}
-	vmess_tls, _ := dataJson["tls"].(string)
-	if vmess_tls == "tls" {
-		tls["enabled"] = true
-		tls_sni, _ := dataJson["sni"].(string)
-		tls_alpn, _ := dataJson["alpn"].(string)
-		_, tls_insecure := dataJson["allowInsecure"]
-		tls_fp, _ := dataJson["fp"].(string)
-		if len(tls_sni) > 0 {
-			tls["server_name"] = tls_sni
+	if AsString(dataJson["tls"]) == "tls" {
+		if linkBool(dataJson["allowInsecure"]) || linkBool(dataJson["insecure"]) {
+			q.Set("insecure", "1")
 		}
-		if len(tls_alpn) > 0 {
-			tls["alpn"] = strings.Split(tls_alpn, ",")
-		}
-		if tls_insecure {
-			tls["insecure"] = true
-		}
-		if len(tls_fp) > 0 {
-			tls["utls"] = map[string]interface{}{
-				"enabled":     true,
-				"fingerprint": tls_fp,
-			}
-		}
-		// vmessLink writes it since #1339; read it back like the URI forms.
-		if tls_ech, _ := dataJson["ech"].(string); tls_ech != "" {
-			if ech := echFromLink(tls_ech); ech != nil {
-				tls["ech"] = ech
-			}
-		}
+		tls = getTls("tls", &q)
 	}
-	tag, _ := dataJson["ps"].(string)
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, tag)
+	if strict && (q.Get("pcs") != "" || q.Get("pinSHA256") != "") && tls["certificate_public_key_sha256"] == nil {
+		return nil, "", common.NewError("unsupported certificate pin")
 	}
-	alter_id := 0
-	if aid, ok := dataJson["aid"].(float64); ok {
-		alter_id = int(aid)
+	tag := linkTag(AsString(dataJson["ps"]), i)
+	alter_id, aidErr := strconv.Atoi(fmt.Sprint(dataJson["aid"]))
+	if strict && dataJson["aid"] != nil && (aidErr != nil || alter_id < 0 || alter_id > 65535) {
+		return nil, "", common.NewError("invalid VMess alter_id")
+	}
+	security := AsString(dataJson["scy"])
+	if security == "" {
+		security = "auto"
 	}
 	// A vmess link carries the port as a *string* by convention -- vmessLink
 	// writes fmt.Sprintf("%.0f", port) and so does every other generator -- and
@@ -254,20 +387,17 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 	// Both shapes are read: some clients write the port as a number instead.
 	// Every other protocol here reaches server_port through strconv.Atoi, so
 	// this was the only one left carrying the wrong type.
-	var vmess_port int
-	switch p := dataJson["port"].(type) {
-	case string:
-		vmess_port, _ = strconv.Atoi(p)
-	case float64:
-		vmess_port = int(p)
+	vmess_port, err := strconv.Atoi(fmt.Sprint(dataJson["port"]))
+	if err != nil || vmess_port < 1 || vmess_port > 65535 || AsString(dataJson["add"]) == "" {
+		return nil, "", common.NewError("invalid VMess server or port")
 	}
 	vmess := map[string]interface{}{
 		"type":        "vmess",
 		"tag":         tag,
-		"server":      dataJson["add"],
+		"server":      NormalizeHost(AsString(dataJson["add"])),
 		"server_port": vmess_port,
 		"uuid":        dataJson["id"],
-		"security":    "auto",
+		"security":    security,
 		"alter_id":    alter_id,
 		"tls":         tls,
 		"transport":   transport,
@@ -278,20 +408,16 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 func vless(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
 	security := query.Get("security")
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 80
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
-	} else {
-		if security == "tls" || security == "reality" {
-			port = 443
-		}
+	defaultPort := 80
+	if security == "tls" || security == "reality" {
+		defaultPort = 443
+	}
+	host, port, err := linkEndpoint(u, defaultPort)
+	if err != nil {
+		return nil, "", err
 	}
 	tp_type := query.Get("type")
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	vless := map[string]interface{}{
 		"type":        "vless",
 		"tag":         tag,
@@ -302,32 +428,35 @@ func vless(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		"tls":         getTls(security, &query),
 		"transport":   getTransport(tp_type, &query),
 	}
+	value := query.Get("packet_encoding")
+	if value == "" {
+		value = query.Get("packetEncoding")
+	}
+	if value != "" {
+		vless["packet_encoding"] = value
+	}
 	return &vless, tag, nil
 }
 
 func trojan(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
 	security := query.Get("security")
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 80
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
-	} else {
-		if security == "tls" || security == "reality" {
-			port = 443
-		}
+	defaultPort := 80
+	if security == "tls" || security == "reality" {
+		defaultPort = 443
+	}
+	host, port, err := linkEndpoint(u, defaultPort)
+	if err != nil {
+		return nil, "", err
 	}
 	tp_type := query.Get("type")
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	trojan := map[string]interface{}{
 		"type":        "trojan",
 		"tag":         tag,
 		"server":      host,
 		"server_port": port,
-		"password":    u.User.Username(),
+		"password":    linkPassword(u),
 		"tls":         getTls(security, &query),
 		"transport":   getTransport(tp_type, &query),
 	}
@@ -336,10 +465,9 @@ func trojan(u *url.URL, i int) (*map[string]interface{}, string, error) {
 
 func hy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 443
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
 	}
 
 	security := query.Get("security")
@@ -347,10 +475,7 @@ func hy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		security = "tls"
 	}
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	hy := map[string]interface{}{
 		"type":        "hysteria",
 		"tag":         tag,
@@ -378,6 +503,12 @@ func hy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	if down <= 0 || up <= 0 {
 		return nil, "", common.NewError("hysteria link is missing upmbps/downmbps, which sing-box requires")
 	}
+	if obfs := query.Get("obfs"); obfs != "" && query.Get("obfsParam") == "" {
+		hy["obfs"] = obfs
+	}
+	if ports := serverPortsFromMport(query.Get("mport")); len(ports) > 0 {
+		hy["server_ports"] = ports
+	}
 	hy["down_mbps"] = down
 	hy["up_mbps"] = up
 	if recv_window_conn > 0 {
@@ -400,10 +531,9 @@ const (
 
 func hy2(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 443
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
 	}
 
 	security := query.Get("security")
@@ -411,23 +541,19 @@ func hy2(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		security = "tls"
 	}
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	hy2 := map[string]interface{}{
 		"type":        "hysteria2",
 		"tag":         tag,
 		"server":      host,
 		"server_port": port,
-		"password":    u.User.Username(),
+		"password":    linkPassword(u),
 		"tls":         getQuicTls(security, &query),
 	}
 	down, _ := strconv.Atoi(query.Get("downmbps"))
 	up, _ := strconv.Atoi(query.Get("upmbps"))
 	obfs := query.Get("obfs")
 	mport := serverPortsFromMport(query.Get("mport"))
-	fastopen := query.Get("fastopen")
 	if down > 0 {
 		hy2["down_mbps"] = down
 	}
@@ -455,18 +581,14 @@ func hy2(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	if len(mport) > 0 {
 		hy2["server_ports"] = mport
 	}
-	if fastopen == "1" || fastopen == "true" {
-		hy2["fastopen"] = true
-	}
 	return &hy2, tag, nil
 }
 
 func anytls(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 443
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
 	}
 
 	security := query.Get("security")
@@ -474,16 +596,13 @@ func anytls(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		security = "tls"
 	}
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	anytls := map[string]interface{}{
 		"type":        "anytls",
 		"tag":         tag,
 		"server":      host,
 		"server_port": port,
-		"password":    u.User.Username(),
+		"password":    linkPassword(u),
 		"tls":         getTls(security, &query),
 	}
 	return &anytls, tag, nil
@@ -491,10 +610,9 @@ func anytls(u *url.URL, i int) (*map[string]interface{}, string, error) {
 
 func tuic(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 443
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
 	}
 
 	security := query.Get("security")
@@ -502,10 +620,7 @@ func tuic(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		security = "tls"
 	}
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	password, _ := u.User.Password()
 	tuic := map[string]interface{}{
 		"type":               "tuic",
@@ -517,6 +632,16 @@ func tuic(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		"congestion_control": query.Get("congestion_control"),
 		"udp_relay_mode":     query.Get("udp_relay_mode"),
 		"tls":                getQuicTls(security, &query),
+	}
+	for _, key := range []string{"udp_over_stream", "zero_rtt_handshake"} {
+		if query.Has(key) {
+			tuic[key] = linkBool(query.Get(key))
+		} else if alias := strings.ReplaceAll(key, "_", "-"); query.Has(alias) {
+			tuic[key] = linkBool(query.Get(alias))
+		}
+	}
+	if value := query.Get("heartbeat"); value != "" {
+		tuic["heartbeat"] = value
 	}
 	return &tuic, tag, nil
 }
@@ -593,10 +718,9 @@ func rebuildShadowsocksLink(uri string) (*url.URL, bool) {
 
 func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 443
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
 	}
 	method := u.User.Username()
 	password, ok := u.User.Password()
@@ -614,10 +738,7 @@ func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		}
 	}
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	ss := map[string]interface{}{
 		"type":        "shadowsocks",
 		"tag":         tag,
@@ -628,7 +749,7 @@ func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	}
 
 	v2ray_type := query.Get("type")
-	if len(v2ray_type) > 0 {
+	if v2ray_type == "ws" || v2ray_type == "quic" {
 		pl_arr := []string{}
 		host_header := query.Get("host")
 		if query.Get("security") == "tls" {
@@ -640,11 +761,14 @@ func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		if len(host_header) > 0 {
 			pl_arr = append(pl_arr, "host="+host_header)
 		}
+		if path := query.Get("path"); path != "" {
+			pl_arr = append(pl_arr, "path="+path)
+		}
 		ss["plugin"] = "v2ray-plugin"
 		ss["plugin_opts"] = strings.Join(pl_arr, ";")
 	}
 	plugin := query.Get("plugin")
-	if len(plugin) > 0 {
+	if plugin != "" && plugin != "none" {
 		pl_arr := strings.Split(plugin, ";")
 		if len(pl_arr) > 0 {
 			ss["plugin"] = pl_arr[0]
@@ -655,49 +779,26 @@ func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 }
 
 func parseNaiveLink(u *url.URL, i int) (*map[string]interface{}, string, error) {
-	var host, portStr, username, password string
-	var port int
-
-	switch u.Scheme {
-	case "http2":
-		decoded := StrOrBase64Encoded(u.Hostname())
-		if idx := strings.Index(decoded, "@"); idx != -1 {
-			userInfo := decoded[:idx]
-			hostPort := decoded[idx+1:]
-			if idx2 := strings.Index(userInfo, ":"); idx2 != -1 {
-				username = userInfo[:idx2]
-				password = userInfo[idx2+1:]
-			} else {
-				username = userInfo
-			}
-			host, portStr, _ = net.SplitHostPort(hostPort)
-			if portStr != "" {
-				port, _ = strconv.Atoi(portStr)
-			} else {
-				port = 443
-			}
-		} else {
+	if u.Scheme == "http2" {
+		decoded := StrOrBase64AnyEncoded(u.Hostname())
+		at := strings.LastIndex(decoded, "@")
+		if at < 0 {
 			return nil, "", common.NewError("Invalid naive link (http2)")
 		}
-	case "naive+https", "naive+quic":
-		host, portStr, _ = net.SplitHostPort(u.Host)
-		if portStr != "" {
-			port, _ = strconv.Atoi(portStr)
-		} else {
-			port = 443
+		username, password, ok := strings.Cut(decoded[:at], ":")
+		if !ok {
+			return nil, "", common.NewError("Invalid naive credentials")
 		}
-		if u.User != nil {
-			username = u.User.Username()
-			password, _ = u.User.Password()
-		}
-	default:
-		return nil, "", common.NewError("Unsupported naive scheme")
+		u.Host, u.User = decoded[at+1:], url.UserPassword(username, password)
 	}
+	host, port, err := linkEndpoint(u, 443)
+	if err != nil {
+		return nil, "", err
+	}
+	username := u.User.Username()
+	password, _ := u.User.Password()
 
-	tag := u.Fragment
-	if i > 0 {
-		tag = fmt.Sprintf("%d.%s", i, u.Fragment)
-	}
+	tag := linkTag(u.Fragment, i)
 	if tag == "" {
 		tag = fmt.Sprintf("naive-%d", i)
 	}
@@ -713,10 +814,18 @@ func parseNaiveLink(u *url.URL, i int) (*map[string]interface{}, string, error) 
 	}
 
 	query := u.Query()
-	if peer := query.Get("peer"); peer != "" {
-		if tls, ok := naive["tls"].(map[string]interface{}); ok {
-			tls["server_name"] = peer
-		}
+	sni := query.Get("sni")
+	if sni == "" {
+		sni = query.Get("peer")
+	}
+	if sni != "" {
+		naive["tls"].(map[string]interface{})["server_name"] = sni
+	}
+	if ech := echFromLink(query.Get("ech")); ech != nil {
+		naive["tls"].(map[string]interface{})["ech"] = ech
+	}
+	if linkBool(query.Get("tfo")) {
+		naive["tcp_fast_open"] = true
 	}
 	// insecure= and alpn= are not carried over: sing-box's naive outbound
 	// refuses to be built with either (StripNaiveTls), so honouring them
@@ -729,12 +838,42 @@ func parseNaiveLink(u *url.URL, i int) (*map[string]interface{}, string, error) 
 	return &naive, tag, nil
 }
 
+func setWSEarlyData(transport map[string]interface{}, path, ed, header string) {
+	if base, query, ok := strings.Cut(path, "?"); ok {
+		parts := strings.Split(query, "&")
+		kept := parts[:0]
+		for _, part := range parts {
+			if key, value, ok := strings.Cut(part, "="); ok && key == "ed" {
+				if n, err := strconv.Atoi(value); err == nil && n >= 0 && n <= 65535 {
+					if ed == "" {
+						ed = value
+					}
+					continue
+				}
+			}
+			kept = append(kept, part)
+		}
+		path = base
+		if len(kept) != 0 {
+			path += "?" + strings.Join(kept, "&")
+		}
+	}
+	transport["path"] = path
+	if n, err := strconv.Atoi(ed); err == nil && n > 0 && n <= 65535 {
+		transport["max_early_data"] = n
+		if header == "" {
+			header = "Sec-WebSocket-Protocol"
+		}
+		transport["early_data_header_name"] = header
+	}
+}
+
 func getTransport(tp_type string, q *url.Values) map[string]interface{} {
 	transport := map[string]interface{}{}
 	tp_host := q.Get("host")
 	tp_path := q.Get("path")
 	switch strings.ToLower(tp_type) {
-	case "tcp", "":
+	case "tcp", "raw", "":
 		if q.Get("headerType") == "http" {
 			transport["type"] = "http"
 			if len(tp_host) > 0 {
@@ -750,7 +889,7 @@ func getTransport(tp_type string, q *url.Values) map[string]interface{} {
 		transport["path"] = tp_path
 	case "ws":
 		transport["type"] = "ws"
-		transport["path"] = tp_path
+		setWSEarlyData(transport, tp_path, q.Get("ed"), q.Get("eh"))
 		if len(tp_host) > 0 {
 			transport["headers"] = map[string]interface{}{
 				"Host": tp_host,
@@ -851,8 +990,18 @@ func getTls(security string, q *url.Values) map[string]interface{} {
 			"short_id":   q.Get("sid"),
 		}
 	}
+	if tls_sni == "" {
+		tls_sni = q.Get("peer")
+	}
 	if len(tls_sni) > 0 {
 		tls["server_name"] = tls_sni
+	}
+	pin := q.Get("pinSHA256")
+	if pin == "" {
+		pin = q.Get("pcs")
+	}
+	if raw, err := decodeAnyBase64(pin); err == nil && len(raw) == 32 {
+		tls["certificate_public_key_sha256"] = []string{base64.StdEncoding.EncodeToString(raw)}
 	}
 	if len(tls_alpn) > 0 {
 		tls["alpn"] = strings.Split(tls_alpn, ",")

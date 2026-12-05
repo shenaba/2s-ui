@@ -3,6 +3,10 @@ package service
 import (
 	"encoding/json"
 	"os"
+	"reflect"
+
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/schema"
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
@@ -12,6 +16,15 @@ import (
 )
 
 type OutboundService struct{}
+
+// Schema describes the exact outbound options registered in the embedded core.
+// This does not start a box or make network connections.
+func (o *OutboundService) Schema() (json.RawMessage, error) {
+	if corePtr == nil {
+		return nil, common.NewError("core not initialized")
+	}
+	return schema.Generate(corePtr.GetCtx(), reflect.TypeFor[option.Outbound]())
+}
 
 func (o *OutboundService) GetAll() (*[]map[string]interface{}, error) {
 	db := database.GetDB()
@@ -114,11 +127,11 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
+		configData, err := outbound.MarshalJSON()
+		if err != nil {
+			return false, err
+		}
 		if corePtr.IsRunning() {
-			configData, err := outbound.MarshalJSON()
-			if err != nil {
-				return false, err
-			}
 			var old model.Outbound
 			if act == "edit" {
 				err = tx.Model(model.Outbound{}).Where("id = ?", outbound.Id).Find(&old).Error
@@ -167,6 +180,8 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 					return false, err
 				}
 			}
+		} else if err := corePtr.ValidateConfig(append(append([]byte(`{"outbounds":[`), configData...), []byte(`]}`)...)); err != nil {
+			return false, err
 		}
 
 		err = tx.Save(&outbound).Error

@@ -663,6 +663,8 @@ func trojanLink(
 			if host := DefaultTransportHost(inbound["transport"], tls); host != "" {
 				params = append(params, LinkParam{"host", host})
 			}
+		} else {
+			params = append(params, LinkParam{"security", "none"})
 		}
 		port, _ := addr["server_port"].(float64)
 		links = append(links, linkURL("trojan", url.User(password),

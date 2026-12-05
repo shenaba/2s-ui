@@ -289,6 +289,12 @@ export function createOutbound<T extends Outbound>(type: string,json?: Partial<T
   // spreading JSON.parse's `any` would make the literal `any` too and stop
   // TypeScript from checking it.
   const base: Outbound = JSON.parse(JSON.stringify(defaultValues[type] ?? {}))
-  const defaultObject: Outbound = { ...base, ...(json || {}) }
-  return defaultObject
+  if (json?.type === type) {
+    const result: Outbound = { ...json, type }
+    for (const key of ['tls', 'multiplex', 'transport']) {
+      if (Object.hasOwn(base, key) && result[key] == null) result[key] = {}
+    }
+    return result
+  }
+  return { ...base, ...(json || {}) }
 }

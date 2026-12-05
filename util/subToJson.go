@@ -75,17 +75,21 @@ func GetExternalLink(url string) string {
 }
 
 func GetExternalSub(url string) ([]map[string]interface{}, error) {
-	return getExternalSub(url, GetOutbound)
+	return getExternalSub(url, GetOutbound, false)
 }
 
 // GetExternalSubForClash reads a text subscription's links with
 // GetOutboundForClash, so its XHTTP nodes reach the Clash export intact. A
 // sing-box JSON subscription is read the same either way.
 func GetExternalSubForClash(url string) ([]map[string]interface{}, error) {
-	return getExternalSub(url, GetOutboundForClash)
+	return getExternalSub(url, GetOutboundForClash, false)
 }
 
-func getExternalSub(url string, parseLink func(string, int) (*map[string]interface{}, string, error)) ([]map[string]interface{}, error) {
+func GetServerExternalSub(url string) ([]map[string]interface{}, error) {
+	return getExternalSub(url, GetServerOutbound, true)
+}
+
+func getExternalSub(url string, parseLink func(string, int) (*map[string]interface{}, string, error), strict bool) ([]map[string]interface{}, error) {
 	var err error
 	var result []map[string]interface{}
 
@@ -112,7 +116,7 @@ func getExternalSub(url string, parseLink func(string, int) (*map[string]interfa
 		if !ok {
 			return nil, common.NewError("no outbounds in external subscription")
 		}
-		for _, outbound := range outbounds {
+		for i, outbound := range outbounds {
 			outboundMap, ok := outbound.(map[string]interface{})
 			if ok && len(outboundMap) > 0 {
 				oType, _ := outboundMap["type"].(string)
@@ -123,8 +127,16 @@ func getExternalSub(url string, parseLink func(string, int) (*map[string]interfa
 				case "block":
 					continue
 				default:
+					if strict {
+						delete(outboundMap, "id")
+						if oType == "" || AsString(outboundMap["tag"]) == "" {
+							return nil, common.NewErrorf("outbound %d: missing type or tag", i+1)
+						}
+					}
 					result = append(result, outboundMap)
 				}
+			} else if strict {
+				return nil, common.NewErrorf("invalid outbound %d", i+1)
 			}
 		}
 		if len(result) == 0 {
@@ -134,7 +146,8 @@ func getExternalSub(url string, parseLink func(string, int) (*map[string]interfa
 	} else {
 		// if data is a text
 		links := strings.Split(data, "\n")
-		for _, link := range links {
+		legacy, modern := map[int]string{}, map[string]bool{}
+		for i, link := range links {
 			// A CRLF body left a '\r' on every line, and url.Parse refuses a
 			// control character, so not one link in it was read.
 			link = strings.TrimSpace(link)
@@ -143,8 +156,34 @@ func getExternalSub(url string, parseLink func(string, int) (*map[string]interfa
 			}
 			linkToJson, _, err := parseLink(link, 0)
 			if err == nil {
+				if strict && (*linkToJson)["type"] == "naive" {
+					scheme, _, _ := strings.Cut(strings.ToLower(link), "://")
+					if scheme == "http2" || scheme == "naive+https" {
+						// Temporarily omit the tag to compare connection settings only.
+						tag := (*linkToJson)["tag"]
+						delete(*linkToJson, "tag")
+						raw, _ := json.Marshal(*linkToJson)
+						(*linkToJson)["tag"] = tag
+						if scheme == "http2" {
+							legacy[len(result)] = string(raw)
+						} else {
+							modern[string(raw)] = true
+						}
+					}
+				}
 				result = append(result, *linkToJson)
+			} else if strict {
+				return nil, common.NewErrorf("link %d: %v", i+1, err)
 			}
+		}
+		if len(legacy) > 0 {
+			kept := result[:0]
+			for i, item := range result {
+				if key, ok := legacy[i]; !ok || !modern[key] {
+					kept = append(kept, item)
+				}
+			}
+			result = kept
 		}
 	}
 	if len(result) == 0 {
