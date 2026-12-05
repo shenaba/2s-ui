@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/util"
 )
 
 func TestMigrateReplicaLinks(t *testing.T) {
@@ -28,7 +29,16 @@ func TestMigrateReplicaLinks(t *testing.T) {
 	if err := db.Create(&off).Error; err != nil {
 		t.Fatal(err)
 	}
-	c := model.Client{Name: "alice", Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d]`, r.Id, off.Id)), Links: json.RawMessage(`[{"type":"external","remark":"[fin] remote","uri":"vless://stale"},{"type":"external","remark":"[fin] off","uri":"vless://off"},{"type":"external","remark":"[fin] manual","uri":"vless://manual"},{"type":"local","remark":"other","uri":"vless://local"}]`)}
+	c := model.Client{Name: "alice", Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d]`, r.Id, off.Id))}
+	generated := util.LinkGenerator(c.Config, &r, "", "")
+	if len(generated) != 1 { t.Fatalf("expected one generated URI: %v", generated) }
+	c.Links, _ = json.Marshal([]map[string]string{
+		{"type":"external", "remark":"[fin] remote", "uri":generated[0]},
+		{"type":"external", "remark":"[fin] remote", "uri":"vless://manual-same-name"},
+		{"type":"external", "remark":"[fin] off", "uri":"vless://off"},
+		{"type":"external", "remark":"[fin] manual", "uri":"vless://manual"},
+		{"type":"local", "remark":"other", "uri":"vless://local"},
+	})
 	if err := db.Create(&c).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +57,7 @@ func TestMigrateReplicaLinks(t *testing.T) {
 		if err := json.Unmarshal(got.Links, &links); err != nil {
 			t.Fatal(err)
 		}
-		if len(links) != 3 || links[0]["uri"] != "vless://manual" || links[1]["uri"] != "vless://local" || links[2]["type"] != "local" || links[2]["remark"] != "remote" || !strings.Contains(links[2]["uri"], "node.example:8443") {
+		if len(links) != 5 || links[0]["uri"] != "vless://manual-same-name" || links[1]["uri"] != "vless://off" || links[2]["uri"] != "vless://manual" || links[3]["uri"] != "vless://local" || links[4]["type"] != "local" || links[4]["remark"] != "remote" || !strings.Contains(links[4]["uri"], "node.example:8443") {
 			t.Fatalf("wrong migrated links: %s", got.Links)
 		}
 		if string(got.Inbounds) != string(c.Inbounds) {

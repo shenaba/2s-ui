@@ -41,14 +41,10 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 		names[n.Id] = n.Name
 	}
 	byID := map[uint]model.Inbound{}
-	legacy := map[string]bool{}
 	tags := map[string]bool{}
 	for _, r := range replicas {
 		byID[r.Id] = r
 		tags[r.Tag] = true
-		if name, ok := names[*r.NodeId]; ok {
-			legacy["["+name+"] "+r.Tag] = true
-		}
 	}
 	var setting model.Setting
 	if err := tx.Where("key = ?", "subRemarkPrefix").First(&setting).Error; err != nil && err != gorm.ErrRecordNotFound {
@@ -66,15 +62,10 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 		if json.Unmarshal(c.Inbounds, &ids) != nil || json.Unmarshal(c.Links, &links) != nil {
 			continue
 		}
-		kept := []map[string]string{}
-		changed := false
-		for _, l := range links {
-			if (l["type"] == "external" && legacy[l["remark"]]) || (l["type"] == "local" && tags[l["remark"]]) {
-				changed = true
-				continue
-			}
-			kept = append(kept, l)
-		}
+		// Legacy external links have no provenance. Only remove a confirmed
+		// duplicate with an identical replacement URI, never by remark alone.
+		generated := []map[string]string{}
+		duplicates := map[string]map[string]bool{}
 		remark := ""
 		if prefix {
 			remark = c.Remark
@@ -85,10 +76,24 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 				continue
 			}
 			for _, uri := range util.LinkGenerator(c.Config, &r, "", remark) {
-				kept = append(kept, map[string]string{"type": "local", "remark": r.Tag, "uri": uri})
-				changed = true
+				generated = append(generated, map[string]string{"type": "local", "remark": r.Tag, "uri": uri})
+				if name, ok := names[*r.NodeId]; ok {
+					label := "["+name+"] "+r.Tag
+					if duplicates[label] == nil { duplicates[label] = map[string]bool{} }
+					duplicates[label][uri] = true
+				}
 			}
 		}
+		kept := []map[string]string{}
+		changed := len(generated) > 0
+		for _, l := range links {
+			if (l["type"] == "external" && duplicates[l["remark"]][l["uri"]]) || (l["type"] == "local" && tags[l["remark"]]) {
+				changed = true
+				continue
+			}
+			kept = append(kept, l)
+		}
+		kept = append(kept, generated...)
 		if !changed {
 			continue
 		}

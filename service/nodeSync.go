@@ -252,7 +252,7 @@ func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error
 	return out, nil
 }
 
-// AdoptInbounds pulls the full panel-shape inbound for each selected tag and
+// AdoptInbounds pulls the full panel-shape inbound for each selected remote ID and
 // stores it as a local replica row (node_id set). tag collisions fail loudly —
 // tags are unique on this panel; the remote ID is the reconciliation key.
 //
@@ -261,12 +261,12 @@ func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error
 // clients it names are bound to every adopted replica that carries users
 // (issue #287). The none/all/group/client choice is resolved to ids by the
 // SPA's shared Users picker, exactly as for a local inbound.
-func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers string, actor string) error {
+func (s *NodeSyncService) AdoptInbounds(nodeId uint, inboundIDs []uint, initUsers string, actor string) error {
 	clientIds, err := parseClientIds(initUsers)
 	if err != nil {
 		return err
 	}
-	if len(tags) == 0 {
+	if len(inboundIDs) == 0 {
 		return nil
 	}
 	node, err := s.getNodeById(nodeId)
@@ -276,32 +276,29 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 	client := nodePushClient(node)
 	defer closeIdle(client)
 
-	wanted := map[string]bool{}
-	for _, t := range tags {
-		wanted[t] = true
+	wanted := make(map[uint]bool, len(inboundIDs))
+	for _, id := range inboundIDs {
+		if id == 0 {
+			return common.NewError("invalid inbound ID")
+		}
+		wanted[id] = true
 	}
 
-	// The inbounds LIST projection (InboundService.GetAll) drops out_json/addrs,
-	// so a plain "inbounds" GET can't seed the replica's node-side link snapshot
-	// (subscription aggregation later reads out_json). Resolve the wanted tags to
-	// node inbound ids from the list, then re-fetch those by id — getById returns
-	// the MarshalFull shape, which carries out_json and addrs. Both endpoints are
-	// stock apiv2, so the node needs no change.
+	// The list supplies user eligibility and excludes third-panel replicas.
+	// The full read then supplies the configuration for those same remote IDs.
 	list, err := s.readNodeInbounds(node, client)
 	if err != nil {
 		return err
 	}
 	var ids []string
-	takes := map[string]bool{}
-	selectedIDs := map[string]uint{}
+	takes := map[uint]bool{}
 	for _, ib := range list {
-		if wanted[ib.Tag] {
+		if wanted[ib.Id] {
 			if ib.replica {
 				return common.NewErrorf("inbound %q is the node's copy of another panel's inbound and cannot be adopted", ib.Tag)
 			}
-			selectedIDs[ib.Tag] = ib.Id
 			ids = append(ids, strconv.FormatUint(uint64(ib.Id), 10))
-			takes[ib.Tag] = ib.TakesUsers
+			takes[ib.Id] = ib.TakesUsers
 		}
 	}
 	if len(ids) == 0 {
@@ -325,42 +322,39 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 		adopted := 0
 		var assignable []uint
 		for _, raw := range payload.Inbounds {
-			var meta struct {
-				Tag string `json:"tag"`
-			}
-			if err := json.Unmarshal(raw, &meta); err != nil {
-				return err
-			}
-			if _, ok := takes[meta.Tag]; !ok {
-				continue
-			}
-			// The local tag must be unique; remote identity is the stored ID.
-			var count int64
-			if err := tx.Model(model.Inbound{}).Where("tag = ?", meta.Tag).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return common.NewErrorf("tag %q already exists here — rename it on the node first", meta.Tag)
-			}
 			replica, err := buildReplicaInbound(raw, nodeId)
 			if err != nil {
 				return err
 			}
-			if replica.RemoteId == nil || *replica.RemoteId != selectedIDs[meta.Tag] {
-				return common.NewError("node inbound identity changed during import; refresh the list")
+			if replica.RemoteId == nil {
+				return common.NewError("node inbound has no ID")
+			}
+			remoteID := *replica.RemoteId
+			canBind, selected := takes[remoteID]
+			if !selected {
+				return common.NewError("unexpected or duplicate inbound ID during import; refresh the list")
+			}
+			// The local tag must be unique; remote identity is the stored ID.
+			var count int64
+			if err := tx.Model(model.Inbound{}).Where("tag = ?", replica.Tag).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return common.NewErrorf("tag %q already exists here — rename it on the node first", replica.Tag)
 			}
 			if err := tx.Create(replica).Error; err != nil {
 				return err
 			}
-			if takes[meta.Tag] {
+			if canBind {
 				assignable = append(assignable, replica.Id)
 			}
+			delete(takes, remoteID)
 			adopted++
 		}
 		if adopted != len(ids) {
 			return common.NewError("node returned an incomplete inbound selection; nothing was imported")
 		}
-		obj := map[string]interface{}{"nodeId": nodeId, "tags": tags}
+		obj := map[string]interface{}{"nodeId": nodeId, "inboundIds": inboundIDs}
 		if len(clientIds) > 0 {
 			// Clients were asked for, so binding nobody is a failure, not an
 			// import-only success: the caller would otherwise believe access
@@ -553,43 +547,56 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 	// One-time upgrade of existing managed rows, with no guesses or deletion.
 	// Once bound, names have no role in selecting a client for edit or delete.
 	legacyMatches, unresolved := matchLegacyClients(expected, actual, legacy)
-	// new / edit
+	// Delete only managed IDs that are no longer desired. A missing inbound
+	// or unreadable master assignment is retained, never treated as deletion.
 	var pushErr error
-	for id, want := range expected {
-		name, _ := want["name"].(string)
-		cur, exists := actual[id]
-		if !exists { cur, exists = legacyMatches[id] }
-		if !exists && unresolved {
-			pushErr = errors.Join(pushErr, common.NewError("unbound legacy clients: cannot safely create "+name))
-			continue
-		}
-		if !exists {
-			if _, err := s.pushClient(node, client, "new", want); err != nil {
-				logger.Warning("reconcile: push new ", name, " to node ", node.Name, ": ", err)
-				pushErr = errors.Join(pushErr, err)
-			}
-		} else {
-			keepCompletedReset(want, cur)
-			if clientDiffers(want, cur) {
-				want["id"] = cur.Id // node-local id for the edit
-				if _, err := s.pushClient(node, client, "edit", want); err != nil {
-					logger.Warning("reconcile: push edit ", name, " to node ", node.Name, ": ", err)
-					pushErr = errors.Join(pushErr, err)
-				}
-			}
-		}
-	}
-	if pushErr != nil {
-		return pushErr
-	}
-	// del: on the node, in @cluster, but no longer expected
 	for id, cur := range actual {
 		if _, ok := expected[id]; !ok && !retained[id] {
 			if _, err := s.pushClient(node, client, "del", cur.Id); err != nil {
 				logger.Warning("reconcile: push del ", cur.Name, " to node ", node.Name, ": ", err)
-				return err
+				pushErr = errors.Join(pushErr, err)
 			}
 		}
+	}
+	// Update existing identities before creating any new ones. The old name
+	// can then be reused by a different master ID without a local collision.
+	for id, want := range expected {
+		cur, exists := actual[id]
+		if !exists {
+			cur, exists = legacyMatches[id]
+		}
+		if !exists {
+			continue
+		}
+		keepCompletedReset(want, cur)
+		if clientDiffers(want, cur) {
+			want["id"] = cur.Id
+			if _, err := s.pushClient(node, client, "edit", want); err != nil {
+				logger.Warning("reconcile: push edit ", cur.Name, " to node ", node.Name, ": ", err)
+				pushErr = errors.Join(pushErr, err)
+			}
+		}
+	}
+	// Create only IDs not already present (including a one-time legacy match).
+	for id, want := range expected {
+		if _, exists := actual[id]; exists {
+			continue
+		}
+		if _, exists := legacyMatches[id]; exists {
+			continue
+		}
+		name, _ := want["name"].(string)
+		if unresolved {
+			pushErr = errors.Join(pushErr, common.NewError("unbound legacy clients: cannot safely create "+name))
+			continue
+		}
+		if _, err := s.pushClient(node, client, "new", want); err != nil {
+			logger.Warning("reconcile: push new ", name, " to node ", node.Name, ": ", err)
+			pushErr = errors.Join(pushErr, err)
+		}
+	}
+	if pushErr != nil {
+		return pushErr
 	}
 
 	now := time.Now().Unix()

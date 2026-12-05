@@ -124,10 +124,10 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 		}
 	}
 
-	// n-missing is not on the node: the rest still import, as before #287.
-	tags := []string{"n-vless", "n-ss-managed", "n-stls2", "n-tun", "n-future", "n-missing"}
+	// ID 999 is absent; the other selected IDs still import.
+	inboundIDs := []uint{1, 2, 3, 4, 5, 999}
 	initUsers := ids(alice.Id, bob.Id, upstream.Id, 999999)
-	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, tags, initUsers, "admin"); err != nil {
+	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, inboundIDs, initUsers, "admin"); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 
@@ -189,7 +189,7 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 
 func TestAdoptInboundsRefusesBadInitUsersBeforeTheNode(t *testing.T) {
 	nodeId, requests := adoptTestNode(t)
-	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []string{"n-vless"}, "1,x", "admin"); err == nil {
+	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []uint{1}, "1,x", "admin"); err == nil {
 		t.Fatal("a malformed initUsers id was accepted")
 	}
 	if n := requests.Load(); n != 0 {
@@ -242,13 +242,13 @@ func TestGetAllUsersKeyFollowsTakesUsers(t *testing.T) {
 func TestAdoptInboundsRefusesABindToNobody(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		tags []string
+		inboundIDs []uint
 		who  func(alice, upstream uint) string
 		says string // the error names which half came up empty
 	}{
-		{"no selected inbound takes users", []string{"n-ss-managed", "n-tun", "n-future"},
+		{"no selected inbound takes users", []uint{2, 4, 5},
 			func(alice, _ uint) string { return ids(alice) }, "takes users"},
-		{"every named client is deleted or @cluster", []string{"n-vless"},
+		{"every named client is deleted or @cluster", []uint{1},
 			func(_, upstream uint) string { return ids(upstream, 999999) }, "can be bound"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,7 +261,7 @@ func TestAdoptInboundsRefusesABindToNobody(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := (&NodeSyncService{}).AdoptInbounds(nodeId, tc.tags, tc.who(alice.Id, upstream.Id), "admin")
+			err := (&NodeSyncService{}).AdoptInbounds(nodeId, tc.inboundIDs, tc.who(alice.Id, upstream.Id), "admin")
 			if err == nil {
 				t.Fatal("adopt succeeded while binding nobody")
 			}
@@ -277,7 +277,7 @@ func TestAdoptInboundsRefusesABindToNobody(t *testing.T) {
 	}
 	// Without clients the same inbounds import fine.
 	nodeId, _ := adoptTestNode(t)
-	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []string{"n-tun"}, "", "admin"); err != nil {
+	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []uint{4}, "", "admin"); err != nil {
 		t.Fatalf("import-only adopt: %v", err)
 	}
 }
@@ -289,4 +289,21 @@ func ids(v ...uint) string {
 		parts[i] = strconv.FormatUint(uint64(id), 10)
 	}
 	return strings.Join(parts, ",")
+}
+
+func TestAdoptInboundsKeepsSelectedIDWhenTagChanges(t *testing.T) {
+    nodeID, _ := adoptTestNode(t)
+    original := adoptNodeFull["1"]
+    adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-vless", 1)
+    t.Cleanup(func() { adoptNodeFull["1"] = original })
+    svc := &NodeSyncService{}
+    if err := svc.AdoptInbounds(nodeID, []uint{1}, "", "admin"); err != nil { t.Fatal(err) }
+    var row model.Inbound
+    if err := database.GetDB().Where("node_id = ?", nodeID).First(&row).Error; err != nil { t.Fatal(err) }
+    if row.RemoteId == nil || *row.RemoteId != 1 || row.Tag != "renamed-vless" { t.Fatalf("wrong imported inbound: %+v", row) }
+    // Even if its tag changes again, the existing owner/remote ID prevents a duplicate.
+    adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-again", 1)
+    if err := svc.AdoptInbounds(nodeID, []uint{1}, "", "admin"); err == nil { t.Fatal("duplicate remote ID imported") }
+    var count int64
+    if err := database.GetDB().Model(model.Inbound{}).Where("node_id = ?", nodeID).Count(&count).Error; err != nil || count != 1 { t.Fatalf("replicas = %d, err=%v", count, err) }
 }

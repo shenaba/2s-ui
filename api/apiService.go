@@ -1123,15 +1123,15 @@ func (a *ApiService) AdoptInbounds(c *gin.Context, loginUser string) {
 		jsonMsg(c, "adoptInbounds", common.NewError("invalid node id"))
 		return
 	}
-	var tags []string
-	if err := json.Unmarshal([]byte(c.PostForm("tags")), &tags); err != nil {
-		jsonMsg(c, "adoptInbounds", common.NewError("invalid tags"))
+	var inboundIDs []uint
+	if err := json.Unmarshal([]byte(c.PostForm("inboundIds")), &inboundIDs); err != nil || len(inboundIDs) == 0 {
+		jsonMsg(c, "adoptInbounds", common.NewError("invalid inbound IDs"))
 		return
 	}
 	// Same field, same format as api/save's initUsers for a new local inbound;
 	// empty means import only.
 	initUsers := c.PostForm("initUsers")
-	if err := a.NodeSyncService.AdoptInbounds(uint(id), tags, initUsers, loginUser); err != nil {
+	if err := a.NodeSyncService.AdoptInbounds(uint(id), inboundIDs, initUsers, loginUser); err != nil {
 		jsonMsg(c, "adoptInbounds", err)
 		return
 	}

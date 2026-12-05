@@ -917,3 +917,62 @@ func TestCompletedNodeResetDoesNotRewindSchedule(t *testing.T) {
 	keepCompletedReset(want, cur)
 	if want["nextReset"] != int64(1) { t.Fatalf("master's policy change was ignored: %v", want) }
 }
+
+func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
+    logger.InitLogger(logging.CRITICAL)
+    if err := database.InitDB(filepath.Join(t.TempDir(), "reconcile-order.db")); err != nil { t.Fatal(err) }
+    t.Cleanup(func() { _ = database.CloseDBForTest() })
+    db := database.GetDB()
+    fullInbound := `{"id":42,"type":"vless","tag":"remote","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}`
+    calls := make(chan string, 8)
+    srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("Content-Type", "application/json")
+        switch {
+        case strings.HasSuffix(r.URL.Path, "/inbounds"):
+            if r.URL.Query().Get("id") == "" {
+                _, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":42,"type":"vless","tag":"remote","users":[]}]}}`))
+            } else {
+                _, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[`+fullInbound+`]}}`))
+            }
+        case strings.HasSuffix(r.URL.Path, "/clients"):
+            _, _ = w.Write([]byte(`{"success":true,"obj":{"clients":[{"id":70,"masterId":7,"name":"Alex","group":"@cluster"},{"id":90,"masterId":9,"name":"Before","group":"@cluster"}]}}`))
+        case strings.HasSuffix(r.URL.Path, "/save"):
+            action, raw := r.FormValue("action"), r.FormValue("data")
+            switch action {
+            case "del":
+                var id uint
+                if err := json.Unmarshal([]byte(raw), &id); err != nil || id != 70 { t.Errorf("delete %s, err=%v", raw, err) }
+            case "edit", "new":
+                var c struct { Id uint `json:"id"`; MasterId uint `json:"masterId"`; Name string `json:"name"` }
+                if err := json.Unmarshal([]byte(raw), &c); err != nil { t.Error(err) }
+                if action == "edit" && (c.Id != 90 || c.MasterId != 9 || c.Name != "After") { t.Errorf("incorrect edit: %+v", c) }
+                if action == "new" && (c.Id != 0 || c.MasterId != 8 || c.Name != "Alex") { t.Errorf("incorrect create: %+v", c) }
+            default:
+                t.Errorf("unexpected action: %s", action)
+            }
+            calls <- action
+            _, _ = w.Write([]byte(`{"success":true,"obj":null}`))
+        default:
+            t.Errorf("unexpected request: %s", r.URL.Path)
+            w.WriteHeader(http.StatusNotFound)
+        }
+    }))
+    defer srv.Close()
+    node := model.Node{Name: "test-order", BaseUrl: srv.URL, Enable: true}
+    if err := db.Create(&node).Error; err != nil { t.Fatal(err) }
+    replica, err := buildReplicaInbound(json.RawMessage(fullInbound), node.Id)
+    if err != nil { t.Fatal(err) }
+    if err := db.Create(replica).Error; err != nil { t.Fatal(err) }
+    assigned, _ := json.Marshal([]uint{replica.Id})
+    for _, c := range []model.Client{
+        {Id: 8, Name: "Alex", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
+        {Id: 9, Name: "After", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
+    } {
+        if err := db.Create(&c).Error; err != nil { t.Fatal(err) }
+    }
+    if err := (&NodeSyncService{}).runReconcile(node.Id, 0); err != nil { t.Fatal(err) }
+    if len(calls) != 3 { t.Fatalf("got %d writes, want 3", len(calls)) }
+    for _, want := range []string{"del", "edit", "new"} {
+        if got := <-calls; got != want { t.Fatalf("action=%s, want %s", got, want) }
+    }
+}
