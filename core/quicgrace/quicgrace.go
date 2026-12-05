@@ -43,21 +43,18 @@ import (
 
 // Options mirror the sing-quic ListenOptions the service would have passed
 // itself. The ServerConfig hook does not carry them, so the inbound states
-// them here; getting them wrong changes what the listener sends unprompted --
-// or, for PacketCodec, whether it can talk to anyone at all.
+// them here; getting them wrong changes what the listener sends unprompted.
 //
-// sing-quic's PacketInterceptor has no counterpart: the one service that sets
-// it (hysteria2's realm) builds it inside its own Start, out of reach, so an
-// inbound that needs it must not be wrapped.
+// Obfuscation is not among them: the services put it on the PacketConn before
+// they listen (hysteria's xplus, hysteria2's salamander and gecko), so the
+// conn the hook is handed already obfuscates, and a codec added here would
+// obfuscate twice. For one sing-box release (1.14.6) sing-quic carried it on
+// quic.Transport.PacketCodec instead, where a transport built here without it
+// spoke plain QUIC to clients that obfuscate (#331); it went back to the
+// wrapped PacketConn with 1.14.7.
 type Options struct {
 	DisableVersionNegotiationPackets bool
 	StatelessReset                   bool
-	// PacketCodec is the obfuscation the service would have put on its
-	// transport (hysteria's xplus, hysteria2's salamander and gecko). Since
-	// sing-quic stopped wrapping the PacketConn for it and moved it onto
-	// quic.Transport, a transport built here without it speaks plain QUIC to
-	// clients that obfuscate, and every connection times out (#331).
-	PacketCodec quic.PacketCodec
 }
 
 // Wrap returns config with QUIC listening taken over. Everything else is
@@ -137,7 +134,6 @@ func (c *serverConfig) transport(conn net.PacketConn) (*quic.Transport, *tls.Con
 	transport := &quic.Transport{
 		Conn:                             conn,
 		DisableVersionNegotiationPackets: c.options.DisableVersionNegotiationPackets,
-		PacketCodec:                      c.options.PacketCodec,
 	}
 	transport.SetSingleUse(true)
 	if c.options.StatelessReset {

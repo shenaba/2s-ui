@@ -4,11 +4,9 @@ import (
 	"github.com/shenaba/2s-ui/core/quicgrace"
 	"github.com/shenaba/2s-ui/core/usersession"
 
-	"github.com/sagernet/quic-go"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
-	"github.com/sagernet/sing-quic/hysteria2"
 )
 
 // UpdateUsers swaps the user table of a running inbound and disconnects
@@ -44,45 +42,28 @@ func (h *Inbound) sessions() *usersession.Registry {
 //
 // The options are the ones the service's Start passes to
 // qtls.ListenWithOptions itself (sing-quic hysteria2/service.go), which the
-// hook does not carry: the obfuscation codec, and with it no version
-// negotiation or stateless reset packet in the clear. Leave the codec out and
-// the listener speaks plain QUIC to clients that obfuscate (#331).
+// hook does not carry: with obfuscation on, no version negotiation or
+// stateless reset packet in the clear. The obfuscation itself is already on
+// the conn the hook is handed -- Start wraps the socket in salamander or gecko
+// before it listens -- so nothing here restates it (see quicgrace.Options).
 //
-// A realm inbound is not wrapped: its Start also installs a PacketInterceptor
-// built from the realm server it starts there, which nothing outside the
-// service can reach. It loses the graceful close, not its connectivity.
-func gracefulTLS(config tls.ServerConfig, salamanderPassword, geckoPassword string, geckoMinPacketSize, geckoMaxPacketSize int, realm bool) tls.ServerConfig {
+// A realm inbound is not wrapped. Since 1.14.7 its Start no longer installs a
+// PacketInterceptor -- the realm's punch packets are filtered by the PacketConn
+// it hands the listener, which the hook would receive like any other -- so
+// wrapping one would no longer break NAT traversal. But its Close deregisters
+// from the realm server first, for up to five seconds, before the listener
+// closes, and nothing here can run a realm server to show that the
+// CONNECTION_CLOSE still goes out after that. Until something can, it keeps
+// sing-quic's own listener and loses only the graceful close.
+func gracefulTLS(config tls.ServerConfig, obfuscated, realm bool) tls.ServerConfig {
 	if realm {
 		return config
 	}
-	var codec quic.PacketCodec
-	if geckoPassword != "" {
-		// NewService fills these defaults in for its own codec; an invalid
-		// range fails NewService, so the codec built from it is never used.
-		if geckoMinPacketSize == 0 {
-			geckoMinPacketSize = geckoDefaultMinPacketSize
-		}
-		if geckoMaxPacketSize == 0 {
-			geckoMaxPacketSize = geckoDefaultMaxPacketSize
-		}
-		codec = hysteria2.NewGeckoCodec([]byte(geckoPassword), geckoMinPacketSize, geckoMaxPacketSize)
-	} else if salamanderPassword != "" {
-		codec = hysteria2.NewSalamanderCodec([]byte(salamanderPassword))
-	}
 	return quicgrace.Wrap(config, quicgrace.Options{
-		DisableVersionNegotiationPackets: codec != nil,
-		StatelessReset:                   codec == nil,
-		PacketCodec:                      codec,
+		DisableVersionNegotiationPackets: obfuscated,
+		StatelessReset:                   !obfuscated,
 	})
 }
-
-// sing-quic's geckoDefaultMinPacketSize and geckoDefaultMaxPacketSize
-// (hysteria2/gecko.go), which are unexported. scripts/check-protocol-copies.sh
-// pins that file, so a change to them shows up there.
-const (
-	geckoDefaultMinPacketSize = 512
-	geckoDefaultMaxPacketSize = 1200
-)
 
 // KickUser cuts the sessions of a user who stays on the inbound -- see
 // Core.DisconnectUser.
