@@ -34,7 +34,7 @@ func TestMigrateReplicaLinks(t *testing.T) {
 	if len(generated) != 1 { t.Fatalf("expected one generated URI: %v", generated) }
 	c.Links, _ = json.Marshal([]map[string]string{
 		{"type":"external", "remark":"[fin] remote", "uri":generated[0]},
-		{"type":"external", "remark":"[fin] remote", "uri":"vless://manual-same-name"},
+		{"type":"external", "remark":"[fin] remote", "uri":"vless://obsolete-node-cache"},
 		{"type":"external", "remark":"[fin] off", "uri":"vless://off"},
 		{"type":"external", "remark":"[fin] manual", "uri":"vless://manual"},
 		{"type":"local", "remark":"other", "uri":"vless://local"},
@@ -42,7 +42,7 @@ func TestMigrateReplicaLinks(t *testing.T) {
 	if err := db.Create(&c).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("key = ?", "migratedReplicaLinks").Delete(&model.Setting{}).Error; err != nil {
+	if err := db.Model(&model.Setting{}).Where("key = ?", "migratedReplicaLinks").Update("value", "true").Error; err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -57,7 +57,7 @@ func TestMigrateReplicaLinks(t *testing.T) {
 		if err := json.Unmarshal(got.Links, &links); err != nil {
 			t.Fatal(err)
 		}
-		if len(links) != 5 || links[0]["uri"] != "vless://manual-same-name" || links[1]["uri"] != "vless://off" || links[2]["uri"] != "vless://manual" || links[3]["uri"] != "vless://local" || links[4]["type"] != "local" || links[4]["remark"] != "remote" || !strings.Contains(links[4]["uri"], "node.example:8443") {
+		if len(links) != 3 || links[0]["uri"] != "vless://manual" || links[1]["uri"] != "vless://local" || links[2]["type"] != "local" || links[2]["remark"] != "remote" || !strings.Contains(links[2]["uri"], "node.example:8443") {
 			t.Fatalf("wrong migrated links: %s", got.Links)
 		}
 		if string(got.Inbounds) != string(c.Inbounds) {

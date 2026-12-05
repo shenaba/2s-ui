@@ -14,16 +14,21 @@ import (
 func migrateReplicaLinks() error {
 	const key = "migratedReplicaLinks"
 	var flag model.Setting
-	if err := db.Where("key = ?", key).First(&flag).Error; err == nil {
+	err := db.Where("key = ?", key).First(&flag).Error
+	if err == nil && flag.Value == "2" {
 		return nil
-	} else if err != gorm.ErrRecordNotFound {
+	}
+	if err != nil && err != gorm.ErrRecordNotFound {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := rebuildReplicaLinks(tx); err != nil {
 			return err
 		}
-		return tx.Create(&model.Setting{Key: key, Value: "true"}).Error
+		if flag.Id != 0 {
+			return tx.Model(&flag).Update("value", "2").Error
+		}
+		return tx.Create(&model.Setting{Key: key, Value: "2"}).Error
 	})
 }
 
@@ -42,9 +47,13 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 	}
 	byID := map[uint]model.Inbound{}
 	tags := map[string]bool{}
+	legacy := map[string]bool{}
 	for _, r := range replicas {
 		byID[r.Id] = r
 		tags[r.Tag] = true
+		if name, ok := names[*r.NodeId]; ok {
+			legacy["["+name+"] "+r.Tag] = true
+		}
 	}
 	var setting model.Setting
 	if err := tx.Where("key = ?", "subRemarkPrefix").First(&setting).Error; err != nil && err != gorm.ErrRecordNotFound {
@@ -62,10 +71,8 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 		if json.Unmarshal(c.Inbounds, &ids) != nil || json.Unmarshal(c.Links, &links) != nil {
 			continue
 		}
-		// Legacy external links have no provenance. Only remove a confirmed
-		// duplicate with an identical replacement URI, never by remark alone.
+		// Remove the legacy node cache and generate links from assigned IDs.
 		generated := []map[string]string{}
-		duplicates := map[string]map[string]bool{}
 		remark := ""
 		if prefix {
 			remark = c.Remark
@@ -77,17 +84,12 @@ func rebuildReplicaLinks(tx *gorm.DB) error {
 			}
 			for _, uri := range util.LinkGenerator(c.Config, &r, "", remark) {
 				generated = append(generated, map[string]string{"type": "local", "remark": r.Tag, "uri": uri})
-				if name, ok := names[*r.NodeId]; ok {
-					label := "["+name+"] "+r.Tag
-					if duplicates[label] == nil { duplicates[label] = map[string]bool{} }
-					duplicates[label][uri] = true
-				}
 			}
 		}
 		kept := []map[string]string{}
 		changed := len(generated) > 0
 		for _, l := range links {
-			if (l["type"] == "external" && duplicates[l["remark"]][l["uri"]]) || (l["type"] == "local" && tags[l["remark"]]) {
+			if (l["type"] == "external" && legacy[l["remark"]]) || (l["type"] == "local" && tags[l["remark"]]) {
 				changed = true
 				continue
 			}
