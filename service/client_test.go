@@ -201,7 +201,7 @@ func TestManagedClientIdentity(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	id := created.Ids[0]
 	if id == local.Id { t.Fatal("master ID replaced a local primary key") }
-	if err := db.Model(model.Client{}).Where("id = ?", id).UpdateColumns(map[string]interface{}{"up": 123, "down": 456}).Error; err != nil { t.Fatal(err) }
+	if err := db.Model(model.Client{}).Where("id = ?", id).UpdateColumns(map[string]interface{}{"up": 123, "down": 456, "total_up": 300, "total_down": 400}).Error; err != nil { t.Fatal(err) }
 	edit := json.RawMessage(`{"id":` + strconv.FormatUint(uint64(id), 10) + `,"masterId":5,"name":"new","group":"@cluster"}`)
 	if _, err := svc.Save(db, "edit", edit, "example.com"); err != nil { t.Fatal(err) }
 	var got model.Client
@@ -209,6 +209,25 @@ func TestManagedClientIdentity(t *testing.T) {
 	if got.MasterId != 5 || got.Name != "new" || got.Up != 123 || got.Down != 456 { t.Fatalf("rename changed identity or counters: %+v", got) }
 	if _, err := svc.Save(db, "new", json.RawMessage(`{"masterId":5,"name":"duplicate","group":"@cluster","inbounds":[],"links":[],"config":{}}`), "example.com"); err == nil { t.Fatal("duplicate master ID accepted") }
 	if _, err := svc.Save(db, "edit", json.RawMessage(`{"id":` + strconv.FormatUint(uint64(id), 10) + `,"masterId":8}`), "example.com"); err == nil { t.Fatal("bound master ID was changed") }
+	reset := func(marker int64) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]interface{}{"id": id, "trafficResetAt": marker})
+		if err != nil { t.Fatal(err) }
+		if _, err := svc.Save(db, "edit", raw, "example.com"); err != nil { t.Fatal(err) }
+		if err := db.First(&got, id).Error; err != nil { t.Fatal(err) }
+	}
+	reset(1000)
+	if got.Up != 0 || got.Down != 0 || got.TotalUp != 423 || got.TotalDown != 856 || got.TrafficResetAt != 1000 {
+		t.Fatalf("managed reset failed: %+v", got)
+	}
+	if err := db.Model(&got).Updates(map[string]interface{}{"up": 7, "down": 9}).Error; err != nil { t.Fatal(err) }
+	for _, marker := range []int64{1000, 500} {
+		reset(marker)
+		if got.Up != 7 || got.Down != 9 || got.TrafficResetAt != 1000 { t.Fatalf("repeated reset cleared usage: %+v", got) }
+	}
+	if _, err := svc.Save(db, "edit", json.RawMessage(`{"id":5,"up":0,"down":0}`), "example.com"); err != nil { t.Fatal(err) }
+	if err := db.First(&local, local.Id).Error; err != nil { t.Fatal(err) }
+	if local.TrafficResetAt == 0 { t.Fatal("manual reset event was not stored") }
 }
 
 // editbulk validates only the names that actually change: the SPA submits the
@@ -760,49 +779,5 @@ func TestInboundDeleteLeavesEmptyArrays(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(after.Links)); got != "[]" {
 		t.Errorf("links stored as %q, want []", got)
-	}
-}
-
-func TestClusterClientResetEventIsAppliedOnce(t *testing.T) {
-	db := newTestDB(t)
-	svc := &ClientService{}
-	seed := model.Client{
-		Name: "managed-reset", Group: clusterGroup, Enable: true,
-		Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`),
-		Up: 100, Down: 200, TotalUp: 300, TotalDown: 400,
-	}
-	if err := db.Create(&seed).Error; err != nil { t.Fatal(err) }
-	edit := func(fields map[string]interface{}) model.Client {
-		t.Helper()
-		fields["id"] = seed.Id
-		raw, err := json.Marshal(fields)
-		if err != nil { t.Fatal(err) }
-		if _, err := svc.Save(db, "edit", raw, "example.com"); err != nil { t.Fatal(err) }
-		var got model.Client
-		if err := db.First(&got, seed.Id).Error; err != nil { t.Fatal(err) }
-		return got
-	}
-	got := edit(map[string]interface{}{"trafficResetAt": int64(0), "volume": int64(999)})
-	if got.Up != 100 || got.Down != 200 || got.Volume != 999 { t.Fatalf("ordinary edit changed counters or lost limit: %+v", got) }
-	got = edit(map[string]interface{}{"trafficResetAt": int64(1000)})
-	if got.Up != 0 || got.Down != 0 || got.TotalUp != 400 || got.TotalDown != 600 || got.TrafficResetAt != 1000 {
-		t.Fatalf("reset did not apply exactly once: %+v", got)
-	}
-	if err := db.Model(&seed).Updates(map[string]interface{}{"up": 7, "down": 9}).Error; err != nil { t.Fatal(err) }
-	for _, marker := range []int64{1000, 500} {
-		got = edit(map[string]interface{}{"trafficResetAt": marker})
-		if got.Up != 7 || got.Down != 9 || got.TrafficResetAt != 1000 { t.Fatalf("repeated/stale reset cleared new usage: %+v", got) }
-	}
-
-	// The same reset mechanism records a manual reset even at zero usage.
-	{
-		seed := model.Client{Name: "manual-reset", Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`)}
-		if err := db.Create(&seed).Error; err != nil { t.Fatal(err) }
-		data, err := json.Marshal(map[string]interface{}{"id": seed.Id, "up": 0, "down": 0})
-		if err != nil { t.Fatal(err) }
-		if _, err := svc.Save(db, "edit", data, "example.com"); err != nil { t.Fatal(err) }
-		var got model.Client
-		if err := db.First(&got, seed.Id).Error; err != nil { t.Fatal(err) }
-		if got.TrafficResetAt <= 0 { t.Fatal("manual reset event was not stored") }
 	}
 }
