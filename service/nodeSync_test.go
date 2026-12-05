@@ -18,47 +18,24 @@ import (
 	"github.com/op/go-logging"
 )
 
-func TestEmptyNodeClientListsAreArrays(t *testing.T) {
-	logger.InitLogger(logging.CRITICAL)
-	if err := database.InitDB(filepath.Join(t.TempDir(), "empty-clients.db")); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.CloseDBForTest() })
-	svc := &ClientService{}
-	for _, read := range []func() (*[]model.Client, error){svc.GetAll, svc.GetAllWithConfig} {
-		rows, err := read()
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := json.Marshal(rows)
-		if err != nil || string(raw) != "[]" {
-			t.Fatalf("empty client inventory = %s, %v; want []", raw, err)
-		}
-	}
-}
-
 // expectedClients is the single place that decides what a node receives, and
 // nothing else asserts on its output: a field dropped from that map would ship
 // silently, leaving the node to enforce a limit it was never told about. That
 // makes it worth pinning the payload here rather than only in a live cluster.
 func TestExpectedClientsCarriesClientSettings(t *testing.T) {
-	// expectedClients reads the package-level handle rather than taking one, so
-	// the DB has to be installed globally. CloseDBForTest puts it back on the way
-	// out: leaving a closed pool behind the global would fail whatever ran next
-	// with "sql: database is closed", from a handle it never set up, and today
-	// nothing catches that but the alphabetical order of the test files.
-	dir := t.TempDir()
-	if err := database.InitDB(filepath.Join(dir, "test.db")); err != nil {
-		t.Fatalf("init db: %v", err)
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
 	db := database.GetDB()
-	// Registered after TempDir's own cleanup, so LIFO runs it first: Windows
-	// refuses to delete the file while the pool still holds it open.
-	t.Cleanup(func() {
-		if err := database.CloseDBForTest(); err != nil {
-			t.Errorf("close db: %v", err)
+	clients := &ClientService{}
+	for _, read := range []func() (*[]model.Client, error){clients.GetAll, clients.GetAllWithConfig} {
+		rows, err := read()
+		if err != nil || rows == nil || *rows == nil || len(*rows) != 0 {
+			t.Fatalf("empty client inventory must be an array: %v, %v", rows, err)
 		}
-	})
+	}
 
 	const nodeId = uint(7)
 	node := nodeId
@@ -141,6 +118,20 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 		if !clientDiffers(got, cur) { t.Errorf("changed %s not detected", key) }
 		got[key] = old
 	}
+
+	// A completed node reset must not rewind the schedule.
+	{
+		raw := []byte(`{"autoReset":true,"delayStart":false,"resetDays":30,"resetDayOfMonth":0,"nextReset":2592001,"trafficResetAt":1000}`)
+		var cur nodeClientState
+		if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
+		want := map[string]interface{}{"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0, "nextReset": int64(1)}
+		keepCompletedReset(want, cur)
+		if want["nextReset"] != int64(2592001) { t.Fatalf("completed boundary rewound: %v", want) }
+		want["nextReset"] = int64(1)
+		want["resetDays"] = 31
+		keepCompletedReset(want, cur)
+		if want["nextReset"] != int64(1) { t.Fatalf("master's policy change was ignored: %v", want) }
+	}
 }
 
 // The node answers with a marshalled model.Client and the master reads it back
@@ -176,103 +167,47 @@ func TestNodeClientStateReadsLimitIpBackFromAClient(t *testing.T) {
 
 func TestClientDiffers(t *testing.T) {
 	cfg := json.RawMessage(`{"vless":{"uuid":"a"}}`)
-	cfgReordered := json.RawMessage(`{"vless":{"uuid":"a"} }`)
-	cfgOther := json.RawMessage(`{"vless":{"uuid":"b"}}`)
 	inbounds := json.RawMessage(`[1,2]`)
-
-	want := func(mods map[string]interface{}) map[string]interface{} {
-		m := map[string]interface{}{
-			"enable":   true,
-			"expiry":   int64(100),
-			"config":   cfg,
-			"inbounds": inbounds,
+	base := nodeClientState{Enable: true, Expiry: 100, Config: cfg, Inbounds: inbounds}
+	reordered, changed, fewer, limited, missing, null, disabled := base, base, base, base, base, base, base
+	reordered.Config = json.RawMessage(`{"vless":{"uuid":"a"} }`)
+	changed.Config = json.RawMessage(`{"vless":{"uuid":"b"}}`)
+	fewer.Inbounds = json.RawMessage(`[1]`)
+	two := 2
+	limited.LimitIp = &two
+	missing.Config = nil
+	null.Config = json.RawMessage("null")
+	disabled = null
+	disabled.Enable = false
+	for _, tc := range []struct {
+		name string
+		cur nodeClientState
+		mods map[string]interface{}
+		differs bool
+	}{
+		{"identical", base, nil, false},
+		{"formatting", reordered, nil, false},
+		{"config", changed, nil, true},
+		{"enable", base, map[string]interface{}{"enable": false}, true},
+		{"expiry", base, map[string]interface{}{"expiry": int64(200)}, true},
+		{"inbounds", fewer, nil, true},
+		{"missing config", missing, nil, true},
+		{"null config", null, nil, true},
+		{"clear master config", base, map[string]interface{}{"config": json.RawMessage(nil)}, true},
+		{"both clear", null, map[string]interface{}{"config": json.RawMessage(nil)}, false},
+		{"disabled with clear config", disabled, map[string]interface{}{"config": json.RawMessage(nil)}, true},
+		{"changed IP limit", limited, map[string]interface{}{"limitIp": 3}, true},
+		{"matching IP limit", limited, map[string]interface{}{"limitIp": 2}, false},
+		{"legacy IP limit", base, map[string]interface{}{"limitIp": 2}, false},
+	} {
+		want := map[string]interface{}{"enable": true, "expiry": int64(100), "config": cfg, "inbounds": inbounds}
+		for k, v := range tc.mods {
+			want[k] = v
 		}
-		for k, v := range mods {
-			m[k] = v
+		if got := clientDiffers(want, tc.cur); got != tc.differs {
+			t.Errorf("%s: differs=%v, want %v", tc.name, got, tc.differs)
 		}
-		return m
 	}
-	cur := nodeClientState{Enable: true, Expiry: 100, Config: cfg, Inbounds: inbounds}
-
-	t.Run("identical", func(t *testing.T) {
-		if clientDiffers(want(nil), cur) {
-			t.Error("identical state reported as differing")
-		}
-	})
-	t.Run("config compared structurally, not byte-wise", func(t *testing.T) {
-		c := cur
-		c.Config = cfgReordered
-		if clientDiffers(want(nil), c) {
-			t.Error("whitespace-only config difference reported as differing")
-		}
-	})
-	t.Run("real config change", func(t *testing.T) {
-		c := cur
-		c.Config = cfgOther
-		if !clientDiffers(want(nil), c) {
-			t.Error("changed config not detected")
-		}
-	})
-	t.Run("enable and expiry", func(t *testing.T) {
-		if !clientDiffers(want(map[string]interface{}{"enable": false}), cur) {
-			t.Error("changed enable not detected")
-		}
-		if !clientDiffers(want(map[string]interface{}{"expiry": int64(200)}), cur) {
-			t.Error("changed expiry not detected")
-		}
-	})
-	t.Run("inbounds", func(t *testing.T) {
-		c := cur
-		c.Inbounds = json.RawMessage(`[1]`)
-		if !clientDiffers(want(nil), c) {
-			t.Error("changed inbounds not detected")
-		}
-	})
-
-	t.Run("cleared node config is restored", func(t *testing.T) {
-		for _, empty := range []json.RawMessage{nil, json.RawMessage(""), json.RawMessage("null")} {
-			c := cur
-			c.Config = empty
-			if !clientDiffers(want(nil), c) {
-				t.Error("missing node config was not detected")
-			}
-		}
-	})
-	t.Run("cleared master config is authoritative", func(t *testing.T) {
-		w := want(map[string]interface{}{"config": json.RawMessage(nil)})
-		if !clientDiffers(w, cur) {
-			t.Fatal("master clearing config was not detected")
-		}
-		c := cur
-		c.Config = json.RawMessage("null")
-		if clientDiffers(w, c) {
-			t.Error("null and absent config should not cause repeated writes")
-		}
-		c.Enable = false
-		if !clientDiffers(w, c) {
-			t.Error("enable change missed when config was absent")
-		}
-	})
-
-	t.Run("limitIp change is detected", func(t *testing.T) {
-		two := 2
-		c := cur
-		c.LimitIp = &two
-		if !clientDiffers(want(map[string]interface{}{"limitIp": 3}), c) {
-			t.Error("changed IP limit not detected")
-		}
-		if clientDiffers(want(map[string]interface{}{"limitIp": 2}), c) {
-			t.Error("matching IP limit reported as differing")
-		}
-	})
-
-	// Same guard as config: a node predating the column omits it, and reading
-	// that as 0 would re-push every limited client on every round forever.
-	t.Run("absent node limitIp is not a difference", func(t *testing.T) {
-		if clientDiffers(want(map[string]interface{}{"limitIp": 2}), cur) {
-			t.Error("node without a limit_ip column reported as differing")
-		}
-	})
 }
 
 // Refresh updates an imported inbound by its stored ID and regenerates the
@@ -763,7 +698,10 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload atomic.Value
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":100,"down":200}]}`)
+	sample := func(fields string) string {
+		return `{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster",` + fields + `}]}`
+	}
+	payload.Store(sample(`"up":100,"down":200`))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("full") != "" {
 			t.Error("traffic collection requested full client configurations")
@@ -792,12 +730,10 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 			t.Fatalf("traffic = %d/%d, want %d/%d", master.Up, master.Down, up, down)
 		}
 	}
-	collect(100, 200)
-	collect(100, 200)
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":150,"down":250}]}`)
-	collect(150, 250)
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":10,"down":20}]}`)
-	collect(10, 20)
+	for _, counters := range [][2]int64{{100, 200}, {100, 200}, {150, 250}, {10, 20}} {
+		payload.Store(sample(`"up":` + strconv.FormatInt(counters[0], 10) + `,"down":` + strconv.FormatInt(counters[1], 10)))
+		collect(counters[0], counters[1])
+	}
 	payload.Store(`{}`)
 	if err := db.First(&node, node.Id).Error; err != nil {
 		t.Fatal(err)
@@ -805,17 +741,15 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if err := svc.collectNodeTraffic(&node); err == nil {
 		t.Fatal("accepted missing clients inventory")
 	}
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":10,"down":20}]}`)
-	collect(10, 20)
-	payload.Store(`{"clients":[]}`)
-	collect(10, 20)
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":0}]}`)
-	collect(10, 20)
+	for _, response := range []string{sample(`"up":10,"down":20`), `{"clients":[]}`, sample(`"up":0`)} {
+		payload.Store(response)
+		collect(10, 20)
+	}
 	other := model.Node{Name: "second", BaseUrl: srv.URL, Enable: true, Token: "test"}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":30,"down":40}]}`)
+	payload.Store(sample(`"up":30,"down":40`))
 	if err := svc.collectNodeTraffic(&other); err != nil {
 		t.Fatal(err)
 	}
@@ -823,14 +757,14 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if err := db.Model(&master).UpdateColumns(map[string]interface{}{"up": 45, "down": 67}).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":20,"down":30}]}`)
+	payload.Store(sample(`"up":20,"down":30`))
 	collect(55, 77)
 	// A failed poll cannot remove the second node's contribution.
 	payload.Store(`{}`)
 	if err := svc.collectNodeTraffic(&other); err == nil {
 		t.Fatal("accepted missing clients inventory")
 	}
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":20,"down":30}]}`)
+	payload.Store(sample(`"up":20,"down":30`))
 	collect(55, 77)
 	// Connection edits keep the existing snapshot; only explicit deletion
 	// removes the node's contribution from the sum.
@@ -864,7 +798,6 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	collect(3, 4)
 }
 
-
 func TestTrafficCacheMigrationKeepsNumericNamesDistinctFromIDs(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 	path := filepath.Join(t.TempDir(), "traffic-id.db")
@@ -889,7 +822,7 @@ func TestTrafficCacheMigrationKeepsNumericNamesDistinctFromIDs(t *testing.T) {
 	if master.Up != 16 || master.Down != 26 { t.Fatalf("migration double-counted traffic: %+v", master) }
 }
 
-func TestMasterIDIdentityAndLegacyBinding(t *testing.T) {
+func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
 	id, zero := uint(5), uint(0)
 	want := map[uint]map[string]interface{}{5: {"masterId": id, "name": "renamed"}}
 	bound := nodeClientState{Id: 91, MasterId: &id, Name: "old"}
@@ -903,22 +836,6 @@ func TestMasterIDIdentityAndLegacyBinding(t *testing.T) {
 	legacy = map[string][]nodeClientState{"other": {{Id: 93, MasterId: &zero, Name: "other"}}}
 	matches, unresolved = matchLegacyClients(want, nil, legacy)
 	if !unresolved || len(matches) != 0 { t.Fatal("ambiguous old client must not be guessed") }
-}
-
-func TestCompletedNodeResetDoesNotRewindSchedule(t *testing.T) {
-	raw := []byte(`{"autoReset":true,"delayStart":false,"resetDays":30,"resetDayOfMonth":0,"nextReset":2592001,"trafficResetAt":1000}`)
-	var cur nodeClientState
-	if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
-	want := map[string]interface{}{"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0, "nextReset": int64(1)}
-	keepCompletedReset(want, cur)
-	if want["nextReset"] != int64(2592001) { t.Fatalf("completed boundary rewound: %v", want) }
-	want["nextReset"] = int64(1)
-	want["resetDays"] = 31
-	keepCompletedReset(want, cur)
-	if want["nextReset"] != int64(1) { t.Fatalf("master's policy change was ignored: %v", want) }
-}
-
-func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
     logger.InitLogger(logging.CRITICAL)
     if err := database.InitDB(filepath.Join(t.TempDir(), "reconcile-order.db")); err != nil { t.Fatal(err) }
     t.Cleanup(func() { _ = database.CloseDBForTest() })

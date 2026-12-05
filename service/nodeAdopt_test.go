@@ -76,6 +76,14 @@ func adoptTestNode(t *testing.T) (nodeId uint, requests *atomic.Int32) {
 
 func TestFetchNodeInboundsReportsTakesUsers(t *testing.T) {
 	nodeId, _ := adoptTestNode(t)
+	db := database.GetDB()
+	remote := uint(2)
+	for _, row := range []model.Inbound{
+		{NodeId: &nodeId, Tag: "n-vless", Type: "vless"},
+		{NodeId: &nodeId, RemoteId: &remote, Tag: "old-tag", Type: "shadowsocks"},
+	} {
+		if err := db.Create(&row).Error; err != nil { t.Fatal(err) }
+	}
 	list, err := (&NodeSyncService{}).FetchNodeInbounds(nodeId)
 	if err != nil {
 		t.Fatal(err)
@@ -83,27 +91,11 @@ func TestFetchNodeInboundsReportsTakesUsers(t *testing.T) {
 	got := map[string]bool{}
 	for _, ib := range list {
 		got[ib.Tag] = ib.TakesUsers
+		if ib.Adopted != (ib.Id == remote) { t.Fatalf("adopted flag did not use only remote ID: %+v", ib) }
 	}
 	want := map[string]bool{"n-vless": true, "n-ss-managed": false, "n-stls2": false, "n-tun": false, "n-future": false}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("takesUsers = %v, want %v", got, want)
-	}
-}
-
-func TestFetchNodeInboundsAdoptionUsesOnlyID(t *testing.T) {
-	nodeID, _ := adoptTestNode(t)
-	db := database.GetDB()
-	remote := uint(2)
-	for _, row := range []model.Inbound{
-		{NodeId: &nodeID, Tag: "n-vless", Type: "vless"},
-		{NodeId: &nodeID, RemoteId: &remote, Tag: "old-tag", Type: "shadowsocks"},
-	} {
-		if err := db.Create(&row).Error; err != nil { t.Fatal(err) }
-	}
-	list, err := (&NodeSyncService{}).FetchNodeInbounds(nodeID)
-	if err != nil { t.Fatal(err) }
-	for _, row := range list {
-		if row.Adopted != (row.Id == remote) { t.Fatalf("adopted flag did not use only remote ID: %+v", row) }
 	}
 }
 
@@ -124,6 +116,9 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 		}
 	}
 
+	original := adoptNodeFull["1"]
+	adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-vless", 1)
+	t.Cleanup(func() { adoptNodeFull["1"] = original })
 	// ID 999 is absent; the other selected IDs still import.
 	inboundIDs := []uint{1, 2, 3, 4, 5, 999}
 	initUsers := ids(alice.Id, bob.Id, upstream.Id, 999999)
@@ -159,7 +154,7 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 	}
 	for _, c := range []model.Client{alice, bob} {
 		ids, links := inboundsOf(c.Id)
-		if want := []uint{byTag["n-vless"]}; !reflect.DeepEqual(ids, want) {
+		if want := []uint{byTag["renamed-vless"]}; !reflect.DeepEqual(ids, want) {
 			t.Errorf("%s: inbounds %v, want only the vless replica %v", c.Name, ids, want)
 		}
 		// Adoption generates the ordinary share link immediately, using the node host.
@@ -185,6 +180,11 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 	if want := []uint{alice.Id, bob.Id}; !reflect.DeepEqual(obj.InitUsers, want) {
 		t.Errorf("audit initUsers = %v, want the ids actually bound %v", obj.InitUsers, want)
 	}
+	// A second rename cannot allow importing the same remote ID again.
+	adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-again", 1)
+	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []uint{1}, "", "admin"); err == nil { t.Fatal("duplicate remote ID imported") }
+	var count int64
+	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Count(&count).Error; err != nil || count != 5 { t.Fatalf("replicas = %d, err=%v", count, err) }
 }
 
 func TestAdoptInboundsRefusesBadInitUsersBeforeTheNode(t *testing.T) {
@@ -289,21 +289,4 @@ func ids(v ...uint) string {
 		parts[i] = strconv.FormatUint(uint64(id), 10)
 	}
 	return strings.Join(parts, ",")
-}
-
-func TestAdoptInboundsKeepsSelectedIDWhenTagChanges(t *testing.T) {
-    nodeID, _ := adoptTestNode(t)
-    original := adoptNodeFull["1"]
-    adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-vless", 1)
-    t.Cleanup(func() { adoptNodeFull["1"] = original })
-    svc := &NodeSyncService{}
-    if err := svc.AdoptInbounds(nodeID, []uint{1}, "", "admin"); err != nil { t.Fatal(err) }
-    var row model.Inbound
-    if err := database.GetDB().Where("node_id = ?", nodeID).First(&row).Error; err != nil { t.Fatal(err) }
-    if row.RemoteId == nil || *row.RemoteId != 1 || row.Tag != "renamed-vless" { t.Fatalf("wrong imported inbound: %+v", row) }
-    // Even if its tag changes again, the existing owner/remote ID prevents a duplicate.
-    adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-again", 1)
-    if err := svc.AdoptInbounds(nodeID, []uint{1}, "", "admin"); err == nil { t.Fatal("duplicate remote ID imported") }
-    var count int64
-    if err := database.GetDB().Model(model.Inbound{}).Where("node_id = ?", nodeID).Count(&count).Error; err != nil || count != 1 { t.Fatalf("replicas = %d, err=%v", count, err) }
 }

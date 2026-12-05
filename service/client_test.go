@@ -183,39 +183,19 @@ func TestSaveReportsTheRowsItWrote(t *testing.T) {
 
 // The core's name-based local accounting requires unique local names even
 // though the controller identifies managed clients by their master ID.
-func TestSaveRejectsDuplicateClusterName(t *testing.T) {
-	db := newTestDB(t)
-	var svc ClientService
-
-	local := model.Client{
-		Name: "X", Group: "user",
-		Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`),
-	}
-	if err := db.Create(&local).Error; err != nil {
-		t.Fatalf("seed local client: %v", err)
-	}
-
-	t.Run("normal create still rejects a duplicate", func(t *testing.T) {
-		data := json.RawMessage(`{"name":"X","group":"user","inbounds":[],"links":[],"config":{}}`)
-		if _, err := svc.Save(db, "new", data, "example.com"); err == nil {
-			t.Fatal("duplicate name accepted on a normal create")
-		}
-	})
-
-	t.Run("cluster push cannot overwrite a local user", func(t *testing.T) {
-		data := json.RawMessage(`{"name":"X","masterId":5,"group":"@cluster","inbounds":[],"links":[],"config":{}}`)
-		if _, err := svc.Save(db, "new", data, "example.com"); err == nil { t.Fatal("duplicate local name accepted") }
-		var n int64
-		db.Model(model.Client{}).Where("name = ?", "X").Count(&n)
-		if n != 1 { t.Fatalf("local client changed: %d rows", n) }
-	})
-}
-
-func TestManagedClientKeepsLocalIDAndTrafficOnRename(t *testing.T) {
+func TestManagedClientIdentity(t *testing.T) {
 	db := newTestDB(t)
 	svc := &ClientService{}
-	local := model.Client{Id: 5, Name: "local"}
+	local := model.Client{Id: 5, Name: "X", Group: "user", Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`)}
 	if err := db.Create(&local).Error; err != nil { t.Fatal(err) }
+	for _, data := range []json.RawMessage{
+		json.RawMessage(`{"name":"X","group":"user","inbounds":[],"links":[],"config":{}}`),
+		json.RawMessage(`{"name":"X","masterId":5,"group":"@cluster","inbounds":[],"links":[],"config":{}}`),
+	} {
+		if _, err := svc.Save(db, "new", data, "example.com"); err == nil { t.Fatal("duplicate local name accepted") }
+	}
+	var n int64
+	if err := db.Model(model.Client{}).Where("name = ?", "X").Count(&n).Error; err != nil || n != 1 { t.Fatalf("local client changed: %d rows, %v", n, err) }
 	data := json.RawMessage(`{"id":5,"masterId":5,"name":"old","group":"@cluster","inbounds":[],"links":[],"config":{}}`)
 	created, err := svc.Save(db, "new", data, "example.com")
 	if err != nil { t.Fatal(err) }
@@ -783,7 +763,6 @@ func TestInboundDeleteLeavesEmptyArrays(t *testing.T) {
 	}
 }
 
-
 func TestClusterClientResetEventIsAppliedOnce(t *testing.T) {
 	db := newTestDB(t)
 	svc := &ClientService{}
@@ -814,17 +793,16 @@ func TestClusterClientResetEventIsAppliedOnce(t *testing.T) {
 		got = edit(map[string]interface{}{"trafficResetAt": marker})
 		if got.Up != 7 || got.Down != 9 || got.TrafficResetAt != 1000 { t.Fatalf("repeated/stale reset cleared new usage: %+v", got) }
 	}
-}
 
-func TestManualClientResetRecordsEventEvenWithZeroTraffic(t *testing.T) {
-	db := newTestDB(t)
-	svc := &ClientService{}
-	seed := model.Client{Name: "manual-reset", Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`)}
-	if err := db.Create(&seed).Error; err != nil { t.Fatal(err) }
-	data, err := json.Marshal(map[string]interface{}{"id": seed.Id, "up": 0, "down": 0})
-	if err != nil { t.Fatal(err) }
-	if _, err := svc.Save(db, "edit", data, "example.com"); err != nil { t.Fatal(err) }
-	var got model.Client
-	if err := db.First(&got, seed.Id).Error; err != nil { t.Fatal(err) }
-	if got.TrafficResetAt <= 0 { t.Fatal("manual reset event was not stored") }
+	// The same reset mechanism records a manual reset even at zero usage.
+	{
+		seed := model.Client{Name: "manual-reset", Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`), Config: json.RawMessage(`{}`)}
+		if err := db.Create(&seed).Error; err != nil { t.Fatal(err) }
+		data, err := json.Marshal(map[string]interface{}{"id": seed.Id, "up": 0, "down": 0})
+		if err != nil { t.Fatal(err) }
+		if _, err := svc.Save(db, "edit", data, "example.com"); err != nil { t.Fatal(err) }
+		var got model.Client
+		if err := db.First(&got, seed.Id).Error; err != nil { t.Fatal(err) }
+		if got.TrafficResetAt <= 0 { t.Fatal("manual reset event was not stored") }
+	}
 }
