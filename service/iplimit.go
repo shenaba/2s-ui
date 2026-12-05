@@ -413,7 +413,7 @@ func GetIPCounts() map[string]int {
 // client's cap and republishes the per-client counts. A deployment that uses no
 // limits pays one indexed query per run and nothing else.
 func EnforceIPLimits() {
-	limits, managed, err := loadIPLimits()
+	limits, _, err := loadIPLimits()
 	if err != nil {
 		logger.Warning("ip limit: read limits:", err)
 		return
@@ -421,13 +421,10 @@ func EnforceIPLimits() {
 	// Gates the per-packet timestamping in core; see core.SetIPLimitActive.
 	core.SetIPLimitActive(len(limits) > 0)
 	ipLimits.mu.RLock()
-	clusterLeaseActive := ipLimits.clusterLeaseUntil > time.Now().Unix()
-	ipLimits.mu.RUnlock()
-	if clusterLeaseActive {
-		for name := range managed {
-			delete(limits, name)
-		}
+	if ipLimits.clusterLeaseUntil > time.Now().Unix() {
+		for name := range ipLimits.clusterManaged { delete(limits, name) }
 	}
+	ipLimits.mu.RUnlock()
 	nowUnix := time.Now().Unix()
 	if len(limits) == 0 {
 		setIPCounts(nil)

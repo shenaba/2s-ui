@@ -347,7 +347,7 @@ func (s *NodeService) RefreshAll() {
 // but not the probe cadence behind them: at 5s a single dropped packet turns
 // into a down alert and an up alert a few seconds later, and a node on a
 // lossy link would do that all day. Guarded by nodeStatusMu, the same lock the
-// snapshot uses -- RefreshAll is the only writer, and NodesJob's TryLock keeps
+// snapshot uses -- RefreshAll is the only writer, and the cron non-overlap guard keeps
 // two passes from overlapping anyway.
 var nodeFailStreak = map[uint]int{}
 
@@ -520,7 +520,6 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		}
 		node.WebPath = normalizeWebPath(node.WebPath)
 		node.CertPin = normalizeCertPin(node.CertPin)
-		var oldName string
 		if act == "edit" {
 			if node.Id == 0 {
 				return common.NewError("node id is required")
@@ -537,38 +536,24 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 			}
 			// last_seen is heartbeat-owned; don't let a stale form value clobber it.
 			var oldNode struct {
-				Name     string
 				LastSeen int64
 			}
-			err = tx.Model(model.Node{}).Select("name", "last_seen").Where("id = ?", node.Id).Find(&oldNode).Error
+			err = tx.Model(model.Node{}).Select("last_seen").Where("id = ?", node.Id).Find(&oldNode).Error
 			if err != nil {
 				return err
 			}
-			oldName = oldNode.Name
 			node.LastSeen = oldNode.LastSeen
 		}
 		if node.Token == "" {
 			return common.NewError("node API token is required")
 		}
-		// The name is the aggregated-link marker (see nodeLinkPrefix), so a
-		// bracket in it would make one node's prefix match another's links — the
-		// two would then strip and re-add each other's every reconcile. Only
-		// enforced on the name actually being introduced: a node created before
-		// this rule must stay editable (token, baseUrl, enable) without being
-		// forced through a rename it did not ask for.
-		if (act == "new" || oldName != node.Name) && strings.ContainsAny(node.Name, "[]") {
-			return common.NewError("node name cannot contain [ or ]")
+		if act == "edit" {
+			err = tx.Omit("Baselines").Save(&node).Error
+		} else {
+			err = tx.Save(&node).Error
 		}
-		err = tx.Save(&node).Error
 		if err != nil {
 			return err
-		}
-		// A rename would orphan the "[old] " aggregated links (refreshNodeLinks
-		// keys the prefix on the current name); carry them over in place.
-		if oldName != "" && oldName != node.Name {
-			if err = renameNodeLinkPrefix(tx, oldName, node.Name); err != nil {
-				return err
-			}
 		}
 		invalidateNodeClient(node.Id)
 	case "del":
@@ -577,10 +562,7 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		if err != nil {
 			return err
 		}
-		// Refuse while replicas exist: deleting the node would strand them as
-		// uneditable orphan rows and leave their "[name] " links in every
-		// client forever (refreshNodeLinks never runs for a vanished node).
-		// Same loud-failure stance as the adoption tag-collision check.
+		// Refuse deletion while adopted inbounds still reference this node.
 		var replicas int64
 		err = tx.Model(model.Inbound{}).Where("node_id = ?", id).Count(&replicas).Error
 		if err != nil {
@@ -588,6 +570,9 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		}
 		if replicas > 0 {
 			return common.NewErrorf("node still has %d adopted inbound(s) — remove them on the Inbounds page first", replicas)
+		}
+		if err = replaceNodeTraffic(tx, id, nil, true); err != nil {
+			return err
 		}
 		err = tx.Where("id = ?", id).Delete(model.Node{}).Error
 		if err != nil {
@@ -599,43 +584,6 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		nodeStatusMu.Unlock()
 	default:
 		return common.NewErrorf("unknown action: %s", act)
-	}
-	return nil
-}
-
-// renameNodeLinkPrefix rewrites the "[old] " prefix on aggregated node links to
-// "[new] " across every client, so renaming a node doesn't orphan the external
-// links refreshNodeLinks emits under the node name. Runs in the node-save tx.
-func renameNodeLinkPrefix(tx *gorm.DB, oldName, newName string) error {
-	oldPrefix := nodeLinkPrefix(oldName)
-	newPrefix := nodeLinkPrefix(newName)
-	var clients []model.Client
-	if err := tx.Model(model.Client{}).Find(&clients).Error; err != nil {
-		return err
-	}
-	for i := range clients {
-		c := &clients[i]
-		var links []map[string]string
-		if err := json.Unmarshal(c.Links, &links); err != nil {
-			continue
-		}
-		changed := false
-		for _, l := range links {
-			if strings.HasPrefix(l["remark"], oldPrefix) {
-				l["remark"] = newPrefix + strings.TrimPrefix(l["remark"], oldPrefix)
-				changed = true
-			}
-		}
-		if !changed {
-			continue
-		}
-		newLinks, err := json.MarshalIndent(links, "", "  ")
-		if err != nil {
-			continue
-		}
-		if err := tx.Model(model.Client{}).Where("id = ?", c.Id).Update("links", newLinks).Error; err != nil {
-			return err
-		}
 	}
 	return nil
 }

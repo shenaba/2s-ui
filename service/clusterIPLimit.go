@@ -37,26 +37,40 @@ var clusterIPs = struct {
 	bans:    map[ipBanKey]time.Time{},
 }
 
-// ClusterIPSnapshot is one local panel's active, limited client IP identities.
-// It walks the tracker once, so a master can fetch a whole node in one request.
-func ClusterIPSnapshot() (map[string][]string, error) {
-	// A node can also have its own clients. Only the clients pushed by a master
-	// may be counted or evicted by that master's cluster decision.
-	var rows []struct {
-		Name    string
-		LimitIp int
-	}
-	if err := database.GetDB().Model(model.Client{}).
-		Select("`name`, `limit_ip`").
-		Where("limit_ip > 0 AND enable = ? AND `group` = ?", true, clusterGroup).
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
+// ClusterIPData is exchanged through the existing clusterIps/clusterBans API.
+// The explicit envelope prevents interpreting an old numeric client name as an ID.
+type ClusterIPData struct {
+	ByID map[uint][]string `json:"byId"`
+}
+
+// Translate IDs only at the API boundary; the tracker uses local core names.
+func clusterIPClients(upstream bool) (map[string]int, map[uint]string, error) {
+	var rows []model.Client
+	q := database.GetDB().Model(model.Client{}).Select("id", "name", "master_id", "limit_ip").Where("limit_ip > 0 AND enable = ?", true)
+	if upstream { q = q.Where("`group` = ? AND master_id > 0", clusterGroup) } else { q = q.Where("COALESCE(`group`, '') <> ?", clusterGroup) }
+	if err := q.Find(&rows).Error; err != nil { return nil, nil, err }
 	limits := make(map[string]int, len(rows))
+	names := make(map[uint]string, len(rows))
 	for _, row := range rows {
-		limits[row.Name] = row.LimitIp
+		id := row.Id
+		if upstream { id = row.MasterId }
+		if _, ok := names[id]; ok { return nil, nil, fmt.Errorf("duplicate client ID %d in cluster IP limits", id) }
+		if _, ok := limits[row.Name]; ok { return nil, nil, fmt.Errorf("duplicate local client name %s in cluster IP limits", row.Name) }
+		names[id], limits[row.Name] = row.Name, row.LimitIp
 	}
-	return clusterIPSnapshot(limits), nil
+	return limits, names, nil
+}
+
+// ClusterIPSnapshot is one node's limited managed clients, by master ID.
+func ClusterIPSnapshot() (ClusterIPData, error) {
+	limits, names, err := clusterIPClients(true)
+	if err != nil { return ClusterIPData{}, err }
+	local := clusterIPSnapshot(limits)
+	out := ClusterIPData{ByID: map[uint][]string{}}
+	for id, name := range names {
+		if ips, ok := local[name]; ok { out.ByID[id] = ips }
+	}
+	return out, nil
 }
 
 func clusterIPSnapshot(limits map[string]int) map[string][]string {
@@ -96,19 +110,38 @@ func normalizeClusterIP(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
-// ApplyClusterBans replaces the leased deny set and drops existing connections
-// for the same (client, IP) pairs. The normal local limiter remains in force.
-func ApplyClusterBans(raw map[string][]string) error {
-	until := time.Now().Add(clusterBanLease).Unix()
-	_, managed, err := loadIPLimits()
+// ApplyClusterBans applies the upstream master's decision to its clients only.
+func ApplyClusterBans(raw ClusterIPData) error {
+	if raw.ByID == nil { return fmt.Errorf("cluster IP bans require master IDs") }
+	_, names, err := clusterIPClients(true)
+	if err != nil { return err }
+	local := map[string][]string{}
+	scope := map[string]bool{}
+	for id, name := range names {
+		scope[name] = true
+		if ips, ok := raw.ByID[id]; ok { local[name] = ips }
+	}
+	return applyClusterBans(local, true, scope)
+}
+
+// A panel may be a master and a node at once. Replace only this owner's
+// bans; the other owner's lease and decisions must not be overwritten.
+func applyClusterBans(raw map[string][]string, upstream bool, upstreamScope map[string]bool) error {
+	now := time.Now()
+	until := now.Add(clusterBanLease).Unix()
+	limits, managed, err := loadIPLimits()
 	if err != nil {
 		return fmt.Errorf("read cluster-managed clients: %w", err)
 	}
+	inScope := func(user string) bool { return limits[user] > 0 && managed[user] == upstream }
 	bans := make(map[ipBanKey]int64)
 	drop := make(map[string]map[netip.Addr]struct{})
 	for user, ips := range raw {
 		if user == "" {
 			return fmt.Errorf("cluster IP ban has an empty client name")
+		}
+		if !inScope(user) || (upstream && !upstreamScope[user]) {
+			continue
 		}
 		for _, ip := range ips {
 			addr, err := normalizeClusterIP(ip)
@@ -127,9 +160,16 @@ func ApplyClusterBans(raw map[string][]string) error {
 		}
 	}
 	ipLimits.mu.Lock()
+	for key, expires := range ipLimits.clusterBans {
+		if expires > now.Unix() && limits[key.user] > 0 && !inScope(key.user) {
+			bans[key] = expires
+		}
+	}
 	ipLimits.clusterBans = bans
-	ipLimits.clusterManaged = managed
-	ipLimits.clusterLeaseUntil = until
+	if upstream {
+		ipLimits.clusterManaged = upstreamScope
+		ipLimits.clusterLeaseUntil = until
+	}
 	ipLimits.mu.Unlock()
 	if tracker := liveConnTracker(); tracker != nil && len(drop) > 0 {
 		tracker.CloseConnByUserIPs(drop)
@@ -140,15 +180,11 @@ func ApplyClusterBans(raw map[string][]string) error {
 // EnforceClusterIPLimits coordinates one global cap per master client. Local
 // node limits still protect each node if the master cannot reach it.
 func EnforceClusterIPLimits() {
-	limits, managed, err := loadIPLimits()
+	limits, names, err := clusterIPClients(false)
 	if err != nil {
 		logger.Warning("cluster IP limit: read limits: ", err)
 		deactivateClusterIPSnapshot()
 		return
-	}
-	// Clients received from another master belong to that master's policy.
-	for name := range managed {
-		delete(limits, name)
 	}
 	var nodes []model.Node
 	if err := database.GetDB().Where("enable = ?", true).Find(&nodes).Error; err != nil {
@@ -170,13 +206,7 @@ func EnforceClusterIPLimits() {
 
 	all := clusterIPSnapshot(limits)
 	status := (&NodeService{}).GetStatuses()
-	for _, node := range nodes {
-		if status[node.Id].State != "online" {
-			deactivateClusterIPSnapshot()
-			return
-		}
-	}
-	snapshots := make([]map[string][]string, len(nodes))
+	snapshots := make([]ClusterIPData, len(nodes))
 	errs := make([]error, len(nodes))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, nodeProbeParallel)
@@ -197,21 +227,32 @@ func EnforceClusterIPLimits() {
 				return
 			}
 			errs[i] = json.Unmarshal(obj, &snapshots[i])
+			if errs[i] == nil && snapshots[i].ByID == nil { errs[i] = fmt.Errorf("node does not report master client IDs") }
 		}(i)
 	}
 	wg.Wait()
+	available := 0
 	for i, err := range errs {
+		if status[nodes[i].Id].State != "online" {
+			continue
+		}
 		if err != nil {
 			logger.Warning("cluster IP limit: read ", nodes[i].Name, ": ", err)
-			deactivateClusterIPSnapshot()
-			return
+			continue
 		}
+		available++
 	}
-	for _, snapshot := range snapshots {
-		for user, ips := range snapshot {
-			if limits[user] > 0 {
-				all[user] = append(all[user], ips...)
-			}
+	if available == 0 {
+		// The ordinary local IP limiter continues to enforce the local cap.
+		deactivateClusterIPSnapshot()
+		return
+	}
+	for i, snapshot := range snapshots {
+		if status[nodes[i].Id].State != "online" || errs[i] != nil {
+			continue
+		}
+		for id, ips := range snapshot.ByID {
+			if user, ok := names[id]; ok { all[user] = append(all[user], ips...) }
 		}
 	}
 
@@ -221,12 +262,16 @@ func EnforceClusterIPLimits() {
 		deactivateClusterIPSnapshot()
 		return
 	}
-	if err := ApplyClusterBans(bans); err != nil {
+	if err := applyClusterBans(bans, false, nil); err != nil {
 		logger.Warning("cluster IP limit: apply local bans: ", err)
 		deactivateClusterIPSnapshot()
 		return
 	}
-	data, err := json.Marshal(bans)
+	wire := ClusterIPData{ByID: map[uint][]string{}}
+	for id, name := range names {
+		if ips, ok := bans[name]; ok { wire.ByID[id] = ips }
+	}
+	data, err := json.Marshal(wire)
 	if err != nil {
 		logger.Warning("cluster IP limit: encode bans: ", err)
 		deactivateClusterIPSnapshot()
@@ -235,7 +280,7 @@ func EnforceClusterIPLimits() {
 	wg = sync.WaitGroup{}
 	sem = make(chan struct{}, nodeProbeParallel)
 	for i := range nodes {
-		if status[nodes[i].Id].State != "online" {
+		if status[nodes[i].Id].State != "online" || errs[i] != nil {
 			continue
 		}
 		wg.Add(1)
@@ -248,15 +293,10 @@ func EnforceClusterIPLimits() {
 		}(i)
 	}
 	wg.Wait()
-	failed := false
 	for i, err := range errs {
 		if err != nil {
-			logger.Warning("cluster IP limit: apply bans to ", nodes[i].Name, ": ", err)
-			failed = true
+			logger.Warning("cluster IP limit: node ", nodes[i].Name, ": ", err)
 		}
-	}
-	if failed {
-		deactivateClusterIPSnapshot()
 	}
 }
 

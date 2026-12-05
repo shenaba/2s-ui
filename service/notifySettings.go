@@ -20,7 +20,7 @@ type NotifyThresholds struct {
 	Cpu         int
 	Memory      int
 	// NodeFlap is how many consecutive failed probes make a node "down". At
-	// NodesJob's 5s cadence a single dropped packet would otherwise produce a
+	// the node probe's 5s cadence a single dropped packet would otherwise produce a
 	// down/up pair.
 	NodeFlap int
 	// PresenceGrace is how many minutes a client must be absent from the

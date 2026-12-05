@@ -52,6 +52,8 @@ type LoginAttempt struct {
 }
 
 type Client struct {
+	// MasterId is the upstream master's client ID, not this panel's primary key.
+	MasterId uint `json:"masterId" gorm:"default:0;not null"`
 	Id       uint            `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
 	Enable   bool            `json:"enable" form:"enable"`
 	Name     string          `json:"name" form:"name"`
@@ -103,6 +105,9 @@ type Client struct {
 	// November outright -- five months with no reset at all.
 	ResetDayOfMonth int `json:"resetDayOfMonth" form:"resetDayOfMonth" gorm:"default:0;not null"`
 
+	// Last reset of this client's counters, in Unix milliseconds. Scheduled
+	// resets use the scheduled boundary so both panels recognize the same event.
+	TrafficResetAt int64 `json:"trafficResetAt" gorm:"default:0;not null"`
 	NextReset int64 `json:"nextReset" form:"nextReset" gorm:"default:0;not null"`
 	TotalUp   int64 `json:"totalUp" form:"totalUp" gorm:"default:0;not null"`
 	TotalDown int64 `json:"totalDown" form:"totalDown" gorm:"default:0;not null"`
@@ -176,6 +181,15 @@ type Tokens struct {
 	User   *User  `json:"user" gorm:"foreignKey:UserId;references:Id"`
 }
 
+type NodeTrafficCounter struct {
+	Up int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
+type NodeTrafficSnapshots struct {
+	ByID map[uint]NodeTrafficCounter `json:"byId"`
+}
+
 // Node is another 2s-ui panel managed by this one over its apiv2 (Token
 // header). Only connection config and the last observed transition live in
 // the DB — live status is kept in an in-memory snapshot (service/node.go).
@@ -197,8 +211,7 @@ type Node struct {
 	// node yet; the heartbeat retriggers Reconcile while it is set.
 	Dirty    bool  `json:"dirty" gorm:"default:false;not null"`
 	LastSync int64 `json:"lastSync" gorm:"default:0;not null"`
-	// Baselines holds the per-client traffic counters seen on the node at the
-	// last collection: map[clientName]{up,down}. Single writer (traffic job),
-	// one row UPDATE per node per cycle.
+	// Baselines holds the last successful per-client traffic snapshots by master ID.
+	// Replaced on collection, cleared by client reset, and removed with the node.
 	Baselines json.RawMessage `json:"-"`
 }

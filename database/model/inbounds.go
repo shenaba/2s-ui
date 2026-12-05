@@ -34,7 +34,10 @@ type Inbound struct {
 	// NULL = this inbound runs on the local core; set = it is a replica of an
 	// inbound living on that managed node and must NEVER reach the local core
 	// (see the node_id IS NULL guards in service/inbounds.go).
-	NodeId *uint `json:"node_id,omitempty" form:"node_id" gorm:"index"`
+	NodeId *uint `json:"node_id,omitempty" form:"node_id" gorm:"index;uniqueIndex:idx_inbound_remote"`
+	// RemoteId is the owner panel's inbound ID. Nil marks an old replica
+	// that has not yet been matched, or a local inbound.
+	RemoteId *uint `json:"-" gorm:"uniqueIndex:idx_inbound_remote"`
 
 	Addrs   json.RawMessage `json:"addrs" form:"addrs"`
 	OutJson json.RawMessage `json:"out_json" form:"out_json"`
@@ -110,6 +113,8 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 		i.NodeId = &nodeId
 	}
 	delete(raw, "node_id")
+	// Internal identity is assigned by adoption, not by an API caller.
+	delete(raw, "remote_id")
 
 	// Addrs
 	i.Addrs, _ = json.MarshalIndent(raw["addrs"], "", "  ")

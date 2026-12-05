@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	// Written by gin handlers (Save), the DepleteJob and NodesJob cron
+	// Written by gin handlers (Save), the DepleteJob and node probe cron
 	// goroutines, and read by every api/load handler plus the websocket hub's
 	// read pump — a plain int64 here is a data race the detector flags.
 	// Unexported so the atomics cannot be bypassed; nothing outside this

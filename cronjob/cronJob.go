@@ -62,7 +62,6 @@ func (c *CronJob) Start(loc *time.Location, statsBucketSeconds int64) error {
 	addJob("@every 2s", NewClientRateJob(), "client rate job")
 	// Enforce per-client IP limits (no-op unless some client sets one)
 	addJob("@every 10s", NewIpLimitJob(), "ip limit job")
-	addJob("@every 10s", NewClusterIPLimitJob(), "cluster IP limit job")
 	addJob("@every 1m", NewDepleteJob(), "deplete job")
 	// Periodic global traffic reset. Polled rather than scheduled on the spec
 	// itself, so a saved schedule applies without a panel restart; a no-op
@@ -75,12 +74,14 @@ func (c *CronJob) Start(loc *time.Location, statsBucketSeconds int64) error {
 	addJob("@daily", NewDelStatsJob(), "old stats cleanup")
 	// Start core if it is not running
 	addJob("@every 5s", NewCheckCoreJob(), "core watchdog")
-	// Probe managed nodes (in-memory snapshot; no-op with zero nodes)
-	addJob("@every 5s", NewNodesJob(), "node probe")
-	// Pull + merge node traffic into the master's per-client totals
-	addJob("@every 1m", NewNodeTrafficJob(), "node traffic")
-	// Safety net: reconcile every online node to repair silent node-side drift
-	addJob("@every 1h", NewNodeReconcileJob(), "node reconcile")
+	// One existing node controller, with independent cron slots: a slow
+	// traffic/sync request must not block health probes or IP-limit leases.
+	// The scheduler's SkipIfStillRunning already prevents job overlap.
+	nodes := &service.NodeSyncService{}
+	addJob("@every 5s", cron.FuncJob(nodes.Poll), "node probe")
+	addJob("@every 10s", cron.FuncJob(service.EnforceClusterIPLimits), "cluster IP limit job")
+	addJob("@every 10s", cron.FuncJob(nodes.CollectTraffic), "node traffic")
+	addJob("@every 1h", cron.FuncJob(nodes.ReconcileAllOnline), "node reconcile")
 	// Download the JSON subscription's package lists that are due (no-op
 	// without URLs). Hourly; the interval itself is in days, per URL.
 	addJob("@every 1h", cron.FuncJob(func() { service.RequestExcludePkgRefresh(false) }), "package list refresh")

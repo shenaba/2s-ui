@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -50,44 +51,6 @@ var (
 	// heartbeat reruns the (by then cheap) diff instead of losing the edit.
 	dirtyGen uint64
 )
-
-// nodeLinkPrefix is the single definition of the remark convention marking a
-// client link as owned by a node: refreshNodeLinks stamps it, client saves use
-// it to tell system links from user links, node renames rewrite it and inbound
-// deletes strip it. Keep every one of those going through here.
-func nodeLinkPrefix(nodeName string) string { return "[" + nodeName + "] " }
-
-// isNodeOwnedRemark reports whether a remark was emitted for any known node.
-func isNodeOwnedRemark(remark string, nodeNames []string) bool {
-	for _, n := range nodeNames {
-		if strings.HasPrefix(remark, nodeLinkPrefix(n)) {
-			return true
-		}
-	}
-	return false
-}
-
-// isNodeLinkFor reports whether a remark is the node-owned link for this exact
-// tag. Matching the whole "[<node>] <tag>" rather than prefix-plus-suffix keeps
-// a user-authored external link that merely looks the part — remark "[backup]
-// vless-in" on an unrelated entry — out of the blast radius when that tag's
-// inbound is deleted.
-func isNodeLinkFor(remark, tag string, nodeNames []string) bool {
-	for _, n := range nodeNames {
-		if remark == nodeLinkPrefix(n)+tag {
-			return true
-		}
-	}
-	return false
-}
-
-// refreshLinksMu serializes the read-modify-write of client.Links across nodes.
-// ReconcileDirtyOnline fans out one goroutine per dirty node and any client/inbound
-// save marks every node dirty, so two nodes' refreshNodeLinks can hit the SAME
-// client concurrently — each folding in its own "[node] " links. Without this the
-// later writer clobbers the earlier node's links (last-write-wins). It guards only
-// the local link merge, never the per-node HTTP push.
-var refreshLinksMu sync.Mutex
 
 // ---------- remote calls ----------
 
@@ -154,6 +117,41 @@ type remoteInbound struct {
 	// TakesUsers is whether clients can be bound to it once adopted
 	// (nodeInboundTakesUsers) -- the same answer AdoptInbounds acts on.
 	TakesUsers bool `json:"takesUsers"`
+	// replica marks a row that is itself the node's copy of an inbound on a
+	// third panel. It cannot be adopted, but a replica adopted from one before
+	// that rule must still find it, or it would read as gone.
+	replica bool
+}
+
+// nodeInventory indexes one successful read of a node's inbounds list.
+type nodeInventory struct {
+	byID  map[uint]remoteInbound
+}
+
+func newNodeInventory(rows []remoteInbound) nodeInventory {
+	inv := nodeInventory{byID: make(map[uint]remoteInbound, len(rows))}
+	for _, ib := range rows {
+		inv.byID[ib.Id] = ib
+	}
+	return inv
+}
+
+// matchReplicas uses only the stored remote ID within the given node.
+// Missing or unbound rows remain untouched; only explicit import binds an ID.
+func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteInbound {
+	matched := make(map[uint]remoteInbound, len(replicas))
+	claimed := make(map[uint]bool, len(replicas))
+	for _, r := range replicas {
+		if r.RemoteId == nil {
+			continue
+		}
+		ib, ok := inv.byID[*r.RemoteId]
+		if !ok || claimed[ib.Id] {
+			continue
+		}
+		matched[r.Id], claimed[ib.Id] = ib, true
+	}
+	return matched
 }
 
 // nodeInboundTakesUsers decides, from one entry of a node's inbounds list,
@@ -172,7 +170,7 @@ func nodeInboundTakesUsers(inboundType string, users json.RawMessage) bool {
 	return listed && (&InboundService{}).hasUser(inboundType)
 }
 
-// nodeClient builds a short-lived HTTP client honouring the node's TLS mode,
+// nodePushClient builds a short-lived HTTP client honouring the node's TLS mode,
 // with the longer push timeout.
 //
 // Every caller must defer closeIdle: the client is short-lived but its
@@ -185,8 +183,40 @@ func nodePushClient(n *model.Node) *http.Client {
 	return c
 }
 
-// FetchNodeInbounds lists a node's inbounds, flagging which tags this panel has
-// already adopted as replicas.
+// readNodeInbounds is the common inventory used by import, the picker and reconciliation.
+func (s *NodeSyncService) readNodeInbounds(node *model.Node, client *http.Client) ([]remoteInbound, error) {
+	obj, err := s.nodeGet(node, client, "inbounds", nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Inbounds json.RawMessage `json:"inbounds"`
+	}
+	var rows []struct {
+		Id     uint            `json:"id"`
+		Type   string          `json:"type"`
+		Tag    string          `json:"tag"`
+		Users  json.RawMessage `json:"users"`
+		NodeId *uint           `json:"node_id"`
+	}
+	// A successful empty inventory may be null on older panels, but not absent.
+	if err := json.Unmarshal(obj, &payload); err != nil || json.Unmarshal(payload.Inbounds, &rows) != nil {
+		return nil, common.NewError("unexpected inbounds payload from node")
+	}
+	out := make([]remoteInbound, 0, len(rows))
+	ids, tags := map[uint]bool{}, map[string]bool{}
+	for _, ib := range rows {
+		if ib.Id == 0 || ib.Tag == "" || ids[ib.Id] || tags[ib.Tag] {
+			return nil, common.NewError("invalid or duplicate inbound identity in node inventory")
+		}
+		ids[ib.Id], tags[ib.Tag] = true, true
+		out = append(out, remoteInbound{Id: ib.Id, Type: ib.Type, Tag: ib.Tag,
+			TakesUsers: nodeInboundTakesUsers(ib.Type, ib.Users), replica: ib.NodeId != nil})
+	}
+	return out, nil
+}
+
+// FetchNodeInbounds lists a node's inbounds, flagging adoption only by remote ID.
 func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error) {
 	node, err := s.getNodeById(nodeId)
 	if err != nil {
@@ -194,64 +224,49 @@ func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error
 	}
 	client := nodePushClient(node)
 	defer closeIdle(client)
-	obj, err := s.nodeGet(node, client, "inbounds", nil)
+	all, err := s.readNodeInbounds(node, client)
 	if err != nil {
 		return nil, err
 	}
-	var payload struct {
-		Inbounds []struct {
-			Id    uint            `json:"id"`
-			Type  string          `json:"type"`
-			Tag   string          `json:"tag"`
-			Users json.RawMessage `json:"users"`
-		} `json:"inbounds"`
+	// The node's own replicas are not offered: they cannot be adopted.
+	out := make([]remoteInbound, 0, len(all))
+	for _, ib := range all {
+		if !ib.replica {
+			out = append(out, ib)
+		}
 	}
-	if err := json.Unmarshal(obj, &payload); err != nil {
-		return nil, common.NewError("unexpected inbounds payload from node")
-	}
-	adopted, err := s.adoptedTags(nodeId)
-	if err != nil {
+	var replicas []model.Inbound
+	if err := database.GetDB().Select("remote_id").Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
 		return nil, err
 	}
-	out := make([]remoteInbound, 0, len(payload.Inbounds))
-	for _, ib := range payload.Inbounds {
-		out = append(out, remoteInbound{
-			Id: ib.Id, Type: ib.Type, Tag: ib.Tag,
-			Adopted:    adopted[ib.Tag],
-			TakesUsers: nodeInboundTakesUsers(ib.Type, ib.Users),
-		})
+	adoptedIDs := map[uint]bool{}
+	for _, r := range replicas {
+		if r.RemoteId != nil {
+			adoptedIDs[*r.RemoteId] = true
+		}
+	}
+	for i := range out {
+		ib := &out[i]
+		ib.Adopted = adoptedIDs[ib.Id]
 	}
 	return out, nil
 }
 
-func (s *NodeSyncService) adoptedTags(nodeId uint) (map[string]bool, error) {
-	var tags []string
-	err := database.GetDB().Model(model.Inbound{}).Where("node_id = ?", nodeId).Pluck("tag", &tags).Error
-	if err != nil {
-		return nil, err
-	}
-	m := make(map[string]bool, len(tags))
-	for _, t := range tags {
-		m[t] = true
-	}
-	return m, nil
-}
-
-// AdoptInbounds pulls the full panel-shape inbound for each selected tag and
+// AdoptInbounds pulls the full panel-shape inbound for each selected remote ID and
 // stores it as a local replica row (node_id set). tag collisions fail loudly —
-// the tag is the reconciliation key, so we never silently rename.
+// tags are unique on this panel; the remote ID is the reconciliation key.
 //
 // initUsers is the same comma-separated client id list `api/save` takes for a
 // new local inbound, and goes through the same AddInboundsToClients: the
 // clients it names are bound to every adopted replica that carries users
 // (issue #287). The none/all/group/client choice is resolved to ids by the
 // SPA's shared Users picker, exactly as for a local inbound.
-func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers string, actor string) error {
+func (s *NodeSyncService) AdoptInbounds(nodeId uint, inboundIDs []uint, initUsers string, actor string) error {
 	clientIds, err := parseClientIds(initUsers)
 	if err != nil {
 		return err
 	}
-	if len(tags) == 0 {
+	if len(inboundIDs) == 0 {
 		return nil
 	}
 	node, err := s.getNodeById(nodeId)
@@ -261,38 +276,29 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 	client := nodePushClient(node)
 	defer closeIdle(client)
 
-	wanted := map[string]bool{}
-	for _, t := range tags {
-		wanted[t] = true
+	wanted := make(map[uint]bool, len(inboundIDs))
+	for _, id := range inboundIDs {
+		if id == 0 {
+			return common.NewError("invalid inbound ID")
+		}
+		wanted[id] = true
 	}
 
-	// The inbounds LIST projection (InboundService.GetAll) drops out_json/addrs,
-	// so a plain "inbounds" GET can't seed the replica's node-side link snapshot
-	// (subscription aggregation later reads out_json). Resolve the wanted tags to
-	// node inbound ids from the list, then re-fetch those by id — getById returns
-	// the MarshalFull shape, which carries out_json and addrs. Both endpoints are
-	// stock apiv2, so the node needs no change.
-	listObj, err := s.nodeGet(node, client, "inbounds", nil)
+	// The list supplies user eligibility and excludes third-panel replicas.
+	// The full read then supplies the configuration for those same remote IDs.
+	list, err := s.readNodeInbounds(node, client)
 	if err != nil {
 		return err
 	}
-	var list struct {
-		Inbounds []struct {
-			Id    uint            `json:"id"`
-			Type  string          `json:"type"`
-			Tag   string          `json:"tag"`
-			Users json.RawMessage `json:"users"`
-		} `json:"inbounds"`
-	}
-	if err := json.Unmarshal(listObj, &list); err != nil {
-		return common.NewError("unexpected inbounds payload from node")
-	}
 	var ids []string
-	takes := map[string]bool{}
-	for _, ib := range list.Inbounds {
-		if wanted[ib.Tag] {
+	takes := map[uint]bool{}
+	for _, ib := range list {
+		if wanted[ib.Id] {
+			if ib.replica {
+				return common.NewErrorf("inbound %q is the node's copy of another panel's inbound and cannot be adopted", ib.Tag)
+			}
 			ids = append(ids, strconv.FormatUint(uint64(ib.Id), 10))
-			takes[ib.Tag] = nodeInboundTakesUsers(ib.Type, ib.Users)
+			takes[ib.Id] = ib.TakesUsers
 		}
 	}
 	if len(ids) == 0 {
@@ -316,39 +322,39 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 		adopted := 0
 		var assignable []uint
 		for _, raw := range payload.Inbounds {
-			var meta struct {
-				Tag string `json:"tag"`
-			}
-			if err := json.Unmarshal(raw, &meta); err != nil {
-				return err
-			}
-			if !wanted[meta.Tag] {
-				continue
-			}
-			// tag must be globally unique (DB constraint + reconciliation key).
-			var count int64
-			if err := tx.Model(model.Inbound{}).Where("tag = ?", meta.Tag).Count(&count).Error; err != nil {
-				return err
-			}
-			if count > 0 {
-				return common.NewErrorf("tag %q already exists here — rename it on the node first", meta.Tag)
-			}
 			replica, err := buildReplicaInbound(raw, nodeId)
 			if err != nil {
 				return err
 			}
+			if replica.RemoteId == nil {
+				return common.NewError("node inbound has no ID")
+			}
+			remoteID := *replica.RemoteId
+			canBind, selected := takes[remoteID]
+			if !selected {
+				return common.NewError("unexpected or duplicate inbound ID during import; refresh the list")
+			}
+			// The local tag must be unique; remote identity is the stored ID.
+			var count int64
+			if err := tx.Model(model.Inbound{}).Where("tag = ?", replica.Tag).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return common.NewErrorf("tag %q already exists here — rename it on the node first", replica.Tag)
+			}
 			if err := tx.Create(replica).Error; err != nil {
 				return err
 			}
-			if takes[meta.Tag] {
+			if canBind {
 				assignable = append(assignable, replica.Id)
 			}
+			delete(takes, remoteID)
 			adopted++
 		}
-		if adopted == 0 {
-			return common.NewError("no matching inbounds found on the node")
+		if adopted != len(ids) {
+			return common.NewError("node returned an incomplete inbound selection; nothing was imported")
 		}
-		obj := map[string]interface{}{"nodeId": nodeId, "tags": tags}
+		obj := map[string]interface{}{"nodeId": nodeId, "inboundIds": inboundIDs}
 		if len(clientIds) > 0 {
 			// Clients were asked for, so binding nobody is a failure, not an
 			// import-only success: the caller would otherwise believe access
@@ -393,49 +399,54 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, tags []string, initUsers st
 	return err
 }
 
-// buildReplicaInbound turns a node's panel-shape inbound into a local replica:
-// keep type/tag/addrs/out_json (links already point at the node), drop tls_id
-// (TLS terminates on the node), strip panel-only keys from Options.
+// buildReplicaInbound uses the same decoder as a local inbound. Only the
+// identity, server-local TLS reference and local accounting belong to the node.
 func buildReplicaInbound(raw json.RawMessage, nodeId uint) (*model.Inbound, error) {
-	var full map[string]interface{}
-	if err := json.Unmarshal(raw, &full); err != nil {
+	var inb model.Inbound
+	if err := json.Unmarshal(raw, &inb); err != nil {
 		return nil, err
 	}
-	inb := &model.Inbound{
-		Type:   util.AsString(full["type"]),
-		Tag:    util.AsString(full["tag"]),
-		NodeId: &nodeId,
+	if inb.Type == "" || inb.Tag == "" {
+		return nil, common.NewError("node inbound has no type or tag")
 	}
-	if addrs, ok := full["addrs"]; ok && addrs != nil {
-		inb.Addrs, _ = json.MarshalIndent(addrs, "", "  ")
+	if inb.NodeId != nil {
+		return nil, common.NewError("cannot adopt another node's replica")
 	}
-	if outJson, ok := full["out_json"]; ok && outJson != nil {
-		inb.OutJson, _ = json.MarshalIndent(outJson, "", "  ")
+	if inb.Id != 0 {
+		remoteID := inb.Id
+		inb.RemoteId = &remoteID
 	}
-	// The node's own switch. A node too old to have one sends nothing, and its
-	// inbounds all run. Taken out of the options either way, which the panel
-	// shape spreads back out and would then report twice.
-	inb.Enable = true
-	if enable, ok := full["enable"].(bool); ok {
-		inb.Enable, inb.EnableSet = enable, true
+	inb.Id, inb.TlsId = 0, 0
+	inb.Tls = nil
+	inb.NodeId = &nodeId
+	inb.Volume, inb.Up, inb.Down = 0, 0, 0
+	inb.VolumeSet = false
+	// Keep the old nullable snapshot representation for existing rows.
+	if string(inb.Addrs) == "null" {
+		inb.Addrs = nil
 	}
-	// The node's traffic cap and counters too (#289): the node enforces its
-	// own cap, and the counters move with every byte, so a replica carrying
-	// them would compare as changed on every reconcile.
-	for _, k := range []string{"id", "tls_id", "tls", "addrs", "out_json", "users", "node_id", "type", "tag", "enable", "volume", "up", "down"} {
-		delete(full, k)
+	if string(inb.OutJson) == "null" {
+		inb.OutJson = nil
 	}
-	options, err := json.MarshalIndent(full, "", "  ")
-	if err != nil {
-		return nil, err
+	if len(inb.OutJson) > 0 {
+		var out map[string]interface{}
+		if err := json.Unmarshal(inb.OutJson, &out); err != nil {
+			return nil, err
+		}
 	}
-	inb.Options = options
-	return inb, nil
+	if len(inb.Addrs) > 0 {
+		var addrs []map[string]interface{}
+		if err := json.Unmarshal(inb.Addrs, &addrs); err != nil {
+			return nil, err
+		}
+	}
+	return &inb, nil
 }
 
 // ---------- reconciliation ----------
 
 type nodeClientState struct {
+	MasterId *uint `json:"masterId"`
 	Id       uint            `json:"id"`
 	Name     string          `json:"name"`
 	Enable   bool            `json:"enable"`
@@ -443,13 +454,21 @@ type nodeClientState struct {
 	Inbounds json.RawMessage `json:"inbounds"`
 	Expiry   int64           `json:"expiry"`
 	Group    string          `json:"group"`
-	Links    json.RawMessage `json:"links"`
-	Up       int64           `json:"up"`
-	Down     int64           `json:"down"`
+	Up       *int64          `json:"up"`
+	Down     *int64          `json:"down"`
 	// Pointer so "the node is too old to have the column" stays distinct from
 	// "the node really has no limit": read as 0, a limited client would differ
 	// on every round forever, re-pushed each time into an unpruned changes row.
-	LimitIp *int `json:"limitIp"`
+	LimitIp         *int    `json:"limitIp"`
+	Volume          *int64  `json:"volume"`
+	Desc            *string `json:"desc"`
+	Remark          *string `json:"remark"`
+	AutoReset       *bool   `json:"autoReset"`
+	DelayStart      *bool   `json:"delayStart"`
+	ResetDays       *int    `json:"resetDays"`
+	ResetDayOfMonth *int    `json:"resetDayOfMonth"`
+	NextReset       *int64  `json:"nextReset"`
+	TrafficResetAt  *int64  `json:"trafficResetAt"`
 }
 
 // Reconcile makes a node's @cluster clients match the master's expectation:
@@ -481,7 +500,7 @@ func (s *NodeSyncService) ReconcileNow(nodeId uint) error {
 	return s.runReconcile(nodeId, gen)
 }
 
-func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) error {
+func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr error) {
 	node, err := s.getNodeById(nodeId)
 	if err != nil {
 		return err
@@ -491,68 +510,94 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) error {
 	if !node.Enable {
 		return common.NewError("node is disabled — enable it before syncing")
 	}
+	defer func() {
+		if syncErr == nil {
+			return
+		}
+		res := database.GetDB().Model(model.Node{}).Where("id = ? AND dirty = ?", nodeId, false).Update("dirty", true)
+		if res.Error != nil {
+			syncErr = errors.Join(syncErr, res.Error)
+		}
+		if res.RowsAffected > 0 {
+			SetLastUpdate(time.Now().Unix())
+		}
+	}()
 	client := nodePushClient(node)
 	defer closeIdle(client)
 
-	// tag -> node-local inbound id
-	tagToId, err := s.nodeInboundTagMap(node, client)
+	rows, err := s.readNodeInbounds(node, client)
+	if err != nil {
+		return err
+	}
+	inv := newNodeInventory(rows)
+
+	if _, err := s.refreshReplicas(node, client, inv); err != nil {
+		return err
+	}
+
+	expected, retained, err := s.expectedClients(nodeId, inv)
+	if err != nil {
+		return err
+	}
+	actual, legacy, err := s.actualClusterClients(node, client, true)
 	if err != nil {
 		return err
 	}
 
-	// Pull down what the node now says its adopted inbounds look like, before
-	// refreshNodeLinks rebuilds the subscription links from their out_json.
-	//
-	// A replica that moved reaches the links here rather than waiting for the
-	// refreshNodeLinks at the end, because every push below returns on error:
-	// a node that keeps rejecting a save (one duplicate client name fails
-	// trojan's whole UpdateUsers) would otherwise leave the inbounds list
-	// showing the new port while the subscription served the old one, for good.
-	// On the way out that second call finds the links already right and writes
-	// nothing, so the cost is one clients scan on the rare round that moved.
-	if s.refreshReplicas(node, client, tagToId) {
-		s.refreshNodeLinks(node)
-	}
-
-	expected, err := s.expectedClients(nodeId, tagToId)
-	if err != nil {
-		return err
-	}
-	actual, err := s.actualClusterClients(node, client)
-	if err != nil {
-		return err
-	}
-
-	// new / edit
-	for name, want := range expected {
-		cur, exists := actual[name]
-		if !exists {
-			if _, err := s.pushClient(node, client, "new", want); err != nil {
-				logger.Warning("reconcile: push new ", name, " to node ", node.Name, ": ", err)
-				return err
-			}
-		} else if clientDiffers(want, cur) {
-			want["id"] = cur.Id // node-local id for the edit
-			if _, err := s.pushClient(node, client, "edit", want); err != nil {
-				logger.Warning("reconcile: push edit ", name, " to node ", node.Name, ": ", err)
-				return err
-			}
-		}
-	}
-	// del: on the node, in @cluster, but no longer expected
-	for name, cur := range actual {
-		if _, ok := expected[name]; !ok {
+	// One-time upgrade of existing managed rows, with no guesses or deletion.
+	// Once bound, names have no role in selecting a client for edit or delete.
+	legacyMatches, unresolved := matchLegacyClients(expected, actual, legacy)
+	// Delete only managed IDs that are no longer desired. A missing inbound
+	// or unreadable master assignment is retained, never treated as deletion.
+	var pushErr error
+	for id, cur := range actual {
+		if _, ok := expected[id]; !ok && !retained[id] {
 			if _, err := s.pushClient(node, client, "del", cur.Id); err != nil {
-				logger.Warning("reconcile: push del ", name, " to node ", node.Name, ": ", err)
-				return err
+				logger.Warning("reconcile: push del ", cur.Name, " to node ", node.Name, ": ", err)
+				pushErr = errors.Join(pushErr, err)
 			}
 		}
 	}
-
-	// Fold this node's routes into the master subscription. The node never hands
-	// its own links back (its apiv2 clients projection omits the column), so we
-	// regenerate them locally from each replica inbound's out_json snapshot.
-	s.refreshNodeLinks(node)
+	// Update existing identities before creating any new ones. The old name
+	// can then be reused by a different master ID without a local collision.
+	for id, want := range expected {
+		cur, exists := actual[id]
+		if !exists {
+			cur, exists = legacyMatches[id]
+		}
+		if !exists {
+			continue
+		}
+		keepCompletedReset(want, cur)
+		if clientDiffers(want, cur) {
+			want["id"] = cur.Id
+			if _, err := s.pushClient(node, client, "edit", want); err != nil {
+				logger.Warning("reconcile: push edit ", cur.Name, " to node ", node.Name, ": ", err)
+				pushErr = errors.Join(pushErr, err)
+			}
+		}
+	}
+	// Create only IDs not already present (including a one-time legacy match).
+	for id, want := range expected {
+		if _, exists := actual[id]; exists {
+			continue
+		}
+		if _, exists := legacyMatches[id]; exists {
+			continue
+		}
+		name, _ := want["name"].(string)
+		if unresolved {
+			pushErr = errors.Join(pushErr, common.NewError("unbound legacy clients: cannot safely create "+name))
+			continue
+		}
+		if _, err := s.pushClient(node, client, "new", want); err != nil {
+			logger.Warning("reconcile: push new ", name, " to node ", node.Name, ": ", err)
+			pushErr = errors.Join(pushErr, err)
+		}
+	}
+	if pushErr != nil {
+		return pushErr
+	}
 
 	now := time.Now().Unix()
 	db := database.GetDB()
@@ -578,140 +623,185 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) error {
 
 // expectedClients builds the desired @cluster client set for a node: every
 // master client that references at least one of the node's replica inbounds,
-// shaped as a node-local client (Volume=0, Expiry copied, Group=@cluster,
-// Inbounds mapped tag->node id, Links omitted so the node generates them).
-func (s *NodeSyncService) expectedClients(nodeId uint, tagToId map[string]uint) (map[string]map[string]interface{}, error) {
+// shaped as a node-local client: all master-owned settings copied, Group=@cluster,
+// inbound IDs translated and links generated locally. Counters stay server-local.
+func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[uint]map[string]interface{}, map[uint]bool, error) {
 	db := database.GetDB()
 
-	// replica inbound id -> tag, for this node
+	// Master inbound ID -> remote inbound ID, for this node
 	var replicas []model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	replicaTagById := map[uint]string{}
-	replicaIds := map[uint]bool{}
+	// Use the same ID-only mapping as refreshReplicas.
+	matched := matchReplicas(replicas, inv)
+	owned := make(map[uint]model.Inbound, len(replicas))
 	for _, r := range replicas {
-		replicaTagById[r.Id] = r.Tag
-		replicaIds[r.Id] = true
-	}
-	if len(replicaIds) == 0 {
-		return map[string]map[string]interface{}{}, nil
+		owned[r.Id] = r
 	}
 
 	var clients []model.Client
 	if err := db.Model(model.Client{}).Find(&clients).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	expected := map[string]map[string]interface{}{}
+	expected := map[uint]map[string]interface{}{}
+	retained := map[uint]bool{}
 	for i := range clients {
 		c := &clients[i]
 		var ids []uint
 		if err := json.Unmarshal(c.Inbounds, &ids); err != nil {
+			// One unreadable row must not hold back every other client's push.
+			logger.Warning("reconcile: client ", c.Name, " has unreadable inbound assignments: ", err)
+			retained[c.Id] = true
 			continue
 		}
 		var nodeLocalIds []uint
+		unmatched, unbound := false, false
 		for _, id := range ids {
-			if tag, ok := replicaTagById[id]; ok {
-				if localId, ok := tagToId[tag]; ok {
-					nodeLocalIds = append(nodeLocalIds, localId)
-				}
+			if ib, ok := matched[id]; ok {
+				nodeLocalIds = append(nodeLocalIds, ib.Id)
+			} else if replica, ok := owned[id]; ok {
+				unmatched = true
+				unbound = unbound || replica.RemoteId == nil
 			}
+		}
+		// An old row with no recorded remote ID has no safe mapping. Do not
+		// replace that client's node assignments with a partial guess.
+		if unbound || (unmatched && len(nodeLocalIds) == 0) {
+			retained[c.Id] = true
+			continue
 		}
 		if len(nodeLocalIds) == 0 {
 			continue
 		}
 		inboundsJSON, _ := json.Marshal(nodeLocalIds)
-		expected[c.Name] = map[string]interface{}{
+		expected[c.Id] = map[string]interface{}{
+			"masterId": c.Id,
 			"name":     c.Name,
 			"enable":   c.Enable,
 			"config":   c.Config,
 			"inbounds": json.RawMessage(inboundsJSON),
-			// links must be present (even empty): the node's link-refresh path
-			// unmarshals it and a nil RawMessage is "unexpected end of JSON input".
-			// The node regenerates the actual links from the request Host.
-			"links":  json.RawMessage("[]"),
-			"volume": 0,        // quota is the master's job only
-			"expiry": c.Expiry, // absolute; node self-expires consistently
-			"group":  clusterGroup,
-			"desc":   c.Desc,
-			// Keep the local cap as a fallback when cluster coordination cannot
-			// reach the node. The master also applies the same cap across nodes.
-			"limitIp": c.LimitIp,
+			"volume":          c.Volume,
+			"expiry":          c.Expiry,
+			"group":           clusterGroup,
+			"desc":            c.Desc,
+			"remark":          c.Remark,
+			"limitIp":         c.LimitIp,
+			"autoReset":       c.AutoReset,
+			"delayStart":      c.DelayStart,
+			"resetDays":       c.ResetDays,
+			"resetDayOfMonth": c.ResetDayOfMonth,
+			"nextReset":       c.NextReset,
+			"trafficResetAt":  c.TrafficResetAt,
 		}
 	}
-	return expected, nil
+	return expected, retained, nil
 }
 
-func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Client) (map[string]nodeClientState, error) {
-	// full=1 asks the node to include config, which clientDiffers needs; without
-	// it every client would read as changed and be re-pushed every round.
-	obj, err := s.nodeGet(node, client, "clients", url.Values{"full": {"1"}})
+func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Client, full bool) (map[uint]nodeClientState, map[string][]nodeClientState, error) {
+	// Only reconciliation needs the credential-bearing config column.
+	var query url.Values
+	if full {
+		query = url.Values{"full": {"1"}}
+	}
+	obj, err := s.nodeGet(node, client, "clients", query)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var payload struct {
-		Clients []nodeClientState `json:"clients"`
+		Clients json.RawMessage `json:"clients"`
 	}
-	if err := json.Unmarshal(obj, &payload); err != nil {
-		return nil, common.NewError("unexpected clients payload from node")
+	var clients []nodeClientState
+	if err := json.Unmarshal(obj, &payload); err != nil || bytes.Equal(bytes.TrimSpace(payload.Clients), []byte("null")) || json.Unmarshal(payload.Clients, &clients) != nil {
+		return nil, nil, common.NewError("unexpected clients payload from node")
 	}
-	out := map[string]nodeClientState{}
-	for _, c := range payload.Clients {
-		if c.Group == clusterGroup {
-			out[c.Name] = c
+	out := map[uint]nodeClientState{}
+	var legacy map[string][]nodeClientState
+	if full {
+		legacy = make(map[string][]nodeClientState)
+	}
+	for _, c := range clients {
+		if c.Group != clusterGroup { continue }
+		if full && c.Id == 0 { return nil, nil, common.NewError("managed node client has no local ID") }
+		if c.MasterId == nil {
+			return nil, nil, common.NewError("node must support master client IDs before synchronization")
+		}
+		if *c.MasterId == 0 {
+			if full { legacy[c.Name] = append(legacy[c.Name], c) }
+			continue
+		}
+		if _, exists := out[*c.MasterId]; exists { return nil, nil, common.NewError("duplicate master client ID on node") }
+		out[*c.MasterId] = c
+	}
+	return out, legacy, nil
+}
+
+// Existing unbound rows can be attached once by an unambiguous exact name.
+// A renamed/deleted legacy row with no ID cannot be identified safely: do not
+// guess, recreate or delete it. Normal synchronization never calls a name match
+// for a bound row.
+func matchLegacyClients(expected map[uint]map[string]interface{}, actual map[uint]nodeClientState, legacy map[string][]nodeClientState) (map[uint]nodeClientState, bool) {
+	matches := map[uint]nodeClientState{}
+	nameCounts := map[string]int{}
+	boundNames := map[string]bool{}
+	for _, cur := range actual { boundNames[cur.Name] = true }
+	for _, want := range expected { name, _ := want["name"].(string); nameCounts[name]++ }
+	for id, want := range expected {
+		if _, exists := actual[id]; exists { continue }
+		name, _ := want["name"].(string)
+		rows := legacy[name]
+		if !boundNames[name] && nameCounts[name] == 1 && len(rows) == 1 && rows[0].Id != 0 {
+			matches[id] = rows[0]
+			delete(legacy, name)
 		}
 	}
-	return out, nil
+	return matches, len(legacy) != 0
 }
 
-func (s *NodeSyncService) nodeInboundTagMap(node *model.Node, client *http.Client) (map[string]uint, error) {
-	obj, err := s.nodeGet(node, client, "inbounds", nil)
-	if err != nil {
-		return nil, err
+// A node can execute the same scheduled reset before the master's cron tick.
+// Do not send an already-completed boundary back while the master catches up.
+func keepCompletedReset(want map[string]interface{}, cur nodeClientState) {
+	boundary, _ := util.AsInt64(want["nextReset"])
+	days, _ := util.AsInt64(want["resetDays"])
+	monthDay, _ := util.AsInt64(want["resetDayOfMonth"])
+	if boundary <= 0 || !util.AsBool(want["autoReset"]) || util.AsBool(want["delayStart"]) ||
+		cur.AutoReset == nil || !*cur.AutoReset || cur.DelayStart == nil || *cur.DelayStart ||
+		cur.ResetDays == nil || int64(*cur.ResetDays) != days ||
+		cur.ResetDayOfMonth == nil || int64(*cur.ResetDayOfMonth) != monthDay ||
+		cur.NextReset == nil || *cur.NextReset <= boundary ||
+		cur.TrafficResetAt == nil || *cur.TrafficResetAt < boundary*1000 {
+		return
 	}
-	var payload struct {
-		Inbounds []struct {
-			Id  uint   `json:"id"`
-			Tag string `json:"tag"`
-		} `json:"inbounds"`
+	if boundary <= time.Now().Unix() {
+		want["nextReset"] = *cur.NextReset
 	}
-	if err := json.Unmarshal(obj, &payload); err != nil {
-		return nil, common.NewError("unexpected inbounds payload from node")
-	}
-	m := make(map[string]uint, len(payload.Inbounds))
-	for _, ib := range payload.Inbounds {
-		m[ib.Tag] = ib.Id
-	}
-	return m, nil
 }
 
 // clientDiffers compares the master's desired client against the node's current
 // one on the fields we own. Config is compared structurally to avoid whitespace noise.
 func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
+	if id, ok := want["masterId"].(uint); ok && (cur.MasterId == nil || *cur.MasterId != id) { return true }
+	if name, ok := want["name"].(string); ok && name != cur.Name { return true }
 	if util.AsBool(want["enable"]) != cur.Enable {
 		return true
 	}
 	if expiry, _ := util.AsInt64(want["expiry"]); expiry != cur.Expiry {
 		return true
 	}
-	// Compare config only when both sides actually carry one. jsonEqual fails on
-	// a nil operand, so an absent config would report EVERY client as changed on
-	// EVERY round — which is exactly what an older node yields, since its clients
-	// projection has no config column, and what a client saved without a config
-	// yields on either end. The cost of a false "differs" is a re-push per client
-	// per round, each writing a credential-bearing changes row that nothing
-	// prunes, so treat absence as "cannot compare", not as "differs".
-	//
-	// The price of that choice: a node-side config that was CLEARED (someone
-	// edited an @cluster client in the node's own UI) reads as "cannot compare"
-	// too, so the safety net will not repair it — this diff self-heals a changed
-	// config, not a deleted one. Comparing whenever either side has a config
-	// would cover it, at the cost of re-pushing every client every round against
-	// any node too old to return the column.
-	wantConfig, _ := want["config"].(json.RawMessage)
-	if len(wantConfig) > 0 && len(cur.Config) > 0 && !jsonEqual(wantConfig, cur.Config) {
-		return true
+	// MasterId-capable peers return the full config projection. Missing config
+	// on either side is equivalent to JSON null, not an exemption from sync.
+	if wantConfig, ok := want["config"].(json.RawMessage); ok {
+		currentConfig := cur.Config
+		if len(bytes.TrimSpace(wantConfig)) == 0 {
+			wantConfig = json.RawMessage("null")
+		}
+		if len(bytes.TrimSpace(currentConfig)) == 0 {
+			currentConfig = json.RawMessage("null")
+		}
+		if !jsonEqual(wantConfig, currentConfig) {
+			return true
+		}
 	}
 	if !jsonEqual(want["inbounds"], cur.Inbounds) {
 		return true
@@ -723,206 +813,126 @@ func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
 	if cur.LimitIp != nil && int(limitIp) != *cur.LimitIp {
 		return true
 	}
+	if v, ok := util.AsInt64(want["volume"]); ok && cur.Volume != nil && v != *cur.Volume {
+		return true
+	}
+	if v, ok := want["desc"].(string); ok && cur.Desc != nil && v != *cur.Desc {
+		return true
+	}
+	if v, ok := want["remark"].(string); ok && cur.Remark != nil && v != *cur.Remark {
+		return true
+	}
+	if v, ok := want["autoReset"].(bool); ok && cur.AutoReset != nil && v != *cur.AutoReset {
+		return true
+	}
+	if v, ok := want["delayStart"].(bool); ok && cur.DelayStart != nil && v != *cur.DelayStart {
+		return true
+	}
+	if v, ok := util.AsInt64(want["resetDays"]); ok && cur.ResetDays != nil && v != int64(*cur.ResetDays) {
+		return true
+	}
+	if v, ok := util.AsInt64(want["resetDayOfMonth"]); ok && cur.ResetDayOfMonth != nil && v != int64(*cur.ResetDayOfMonth) {
+		return true
+	}
+	if v, ok := util.AsInt64(want["nextReset"]); ok && cur.NextReset != nil && v != *cur.NextReset {
+		return true
+	}
+	// A later reset on the node is not a reason to rewind or reset it again.
+	if v, ok := util.AsInt64(want["trafficResetAt"]); ok && cur.TrafficResetAt != nil && v > *cur.TrafficResetAt {
+		return true
+	}
 	return false
 }
 
-// genNodeReplicaLinks builds the share links for one client on one replica
-// inbound entirely from local state — no round-trip to the node. The replica's
-// out_json (the node-side server/port/TLS snapshot captured at adoption) supplies
-// the transport, and the client's config supplies the per-user credentials.
-//
-// It mirrors util.LinkGenerator but feeds the TLS snapshot in as a per-address
-// block instead of resolving a local Tls record: the replica carries no tls_id
-// (TLS terminates on the node, so adoption drops it), and with tls_id==0
-// LinkGenerator passes addr["tls"] straight through to the per-protocol builders
-// — reproducing exactly the reality/tls params the node itself would emit.
-func genNodeReplicaLinks(replica *model.Inbound, c *model.Client) (links []string) {
-	// Everything below reads a snapshot the node sent: out_json, the address
-	// book, the option map. A compromised or version-skewed node decides the
-	// shape of all three, and this runs on the reconcile -- a cron tick, or a
-	// bare `go` from an API handler. Neither has a recover of its own, so a
-	// panic here takes the process down, and the reconcile that caused it runs
-	// again on the next boot.
-	//
-	// The guard used to sit one call deeper, around util.LinkGenerator alone.
-	// That is why a null address row got past it: the write that panicked was
-	// in the backfill below, not in the generator.
-	defer func() {
-		if r := recover(); r != nil {
-			logger.Warning("reconcile: link generation panicked for ", replica.Tag, ": ", r)
-			links = nil
-		}
-	}()
-	if len(replica.OutJson) == 0 {
-		return nil
-	}
-	var out map[string]interface{}
-	if err := json.Unmarshal(replica.OutJson, &out); err != nil || out == nil {
-		return nil
-	}
-	server, _ := out["server"].(string)
-	if server == "" {
-		return nil
-	}
-
-	base := map[string]interface{}{
-		"server":      server,
-		"server_port": out["server_port"],
-	}
-	// enabled must be a real bool: the per-protocol builders do tls["enabled"].(bool)
-	// unguarded, which would panic on a missing/!bool value.
-	if tls, ok := out["tls"].(map[string]interface{}); ok {
-		if _, isBool := tls["enabled"].(bool); isBool {
-			base["tls"] = tls
-		}
-	}
-
-	// Honour the replica's address book when the node has one, backfilling the
-	// snapshot's server/port/tls onto entries that don't override them.
-	var book []map[string]interface{}
-	if len(replica.Addrs) > 0 {
-		_ = json.Unmarshal(replica.Addrs, &book)
-	}
-	var addrs []map[string]interface{}
-	for _, a := range book {
-		// A row can be null: the book is whatever JSON that node's own panel
-		// stored, and json decodes null into a nil map -- which the backfill
-		// below writes into. That is not a type assertion, so
-		// safeLinkGenerator's recover is one call too deep to catch it, and
-		// the reconcile it runs under has no recover of its own.
-		if a == nil {
-			continue
-		}
-		if _, ok := a["server"]; !ok {
-			a["server"] = base["server"]
-		}
-		if _, ok := a["server_port"]; !ok {
-			a["server_port"] = base["server_port"]
-		}
-		// An address's tls is an override on top of the inbound's, not a
-		// replacement: the panel's own address editor stores only the fields
-		// the operator touched (typically enabled + server_name), and
-		// util.LinkGenerator layers it over the Tls record the same way. Taking
-		// it wholesale here dropped everything it didn't mention -- reality's
-		// public_key/short_id and the utls fingerprint -- so a Reality inbound
-		// came out of the master as a plain tls link (issue #218).
-		if baseTls, ok := base["tls"].(map[string]interface{}); ok {
-			if _, present := a["tls"]; !present {
-				a["tls"] = baseTls
-			} else if addrTls, ok := a["tls"].(map[string]interface{}); ok {
-				merged := make(map[string]interface{}, len(baseTls)+len(addrTls))
-				for k, v := range baseTls {
-					merged[k] = v
-				}
-				for k, v := range addrTls {
-					merged[k] = v
-				}
-				a["tls"] = merged
-			}
-		}
-		addrs = append(addrs, a)
-	}
-	if len(addrs) == 0 {
-		addrs = []map[string]interface{}{base}
-	}
-
-	synthetic := *replica
-	synthetic.TlsId = 0
-	synthetic.Tls = nil
-	synthetic.Addrs, _ = json.Marshal(addrs)
-
-	return util.LinkGenerator(c.Config, &synthetic, server, c.Remark)
-}
-
-// refreshReplicas re-pulls the node's own definition of every inbound this
-// panel has adopted and rewrites the replica row when it moved. Adoption stores
-// a snapshot (buildReplicaInbound) and nothing used to refresh it, so a port,
-// TLS or transport change made on the node reached neither the inbounds list
-// nor -- the half users actually feel -- the "[node] " links refreshNodeLinks
-// regenerates from out_json (issue #196). It therefore has to run BEFORE that
-// refresh, or the links would be rebuilt from the snapshot it just replaced.
-// It reports whether it wrote anything, so the caller can regenerate the links
-// without waiting for a client push that may never succeed.
-//
-// Keyed by tag, the identity the rest of reconcile already uses. A replica whose
-// tag is absent from the node is left alone rather than deleted: that row is what
-// every client's inbounds array points at, and dropping it would unassign them
-// all -- from a node that may simply have renamed the tag.
-//
-// Failures only warn. The stale snapshot is what this panel served until now, so
-// keeping it beats refusing to push clients over a node that answered oddly.
-func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client, tagToId map[string]uint) bool {
+// refreshReplicas copies settings for the stored (node_id, remote_id) only.
+// Missing or unbound inbounds keep their row, enable state, assignments and links.
+// A different remote ID is never adopted automatically, even with the same tag.
+// Individual invalid snapshots do not prevent other valid updates.
+func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client, inv nodeInventory) (bool, error) {
+	touched := false
 	db := database.GetDB()
-
 	var replicas []model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", node.Id).Find(&replicas).Error; err != nil {
-		logger.Warning("reconcile: load replicas for refresh: ", err)
-		return false
+		return false, err
 	}
-	byTag := make(map[string]*model.Inbound, len(replicas))
-	ids := make([]string, 0, len(replicas))
+	defer func() {
+		if touched {
+			SetLastUpdate(time.Now().Unix())
+		}
+	}()
+	matched := matchReplicas(replicas, inv)
+	byRemote := make(map[uint]*model.Inbound, len(matched))
+	ids := make([]string, 0, len(matched))
 	for i := range replicas {
 		r := &replicas[i]
-		remoteId, ok := tagToId[r.Tag]
+		ib, ok := matched[r.Id]
 		if !ok {
 			continue
 		}
-		byTag[r.Tag] = r
-		ids = append(ids, strconv.FormatUint(uint64(remoteId), 10))
+		byRemote[ib.Id] = r
+		ids = append(ids, strconv.FormatUint(uint64(ib.Id), 10))
 	}
 	if len(ids) == 0 {
-		return false
+		return touched, nil
 	}
-
-	// Same two stock apiv2 endpoints AdoptInbounds uses, for the same reason: the
-	// inbounds LIST projection drops out_json/addrs, so the full panel shape has
-	// to be re-fetched by node-local id.
 	obj, err := s.nodeGet(node, client, "inbounds", url.Values{"id": {strings.Join(ids, ",")}})
 	if err != nil {
-		logger.Warning("reconcile: fetch inbounds from node ", node.Name, " for refresh: ", err)
-		return false
+		return touched, err
 	}
 	var payload struct {
 		Inbounds []json.RawMessage `json:"inbounds"`
 	}
 	if err := json.Unmarshal(obj, &payload); err != nil {
-		logger.Warning("reconcile: unexpected inbounds payload from node ", node.Name)
-		return false
+		return touched, common.NewError("unexpected inbounds payload from node")
 	}
-
-	touched := false
+	seen := make(map[uint]bool, len(byRemote))
 	for _, raw := range payload.Inbounds {
 		fresh, err := buildReplicaInbound(raw, node.Id)
 		if err != nil {
-			logger.Warning("reconcile: parse inbound from node ", node.Name, ": ", err)
+			logger.Warning("reconcile: node ", node.Name, ": unreadable inbound snapshot: ", err)
 			continue
 		}
-		cur, ok := byTag[fresh.Tag]
-		if !ok {
+		if fresh.RemoteId == nil {
+			logger.Warning("reconcile: node ", node.Name, ": snapshot of ", fresh.Tag, " has no id")
 			continue
 		}
-		// Byte equality is sound here, not a shortcut: both sides are the output
-		// of buildReplicaInbound's MarshalIndent over a decoded map, and Go sorts
-		// map keys, so identical node state re-encodes to identical bytes. It also
-		// gets nil == nil right, which jsonEqual (Unmarshal on empty input) does not.
-		if fresh.Type == cur.Type &&
-			fresh.Enable == cur.Enable &&
-			bytes.Equal(fresh.Options, cur.Options) &&
-			bytes.Equal(fresh.OutJson, cur.OutJson) &&
-			bytes.Equal(fresh.Addrs, cur.Addrs) {
+		remoteID := *fresh.RemoteId
+		cur := byRemote[remoteID]
+		if cur == nil || seen[remoteID] {
+			continue
+		}
+		seen[remoteID] = true
+		// The list and this fetch are two requests: an inbound renamed or
+		// retyped between them is picked up on the next round, not guessed at.
+		if want := matched[cur.Id]; want.Tag != fresh.Tag || want.Type != fresh.Type {
+			logger.Warning("reconcile: node ", node.Name, ": inbound ", remoteID, " changed during the refresh; left for the next round")
+			continue
+		}
+		if cur.RemoteId != nil && *cur.RemoteId == remoteID && cur.Tag == fresh.Tag && fresh.Type == cur.Type && fresh.Enable == cur.Enable &&
+			bytes.Equal(fresh.Options, cur.Options) && bytes.Equal(fresh.OutJson, cur.OutJson) && bytes.Equal(fresh.Addrs, cur.Addrs) {
 			continue
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
-			// Column map, not Save: tls_id and node_id are this panel's to keep
-			// (adoption drops the node's tls_id on purpose) and must not be
-			// rewritten from the node's shape.
-			if err := tx.Model(model.Inbound{}).Where("id = ?", cur.Id).Updates(map[string]interface{}{
-				"type":     fresh.Type,
-				"enable":   fresh.Enable,
-				"options":  fresh.Options,
-				"out_json": fresh.OutJson,
-				"addrs":    fresh.Addrs,
-			}).Error; err != nil {
+			// Preserve the local row ID and all assignments. A tag collision
+			// rolls back this snapshot rather than overwriting another inbound.
+			res := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ? AND remote_id = ?", cur.Id, node.Id, remoteID).Updates(map[string]interface{}{
+				"tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
+				"options": fresh.Options, "out_json": fresh.OutJson, "addrs": fresh.Addrs,
+			})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return common.NewErrorf("replica %q changed during refresh", cur.Tag)
+			}
+			if cur.Tag != fresh.Tag {
+				// Reuse the ordinary rename path for local client detour references.
+				if err := renameClientDetours(tx, cur.Id, cur.Tag, fresh.Tag); err != nil {
+					return err
+				}
+			}
+			fresh.Id = cur.Id
+			if err := (&ClientService{}).UpdateLinksByInboundChange(tx, &[]model.Inbound{*fresh}, "", cur.Tag); err != nil {
 				return err
 			}
 			return tx.Create(&model.Changes{
@@ -930,126 +940,12 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 				Obj: json.RawMessage(mustJSON(map[string]interface{}{"tag": fresh.Tag, "node": node.Name})),
 			}).Error
 		}); err != nil {
-			logger.Warning("reconcile: refresh replica ", fresh.Tag, ": ", err)
+			logger.Warning("reconcile: node ", node.Name, ": refresh replica ", cur.Tag, " as ", fresh.Tag, ": ", err)
 			continue
 		}
 		touched = true
 	}
-
-	if touched {
-		SetLastUpdate(time.Now().Unix())
-	}
-	return touched
-}
-
-// refreshNodeLinks re-derives the "[node] " external links for every master
-// client from this node's replica inbounds and folds them into client.Links,
-// replacing any previous entries under the same "[node] " prefix (idempotent).
-// A client that no longer references the node has its stale prefix links stripped.
-// Writes (and the resulting Changes row / LastUpdate bump) happen only when a
-// client's links actually change, so the heartbeat/hourly reconcile doesn't churn.
-// The existing subscription output then serves the external entries with no extra work.
-func (s *NodeSyncService) refreshNodeLinks(node *model.Node) {
-	refreshLinksMu.Lock()
-	defer refreshLinksMu.Unlock()
-
-	db := database.GetDB()
-
-	var replicas []model.Inbound
-	if err := db.Model(model.Inbound{}).Where("node_id = ?", node.Id).Find(&replicas).Error; err != nil {
-		logger.Warning("reconcile: load replicas for link refresh: ", err)
-		return
-	}
-	replicaById := make(map[uint]*model.Inbound, len(replicas))
-	for i := range replicas {
-		replicaById[replicas[i].Id] = &replicas[i]
-	}
-
-	var clients []model.Client
-	if err := db.Model(model.Client{}).Find(&clients).Error; err != nil {
-		logger.Warning("reconcile: load clients for link refresh: ", err)
-		return
-	}
-
-	prefix := nodeLinkPrefix(node.Name)
-	remarkPrefix := (&SettingService{}).SubRemarkPrefix(db)
-	touched := false
-
-	for i := range clients {
-		c := &clients[i]
-
-		var ids []uint
-		_ = json.Unmarshal(c.Inbounds, &ids)
-		var desired []map[string]string
-		for _, id := range ids {
-			rep, ok := replicaById[id]
-			// Switched off on its node: not running there, so no link here
-			// either, and the ones served before are stripped below. Gated
-			// here, on the stored row, rather than in genNodeReplicaLinks,
-			// where every Inbound literal -- enable false at its zero value --
-			// would read as switched off.
-			if !ok || !rep.Enable {
-				continue
-			}
-			linkClient := *c
-			linkClient.Remark = linkRemark(remarkPrefix, c.Remark)
-			for _, uri := range genNodeReplicaLinks(rep, &linkClient) {
-				desired = append(desired, map[string]string{
-					"remark": prefix + rep.Tag,
-					"type":   "external",
-					"uri":    uri,
-				})
-			}
-		}
-
-		var existing []map[string]string
-		_ = json.Unmarshal(c.Links, &existing)
-		hadPrefix := false
-		kept := make([]map[string]string, 0, len(existing))
-		for _, l := range existing {
-			// Only our own external entries: a LOCAL inbound whose tag happens to
-			// start with this node's prefix generates a link with the same remark,
-			// and stripping it here would drop it from the subscription until an
-			// unrelated client save regenerated it.
-			if l["type"] != "local" && strings.HasPrefix(l["remark"], prefix) {
-				hadPrefix = true
-				continue
-			}
-			kept = append(kept, l)
-		}
-		// Nothing to add and nothing to strip: leave clients unrelated to this
-		// node untouched (and don't rewrite a null Links into "[]").
-		if len(desired) == 0 && !hadPrefix {
-			continue
-		}
-
-		merged := append(kept, desired...)
-		newLinks, err := json.MarshalIndent(merged, "", "  ")
-		if err != nil {
-			continue
-		}
-		if jsonEqual(c.Links, newLinks) {
-			continue // node links unchanged
-		}
-
-		if err := db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(model.Client{}).Where("id = ?", c.Id).Update("links", newLinks).Error; err != nil {
-				return err
-			}
-			return tx.Create(&model.Changes{
-				DateTime: time.Now().Unix(), Actor: "NodeSync", Key: "clients", Action: "edit",
-				Obj: json.RawMessage(mustJSON(map[string]interface{}{"name": c.Name, "node": node.Name})),
-			}).Error
-		}); err != nil {
-			logger.Warning("reconcile: refresh links for ", c.Name, ": ", err)
-			continue
-		}
-		touched = true
-	}
-
-	if touched {
-		SetLastUpdate(time.Now().Unix())
-	}
+	return touched, nil
 }
 
 // ---------- dirty tracking / triggers ----------
@@ -1063,60 +959,58 @@ func (s *NodeSyncService) MarkAllDirty() {
 	}
 }
 
-// ReconcileDirtyOnline reconciles every enabled node that is online and dirty.
-// Called by the heartbeat so offline-period edits converge once a node returns.
+// Poll publishes node health and schedules pending reconciliations. Remote
+// writes still go through Reconcile and its per-node single-flight/backoff.
+func (s *NodeSyncService) Poll() {
+	s.RefreshAll()
+	HubPushNodesStatus()
+	s.ReconcileDirtyOnline()
+}
+
+// ReconcileDirtyOnline is the fast catch-up path. A slow push must not delay
+// the next health probe, so pending nodes run independently of the probe.
 func (s *NodeSyncService) ReconcileDirtyOnline() {
+	s.reconcileOnline(true)
+}
+
+// ReconcileAllOnline also checks clean nodes for direct node-side edits.
+func (s *NodeSyncService) ReconcileAllOnline() {
+	s.reconcileOnline(false)
+}
+
+func (s *NodeSyncService) reconcileOnline(dirtyOnly bool) {
 	var nodes []model.Node
-	// Select("id"): only the id is used, and a full Find would hydrate every
-	// node's Baselines blob and Token on each trigger.
-	if err := database.GetDB().Model(model.Node{}).Select("id").Where("enable = ? AND dirty = ?", true, true).Find(&nodes).Error; err != nil {
+	q := database.GetDB().Model(model.Node{}).Select("id").Where("enable = ?", true)
+	if dirtyOnly {
+		q = q.Where("dirty = ?", true)
+	}
+	if err := q.Find(&nodes).Error; err != nil {
+		logger.Warning("nodes: list for reconcile: ", err)
 		return
 	}
 	statuses := s.GetStatuses()
-	for i := range nodes {
-		st, ok := statuses[nodes[i].Id]
-		if !ok || st.State != "online" {
+	for _, node := range nodes {
+		if st, ok := statuses[node.Id]; !ok || st.State != "online" {
 			continue
 		}
-		id := nodes[i].Id
-		go func() {
-			if err := s.Reconcile(id); err != nil {
-				logger.Warning("nodes: background reconcile failed: ", err)
-			}
-		}()
+		if dirtyOnly {
+			go s.reconcileBackground(node.Id)
+		} else {
+			s.reconcileBackground(node.Id)
+		}
 	}
 }
 
-// ReconcileAllOnline reconciles all online nodes regardless of dirty flag —
-// the hourly safety net that repairs silent node-side drift.
-func (s *NodeSyncService) ReconcileAllOnline() {
-	var nodes []model.Node
-	if err := database.GetDB().Model(model.Node{}).Select("id").Where("enable = ?", true).Find(&nodes).Error; err != nil {
-		return
-	}
-	statuses := s.GetStatuses()
-	for i := range nodes {
-		st, ok := statuses[nodes[i].Id]
-		if !ok || st.State != "online" {
-			continue
-		}
-		if err := s.Reconcile(nodes[i].Id); err != nil {
-			logger.Warning("nodes: safety-net reconcile failed: ", err)
-		}
+func (s *NodeSyncService) reconcileBackground(id uint) {
+	if err := s.Reconcile(id); err != nil {
+		logger.Warning("nodes: background reconcile failed: ", err)
 	}
 }
 
 // ---------- traffic collection ----------
 
-type trafficBaseline struct {
-	Up   int64 `json:"up"`
-	Down int64 `json:"down"`
-}
-
-// CollectTraffic pulls each online node's @cluster client counters and folds
-// the delta since the last collection into the master's per-client totals.
-// The node's clients.up/down are cumulative; a per-(node,client) baseline turns
-// them into deltas, resetting the baseline when the node's counter drops (reset).
+// CollectTraffic replaces each online node's last successful counters.
+// The existing client up/down columns remain the sum used by quota, API and UI.
 func (s *NodeSyncService) CollectTraffic() {
 	var nodes []model.Node
 	if err := database.GetDB().Model(model.Node{}).Where("enable = ?", true).Find(&nodes).Error; err != nil {
@@ -1138,72 +1032,140 @@ func (s *NodeSyncService) CollectTraffic() {
 func (s *NodeSyncService) collectNodeTraffic(node *model.Node) error {
 	client := nodePushClient(node)
 	defer closeIdle(client)
-	current, err := s.actualClusterClients(node, client)
+	current, _, err := s.actualClusterClients(node, client, false)
 	if err != nil {
 		return err
 	}
 
-	// existing baseline
-	baseline := map[string]trafficBaseline{}
-	if node.Baselines != nil {
-		json.Unmarshal(node.Baselines, &baseline)
-	}
-
-	// master client names (only fold traffic for clients we actually own)
-	masterNames := map[string]bool{}
-	var names []string
-	db := database.GetDB()
-	db.Model(model.Client{}).Pluck("name", &names)
-	for _, n := range names {
-		masterNames[n] = true
-	}
-
-	newBaseline := map[string]trafficBaseline{}
-	type delta struct{ up, down int64 }
-	deltas := map[string]delta{}
-	for name, cur := range current {
-		curUp := clientUp(cur)
-		curDown := clientDown(cur)
-		newBaseline[name] = trafficBaseline{Up: curUp, Down: curDown}
-		if !masterNames[name] {
-			continue
-		}
-		base := baseline[name]
-		du := curUp - base.Up
-		if du < 0 { // node counter reset — rebase
-			du = curUp
-		}
-		dd := curDown - base.Down
-		if dd < 0 {
-			dd = curDown
-		}
-		if du > 0 || dd > 0 {
-			deltas[name] = delta{du, dd}
-		}
-	}
-
-	baselineJSON, err := json.Marshal(newBaseline)
-	if err != nil {
-		return err
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		for name, d := range deltas {
-			if err := tx.Model(model.Client{}).Where("name = ?", name).
-				Updates(map[string]interface{}{
-					"up":   gorm.Expr("up + ?", d.up),
-					"down": gorm.Expr("down + ?", d.down),
-				}).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Model(model.Node{}).Where("id = ?", node.Id).Update("baselines", baselineJSON).Error
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		return replaceNodeTraffic(tx, node.Id, current, false)
 	})
 }
 
-// nodeClientState only carries name/enable/config/inbounds/expiry/group/links;
-// up/down come from a second projection of the same clients GET payload.
-func clientUp(c nodeClientState) int64   { return c.Up }
-func clientDown(c nodeClientState) int64 { return c.Down }
+// Read the existing cache, not another statistics store. A damaged snapshot
+// cannot be used to calculate a replacement; other nodes can still be polled.
+func readTrafficSnapshot(raw json.RawMessage) (map[uint]model.NodeTrafficCounter, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) { return map[uint]model.NodeTrafficCounter{}, nil }
+	var snapshot model.NodeTrafficSnapshots
+	if err := json.Unmarshal(raw, &snapshot); err != nil { return nil, err }
+	if snapshot.ByID == nil { return nil, common.NewError("unmigrated node traffic cache") }
+	return snapshot.ByID, nil
+}
+
+func writeTrafficSnapshot(tx *gorm.DB, id uint, snapshot map[uint]model.NodeTrafficCounter) error {
+	raw, err := json.Marshal(model.NodeTrafficSnapshots{ByID: snapshot})
+	if err != nil { return err }
+	return tx.Model(model.Node{}).Where("id = ?", id).UpdateColumn("baselines", raw).Error
+}
+
+// Rebuild the public total from the local share and the latest node snapshots.
+// Local stats already add their bytes to up/down. Removing the previous sum of
+// snapshots recovers that local share without another column or counter.
+// For databases produced by the old delta collector, historic attribution may
+// be unknowable after a prior reset; do not derive negative local traffic.
+func replaceNodeTraffic(tx *gorm.DB, id uint, current map[uint]nodeClientState, removing bool) error {
+	var nodes []model.Node
+	if err := tx.Select("id", "enable", "baselines").Find(&nodes).Error; err != nil {
+		return err
+	}
+	oldSum := map[uint]model.NodeTrafficCounter{}
+	var old map[uint]model.NodeTrafficCounter
+	for _, n := range nodes {
+		if n.Id == id && !removing && !n.Enable {
+			return nil
+		}
+		snapshot, err := readTrafficSnapshot(n.Baselines)
+		if err != nil {
+			if n.Id == id {
+				if removing {
+					// An unreadable historical contribution cannot be reconstructed.
+					// Do not prevent an explicit administrator deletion.
+					return nil
+				}
+				return err
+			}
+			continue
+		}
+		if n.Id == id {
+			old = snapshot
+		}
+		for clientID, v := range snapshot {
+			sum := oldSum[clientID]
+			sum.Up += v.Up
+			sum.Down += v.Down
+			oldSum[clientID] = sum
+		}
+	}
+	if old == nil {
+		// Deleted while the request was in flight: nothing to write.
+		return nil
+	}
+	var clients []model.Client
+	if err := tx.Select("id", "up", "down", "traffic_reset_at").Find(&clients).Error; err != nil {
+		return err
+	}
+	changed := false
+	for _, c := range clients {
+		prev, existed := old[c.Id]
+		var next model.NodeTrafficCounter
+		if removing {
+			if !existed {
+				continue
+			}
+		} else {
+			cur, ok := current[c.Id]
+			if !ok || cur.Up == nil || cur.Down == nil || *cur.Up < 0 || *cur.Down < 0 {
+				continue
+			}
+			// Existing reset synchronization must finish before old counters
+			// can be accepted again. An offline node leaves the zero intact.
+			if c.TrafficResetAt > 0 && (cur.TrafficResetAt == nil || *cur.TrafficResetAt < c.TrafficResetAt) {
+				continue
+			}
+			next = model.NodeTrafficCounter{Up: *cur.Up, Down: *cur.Down}
+			if existed && prev == next {
+				continue
+			}
+		}
+		sum := oldSum[c.Id]
+		localUp := max(int64(0), c.Up-sum.Up)
+		localDown := max(int64(0), c.Down-sum.Down)
+		// Set the absolute sum, including downward changes and zeroes.
+		up := localUp + (sum.Up - prev.Up) + next.Up
+		down := localDown + (sum.Down - prev.Down) + next.Down
+		if c.Up != up || c.Down != down {
+			if err := tx.Model(&c).UpdateColumns(map[string]interface{}{"up": up, "down": down}).Error; err != nil {
+				return err
+			}
+		}
+		old[c.Id] = next
+		changed = true
+	}
+	if removing || !changed {
+		return nil
+	}
+	return writeTrafficSnapshot(tx, id, old)
+}
+
+// Clear counters in the existing reset/delete transaction, keyed by ID.
+// Renaming a client requires no cache rewrite at all.
+func clearTrafficSnapshots(tx *gorm.DB, ids []uint) error {
+	if len(ids) == 0 { return nil }
+	var nodes []model.Node
+	if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil { return err }
+	for _, n := range nodes {
+		snapshot, err := readTrafficSnapshot(n.Baselines)
+		if err != nil { continue }
+		changed := false
+		for _, id := range ids {
+			if _, ok := snapshot[id]; ok { delete(snapshot, id); changed = true }
+		}
+		if changed {
+			if err := writeTrafficSnapshot(tx, n.Id, snapshot); err != nil { return err }
+		}
+	}
+	return nil
+}
 
 // ---------- helpers ----------
 
@@ -1277,27 +1239,10 @@ func jsonEqual(a interface{}, b json.RawMessage) bool {
 	if err := json.Unmarshal(b, &bv); err != nil {
 		return false
 	}
-	am, _ := json.Marshal(canonical(av))
-	bm, _ := json.Marshal(canonical(bv))
-	return string(am) == string(bm)
-}
-
-// canonical recursively normalises maps so Marshal is order-stable.
-func canonical(v interface{}) interface{} {
-	switch t := v.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(t))
-		for k, val := range t {
-			out[k] = canonical(val)
-		}
-		return out
-	case []interface{}:
-		for i := range t {
-			t[i] = canonical(t[i])
-		}
-		return t
-	}
-	return v
+	// encoding/json already sorts map keys, including nested maps.
+	am, _ := json.Marshal(av)
+	bm, _ := json.Marshal(bv)
+	return bytes.Equal(am, bm)
 }
 
 func mustJSON(v interface{}) []byte {

@@ -216,6 +216,12 @@ func InitDB(dbPath string) error {
 	if err := backfillMieruClientConfig(); err != nil {
 		log.Printf("clients: mieru credentials not backfilled: %v", err)
 	}
+	if err := migrateReplicaLinks(); err != nil {
+		log.Printf("nodes: replica links migration deferred: %v", err)
+	}
+	if err := migrateNodeTrafficIDs(); err != nil {
+		log.Printf("nodes: traffic ID migration deferred: %v", err)
+	}
 	// The two deprecations that cannot be migrated without changing how names
 	// resolve are reported for the operator instead; see migrateSingBox114.
 	reportSingBox114Manual()
@@ -224,6 +230,48 @@ func InitDB(dbPath string) error {
 	reportUnreadableClients()
 
 	return nil
+}
+
+// Upgrade only the old name-keyed cache in the existing Baselines column.
+// A name is never used for identity during ordinary traffic collection.
+func migrateNodeTrafficIDs() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var nodes []model.Node
+		if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil { return err }
+		if len(nodes) == 0 { return nil }
+		var clients []model.Client
+		if err := tx.Select("id", "name").Find(&clients).Error; err != nil { return err }
+		ids := map[string]uint{}
+		for _, c := range clients {
+			if _, exists := ids[c.Name]; exists { ids[c.Name] = 0 } else { ids[c.Name] = c.Id }
+		}
+		for _, n := range nodes {
+			if len(n.Baselines) == 0 { continue }
+			var current model.NodeTrafficSnapshots
+			if json.Unmarshal(n.Baselines, &current) == nil && current.ByID != nil { continue }
+			var old map[string]model.NodeTrafficCounter
+			if err := json.Unmarshal(n.Baselines, &old); err != nil {
+				log.Printf("nodes: unreadable traffic cache for node %d: %v", n.Id, err)
+				continue
+			}
+			current.ByID = map[uint]model.NodeTrafficCounter{}
+			ambiguous := false
+			for name, v := range old {
+				if id, ok := ids[name]; ok {
+					if id == 0 { ambiguous = true; break }
+					current.ByID[id] = v
+				}
+			}
+			if ambiguous {
+				log.Printf("nodes: traffic ID migration for node %d requires unique existing client names", n.Id)
+				continue
+			}
+			raw, err := json.Marshal(current)
+			if err != nil { return err }
+			if err := tx.Model(&n).UpdateColumn("baselines", raw).Error; err != nil { return err }
+		}
+		return nil
+	})
 }
 
 // dedupStats merges traffic for duplicate groups of (resource, tag, date_time, direction)

@@ -11,12 +11,12 @@
       />
       <label
         v-for="ib in inbounds"
-        :key="ib.tag"
+        :key="ib.id"
         class="imp-row"
         :class="{ disabled: ib.adopted }"
-        @click.prevent="!ib.adopted && toggle(ib.tag)"
+        @click.prevent="!ib.adopted && toggle(ib.id)"
       >
-        <Check :checked="selected.has(ib.tag)" />
+        <Check :checked="selected.has(ib.id)" />
         <div style="flex: 1; min-width: 0;">
           <div class="imp-tag">{{ ib.tag }}</div>
           <div class="imp-type">{{ ib.type }}</div>
@@ -62,7 +62,7 @@ const emit = defineEmits<{ close: [] }>()
 interface RemoteInbound { id: number; type: string; tag: string; adopted: boolean; takesUsers?: boolean }
 
 const inbounds = ref<RemoteInbound[]>([])
-const selected = ref<Set<string>>(new Set())
+const selected = ref<Set<number>>(new Set())
 const loading = ref(false)
 const importing = ref(false)
 // The same clients picker the inbound drawer shows for a new inbound, over the
@@ -72,11 +72,11 @@ const eligible = computed(() => bindableClients(Data().clients ?? []))
 // Only offered when something selected can carry users. takesUsers is the
 // backend's nodeInboundTakesUsers, the same test adoption binds by.
 const assignable = computed(() =>
-  inbounds.value.some((ib) => selected.value.has(ib.tag) && ib.takesUsers))
+  inbounds.value.some((ib) => selected.value.has(ib.id) && ib.takesUsers))
 
-const toggle = (tag: string) => {
+const toggle = (id: number) => {
   const next = new Set(selected.value)
-  next.has(tag) ? next.delete(tag) : next.add(tag)
+  next.has(id) ? next.delete(id) : next.add(id)
   selected.value = next
 }
 
@@ -94,7 +94,7 @@ const doImport = async () => {
   importing.value = true
   const msg = await HttpUtils.post('api/adoptInbounds', {
     id: props.nodeId,
-    tags: JSON.stringify([...selected.value]),
+    inboundIds: JSON.stringify([...selected.value]),
     initUsers: assignable.value ? resolveInitUsers(eligible.value, initUsers.value).join(',') : '',
   })
   importing.value = false
