@@ -217,7 +217,7 @@ func InitDB(dbPath string) error {
 		log.Printf("clients: mieru credentials not backfilled: %v", err)
 	}
 	if err := migrateReplicaLinks(); err != nil {
-		return err
+		log.Printf("nodes: replica links migration deferred: %v", err)
 	}
 	// The two deprecations that cannot be migrated without changing how names
 	// resolve are reported for the operator instead; see migrateSingBox114.

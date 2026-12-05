@@ -200,8 +200,8 @@ type Node struct {
 	// node yet; the heartbeat retriggers Reconcile while it is set.
 	Dirty    bool  `json:"dirty" gorm:"default:false;not null"`
 	LastSync int64 `json:"lastSync" gorm:"default:0;not null"`
-	// Baselines holds the per-client traffic counters seen on the node at the
-	// last collection: map[clientName]{up,down}. Single writer (traffic job),
-	// one row UPDATE per node per cycle.
+	// Baselines holds the last successful per-client traffic snapshots for
+	// this node: map[clientName]{up,down}. Replaced on collection, cleared
+	// by the existing client reset, and removed with the node.
 	Baselines json.RawMessage `json:"-"`
 }

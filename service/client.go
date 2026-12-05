@@ -65,7 +65,7 @@ func (s *ClientService) GetAll() (*[]model.Client, error) {
 // The three reset columns are there for the list to show when the next reset
 // lands. They are read-only on this shape: the bulk edit submits these rows,
 // and findInboundsChanges restores every reset column from the stored row.
-const clientListColumns = "`id`, `enable`, `name`, `desc`, `group`, `remark`, `inbounds`, `up`, `down`, `volume`, `expiry`, `created_at`, `online_at`, `limit_ip`, `auto_reset`, `delay_start`, `next_reset`"
+const clientListColumns = "`id`, `enable`, `name`, `desc`, `group`, `remark`, `inbounds`, `up`, `down`, `volume`, `expiry`, `created_at`, `online_at`, `limit_ip`, `auto_reset`, `delay_start`, `next_reset`, `traffic_reset_at`"
 
 // GetAllWithConfig adds config for the cluster reconcile diff only: clientDiffers
 // compares it, and an absent key reads as "always different", which would re-push
@@ -74,7 +74,7 @@ func (s *ClientService) GetAllWithConfig() (*[]model.Client, error) {
 	db := database.GetDB()
 	var clients []model.Client
 	err := db.Model(model.Client{}).
-		Select(clientListColumns + ", `config`, `reset_days`, `reset_day_of_month`, `traffic_reset_at`").
+		Select(clientListColumns + ", `config`, `reset_days`, `reset_day_of_month`").
 		Scan(&clients).Error
 	if err != nil {
 		return nil, err
@@ -222,6 +222,17 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
+		if stored != nil {
+			if client.TrafficResetAt > stored.TrafficResetAt {
+				if err = rewriteTrafficSnapshots(tx, map[string]string{stored.Name: "", client.Name: ""}); err != nil {
+					return nil, err
+				}
+			} else if stored.Name != client.Name {
+				if err = rewriteTrafficSnapshots(tx, map[string]string{stored.Name: client.Name}); err != nil {
+					return nil, err
+				}
+			}
+		}
 		// After the write: on a create the id is assigned by the insert.
 		savedIds = []uint{client.Id}
 	case "addbulk":
@@ -358,6 +369,15 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
+		trafficRenames := map[string]string{}
+		for _, client := range clients {
+			if old := oldNameById[client.Id]; old != "" && old != client.Name {
+				trafficRenames[old] = client.Name
+			}
+		}
+		if err = rewriteTrafficSnapshots(tx, trafficRenames); err != nil {
+			return nil, err
+		}
 		savedIds = clientIds(clients)
 	case "resetpolicy":
 		// The reset schedule for a selection of clients, in one statement.
@@ -461,18 +481,23 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
+		trafficNames := map[string]string{}
 		for _, id := range ids {
 			var client model.Client
 			err = tx.Where("id = ?", id).First(&client).Error
 			if err != nil {
 				return nil, err
 			}
+			trafficNames[client.Name] = ""
 			var clientInbounds []uint
 			err = json.Unmarshal(client.Inbounds, &clientInbounds)
 			if err != nil {
 				return nil, err
 			}
 			inboundIds = common.UnionUintArray(inboundIds, clientInbounds)
+		}
+		if err = rewriteTrafficSnapshots(tx, trafficNames); err != nil {
+			return nil, err
 		}
 		err = tx.Where("id in ?", ids).Delete(model.Client{}).Error
 		if err != nil {
@@ -492,6 +517,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		}
 		err = json.Unmarshal(client.Inbounds, &inboundIds)
 		if err != nil {
+			return nil, err
+		}
+		if err = rewriteTrafficSnapshots(tx, map[string]string{client.Name: ""}); err != nil {
 			return nil, err
 		}
 		err = tx.Where("id = ?", id).Delete(model.Client{}).Error
@@ -587,7 +615,7 @@ func (s *ClientService) ensureNameAvailable(tx *gorm.DB, name string, excludeId 
 // watching their own usage through the bot.
 func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.Client) error {
 	var existing model.Client
-	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id").
+	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id", "traffic_reset_at").
 		Where("id = ?", client.Id).First(&existing).Error
 	if err != nil {
 		// ErrRecordNotFound included, deliberately: failing open here would write
@@ -600,6 +628,7 @@ func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.C
 	client.Up, client.Down = existing.Up, existing.Down
 	client.TotalUp, client.TotalDown = existing.TotalUp, existing.TotalDown
 	client.TgId = existing.TgId
+	client.TrafficResetAt = existing.TrafficResetAt
 	return nil
 }
 
@@ -1530,6 +1559,13 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 			inboundIds = common.UnionUintArray(inboundIds, clientInboundIds)
 		}
 	}
+	trafficNames := map[string]string{}
+	for _, client := range resetClients {
+		trafficNames[client.Name] = ""
+	}
+	if err = rewriteTrafficSnapshots(tx, trafficNames); err != nil {
+		return nil, nil, false, err
+	}
 	allClients = append(allClients, resetClients...)
 
 	// Save clients
@@ -1621,6 +1657,9 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		stamp := time.Now().UnixMilli()
 		if err := tx.Model(model.Client{}).Where("COALESCE(`group`, '') <> ?", clusterGroup).
 			UpdateColumn("traffic_reset_at", gorm.Expr("CASE WHEN traffic_reset_at >= ? THEN traffic_reset_at + 1 ELSE ? END", stamp, stamp)).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(model.Node{}).Where("1 = 1").UpdateColumn("baselines", []byte("{}")).Error; err != nil {
 			return err
 		}
 		// Even when nothing needed resetting: the boundary still has to move.

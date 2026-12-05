@@ -466,8 +466,8 @@ type nodeClientState struct {
 	Expiry   int64           `json:"expiry"`
 	Group    string          `json:"group"`
 	Links    json.RawMessage `json:"links"`
-	Up       int64           `json:"up"`
-	Down     int64           `json:"down"`
+	Up       *int64          `json:"up"`
+	Down     *int64          `json:"down"`
 	// Pointer so "the node is too old to have the column" stays distinct from
 	// "the node really has no limit": read as 0, a limited client would differ
 	// on every round forever, re-pushed each time into an unpruned changes row.
@@ -993,10 +993,8 @@ type trafficBaseline struct {
 	Down int64 `json:"down"`
 }
 
-// CollectTraffic pulls each online node's @cluster client counters and folds
-// the delta since the last collection into the master's per-client totals.
-// The node's clients.up/down are cumulative; a per-(node,client) baseline turns
-// them into deltas, resetting the baseline when the node's counter drops (reset).
+// CollectTraffic replaces each online node's last successful counters.
+// The existing client up/down columns remain the sum used by quota, API and UI.
 func (s *NodeSyncService) CollectTraffic() {
 	var nodes []model.Node
 	if err := database.GetDB().Model(model.Node{}).Where("enable = ?", true).Find(&nodes).Error; err != nil {
@@ -1023,64 +1021,158 @@ func (s *NodeSyncService) collectNodeTraffic(node *model.Node) error {
 		return err
 	}
 
-	// existing baseline
-	baseline := map[string]trafficBaseline{}
-	if len(node.Baselines) > 0 {
-		if err := json.Unmarshal(node.Baselines, &baseline); err != nil {
-			return err
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		return replaceNodeTraffic(tx, node.Id, current, false)
+	})
+}
+
+// Read the existing cache, not another statistics store. A damaged snapshot
+// cannot be used to calculate a replacement; other nodes can still be polled.
+func readTrafficSnapshot(raw json.RawMessage) (map[string]trafficBaseline, error) {
+	out := map[string]trafficBaseline{}
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
 		}
 	}
+	if out == nil {
+		out = map[string]trafficBaseline{}
+	}
+	return out, nil
+}
 
-	// master client names (only fold traffic for clients we actually own)
-	masterNames := map[string]bool{}
-	var names []string
-	db := database.GetDB()
-	if err := db.Model(model.Client{}).Pluck("name", &names).Error; err != nil {
+// Rebuild the public total from the local share and the latest node snapshots.
+// Local stats already add their bytes to up/down. Removing the previous sum of
+// snapshots recovers that local share without another column or counter.
+// For databases produced by the old delta collector, historic attribution may
+// be unknowable after a prior reset; do not derive negative local traffic.
+func replaceNodeTraffic(tx *gorm.DB, id uint, current map[string]nodeClientState, removing bool) error {
+	var nodes []model.Node
+	if err := tx.Select("id", "enable", "baselines").Find(&nodes).Error; err != nil {
 		return err
 	}
-	for _, n := range names {
-		masterNames[n] = true
-	}
-
-	newBaseline := map[string]trafficBaseline{}
-	type delta struct{ up, down int64 }
-	deltas := map[string]delta{}
-	for name, cur := range current {
-		curUp, curDown := cur.Up, cur.Down
-		newBaseline[name] = trafficBaseline{Up: curUp, Down: curDown}
-		if !masterNames[name] {
+	oldSum := map[string]trafficBaseline{}
+	var old map[string]trafficBaseline
+	for _, n := range nodes {
+		if n.Id == id && !removing && !n.Enable {
+			return nil
+		}
+		snapshot, err := readTrafficSnapshot(n.Baselines)
+		if err != nil {
+			if n.Id == id {
+				if removing {
+					// An unreadable historical contribution cannot be reconstructed.
+					// Do not prevent an explicit administrator deletion.
+					return nil
+				}
+				return err
+			}
 			continue
 		}
-		base := baseline[name]
-		du := curUp - base.Up
-		if du < 0 { // node counter reset — rebase
-			du = curUp
+		if n.Id == id {
+			old = snapshot
 		}
-		dd := curDown - base.Down
-		if dd < 0 {
-			dd = curDown
-		}
-		if du > 0 || dd > 0 {
-			deltas[name] = delta{du, dd}
+		for name, v := range snapshot {
+			sum := oldSum[name]
+			sum.Up += v.Up
+			sum.Down += v.Down
+			oldSum[name] = sum
 		}
 	}
-
-	baselineJSON, err := json.Marshal(newBaseline)
-	if err != nil {
+	if old == nil {
+		// Deleted while the request was in flight: nothing to write.
+		return nil
+	}
+	var clients []model.Client
+	if err := tx.Select("id", "name", "up", "down", "traffic_reset_at").Find(&clients).Error; err != nil {
 		return err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		for name, d := range deltas {
-			if err := tx.Model(model.Client{}).Where("name = ?", name).
-				Updates(map[string]interface{}{
-					"up":   gorm.Expr("up + ?", d.up),
-					"down": gorm.Expr("down + ?", d.down),
-				}).Error; err != nil {
+	changed := false
+	for _, c := range clients {
+		prev, existed := old[c.Name]
+		var next trafficBaseline
+		if removing {
+			if !existed {
+				continue
+			}
+		} else {
+			cur, ok := current[c.Name]
+			if !ok || cur.Up == nil || cur.Down == nil || *cur.Up < 0 || *cur.Down < 0 {
+				continue
+			}
+			// Existing reset synchronization must finish before old counters
+			// can be accepted again. An offline node leaves the zero intact.
+			if c.TrafficResetAt > 0 && (cur.TrafficResetAt == nil || *cur.TrafficResetAt < c.TrafficResetAt) {
+				continue
+			}
+			next = trafficBaseline{Up: *cur.Up, Down: *cur.Down}
+			if existed && prev == next {
+				continue
+			}
+		}
+		sum := oldSum[c.Name]
+		localUp := max(int64(0), c.Up-sum.Up)
+		localDown := max(int64(0), c.Down-sum.Down)
+		// Set the absolute sum, including downward changes and zeroes.
+		up := localUp + (sum.Up - prev.Up) + next.Up
+		down := localDown + (sum.Down - prev.Down) + next.Down
+		if c.Up != up || c.Down != down {
+			if err := tx.Model(&c).UpdateColumns(map[string]interface{}{"up": up, "down": down}).Error; err != nil {
 				return err
 			}
 		}
-		return tx.Model(model.Node{}).Where("id = ?", node.Id).Update("baselines", baselineJSON).Error
-	})
+		old[c.Name] = next
+		changed = true
+	}
+	if removing || !changed {
+		return nil
+	}
+	raw, err := json.Marshal(old)
+	if err != nil {
+		return err
+	}
+	return tx.Model(model.Node{}).Where("id = ?", id).UpdateColumn("baselines", raw).Error
+}
+
+// Reset, rename and delete already happen in the client write transaction.
+// Keep the existing snapshot keys in step with those same operations.
+// An empty replacement name discards the client's cached node counters.
+func rewriteTrafficSnapshots(tx *gorm.DB, names map[string]string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	var nodes []model.Node
+	if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		snapshot, err := readTrafficSnapshot(n.Baselines)
+		if err != nil {
+			// The cache is derived data, not a reason to block a client edit.
+			continue
+		}
+		changed := false
+		for name, replacement := range names {
+			if v, ok := snapshot[name]; ok {
+				delete(snapshot, name)
+				if replacement != "" {
+					snapshot[replacement] = v
+				}
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		raw, err := json.Marshal(snapshot)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&n).UpdateColumn("baselines", raw).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---------- helpers ----------

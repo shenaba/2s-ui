@@ -743,7 +743,7 @@ func vlessInventory(tagToId map[string]uint) nodeInventory {
 	return newNodeInventory(rows)
 }
 
-func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
+func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 	if err := database.InitDB(filepath.Join(t.TempDir(), "traffic.db")); err != nil {
 		t.Fatal(err)
@@ -789,7 +789,7 @@ func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
 	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":150,"down":250}]}`)
 	collect(150, 250)
 	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
-	collect(160, 270)
+	collect(10, 20)
 	payload.Store(`{}`)
 	if err := db.First(&node, node.Id).Error; err != nil {
 		t.Fatal(err)
@@ -798,7 +798,57 @@ func TestNodeTrafficUsesLeanClientsAndCountsOnlyDeltas(t *testing.T) {
 		t.Fatal("accepted missing clients inventory")
 	}
 	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":10,"down":20}]}`)
-	collect(160, 270)
+	collect(10, 20)
+	payload.Store(`{"clients":[]}`)
+	collect(10, 20)
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":0}]}`)
+	collect(10, 20)
+	other := model.Node{Name: "second", BaseUrl: srv.URL, Enable: true, Token: "test"}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":30,"down":40}]}`)
+	if err := svc.collectNodeTraffic(&other); err != nil {
+		t.Fatal(err)
+	}
+	// Local counters keep using the ordinary stats update path.
+	if err := db.Model(&master).UpdateColumns(map[string]interface{}{"up": 45, "down": 67}).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":20,"down":30}]}`)
+	collect(55, 77)
+	// A failed poll cannot remove the second node's contribution.
+	payload.Store(`{}`)
+	if err := svc.collectNodeTraffic(&other); err == nil {
+		t.Fatal("accepted missing clients inventory")
+	}
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":20,"down":30}]}`)
+	collect(55, 77)
+	// Connection edits keep the existing snapshot; only explicit deletion
+	// removes the node's contribution from the sum.
+	edit, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).Save(db, "edit", edit); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := json.Marshal(other.Id)
+	if err := (&NodeService{}).Save(db, "del", id); err != nil {
+		t.Fatal(err)
+	}
+	collect(25, 37)
+	if _, err := (&ClientService{}).ResetAllClientsTraffic(nil); err != nil {
+		t.Fatal(err)
+	}
+	collect(0, 0) // node has not yet acknowledged the reset
+	if master.TrafficResetAt == 0 {
+		t.Fatal("reset stamp missing")
+	}
+	payload.Store(`{"clients":[{"name":"alice","group":"@cluster","up":1,"down":2,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
+	collect(1, 2)
+	// A second, identical sample must not increase the total.
+	collect(1, 2)
 }
 
 
