@@ -242,7 +242,7 @@ func TestWithRealityMLKEM(t *testing.T) {
 	}
 }
 
-// ownRealityPublicKey reads what prepareTls would hand a link -- the server
+// OwnRealityPublicKey reads what prepareTls would hand a link -- the server
 // half's switch, the client half's key -- and nothing else.
 func TestOwnRealityPublicKey(t *testing.T) {
 	for _, tc := range []struct {
@@ -256,8 +256,8 @@ func TestOwnRealityPublicKey(t *testing.T) {
 		{"plain tls with a pin", `{"enabled":true,"certificate_path":"/nonexistent/cert.pem"}`, `{"certificate_public_key_sha256":["x"]}`, ""},
 	} {
 		in := &model.Inbound{TlsId: 1, Tls: &model.Tls{Id: 1, Server: json.RawMessage(tc.server), Client: json.RawMessage(tc.client)}}
-		if got := ownRealityPublicKey(in); got != tc.want {
-			t.Errorf("%s: ownRealityPublicKey = %q, want %q", tc.name, got, tc.want)
+		if got := OwnRealityPublicKey(in); got != tc.want {
+			t.Errorf("%s: OwnRealityPublicKey = %q, want %q", tc.name, got, tc.want)
 		}
 		tls := prepareTls(in.Tls)
 		reality, _ := tls["reality"].(map[string]interface{})
@@ -266,7 +266,7 @@ func TestOwnRealityPublicKey(t *testing.T) {
 			prepared, _ = reality["public_key"].(string)
 		}
 		if prepared != tc.want {
-			t.Errorf("%s: prepareTls hands links %q, ownRealityPublicKey %q", tc.name, prepared, tc.want)
+			t.Errorf("%s: prepareTls hands links %q, OwnRealityPublicKey %q", tc.name, prepared, tc.want)
 		}
 	}
 }

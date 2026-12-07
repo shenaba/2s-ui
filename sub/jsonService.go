@@ -169,6 +169,19 @@ type subEntry struct {
 	protocol string
 	addrs    []map[string]interface{}
 	copies   []subCopy
+	// The Reality public key this panel's own inbound hands its clients, ""
+	// for a node replica or an inbound without Reality
+	// (util.OwnRealityPublicKey).
+	realityKey string
+}
+
+// outboundOpts is what one export asks of getOutbounds beyond the sing-box
+// shape both share.
+type outboundOpts struct {
+	// realityMLKEM marks this panel's own Reality outbounds for mihomo's
+	// support-x25519mlkem768 (markRealityMLKEM). Clash only: sing-box
+	// refuses the field.
+	realityMLKEM bool
 }
 
 // subCopy is what one address of an entry becomes: one outbound, or two for
@@ -179,6 +192,10 @@ type subCopy struct {
 }
 
 func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*model.Inbound, clientRemark string) (*[]map[string]interface{}, *[]string, []detourLink, error) {
+	return j.getOutboundsWith(clientConfig, inbounds, clientRemark, outboundOpts{})
+}
+
+func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []*model.Inbound, clientRemark string, opts outboundOpts) (*[]map[string]interface{}, *[]string, []detourLink, error) {
 	var configs map[string]interface{}
 	var entries []*subEntry
 
@@ -329,7 +346,8 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 			addrs = valid
 		}
 		tag, _ := outbound["tag"].(string)
-		entries = append(entries, &subEntry{inTag: tag, outbound: outbound, protocol: protocol, addrs: addrs})
+		entries = append(entries, &subEntry{inTag: tag, outbound: outbound, protocol: protocol, addrs: addrs,
+			realityKey: util.OwnRealityPublicKey(inData)})
 	}
 
 	// Which entry each one dials through. A detour naming one of the client's
@@ -400,6 +418,10 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 		}
 	}
 
+	if opts.realityMLKEM {
+		markRealityMLKEM(entries)
+	}
+
 	var outbounds []map[string]interface{}
 	var outTags []string
 	for _, e := range entries {
@@ -412,6 +434,49 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 		}
 	}
 	return &outbounds, &outTags, links, nil
+}
+
+// markRealityMLKEM turns on mihomo's support-x25519mlkem768 (#346) on every
+// outbound built from this panel's own Reality inbounds: their addresses'
+// copies and the riders' copies alike. mihomo strips its X25519MLKEM768 key
+// share by default, for old Reality servers that mishandle it; the server
+// here is the embedded sing-box, whose Reality server (metacubex/utls
+// RealityServer) takes the client's auth key from the X25519 half of that
+// share and follows the handshake target into X25519MLKEM768.
+// scripts/check-protocol-copies.sh pins both files this rests on.
+//
+// Decided per entry, by where it came from, not by key across the whole
+// list: since #336 a replica is built from the same rows, but its Reality
+// server is the node's, of a version not known here, and a node may well share
+// this panel's keypair. A replica entry has no realityKey and is never marked.
+// Within an entry, only a copy that still carries the key the inbound's Tls
+// record names is: a subscription address may override the reality block with
+// another server's key -- a relay that is some other, possibly older, REALITY
+// server -- and a copy built from an out_json that predates a key rotation
+// would hand mihomo a key the server no longer has.
+//
+// Known limit: a copy that keeps the inbound's key is taken for this panel's
+// server even when its address names another machine running the same
+// keypair. Nothing here can tell the two apart; an operator who points an
+// address at such a machine turns subRealityMLKEM off.
+func markRealityMLKEM(entries []*subEntry) {
+	for _, e := range entries {
+		if e.realityKey == "" {
+			continue
+		}
+		for _, c := range e.copies {
+			for _, out := range c.outs {
+				tls, _ := out["tls"].(map[string]interface{})
+				reality, _ := tls["reality"].(map[string]interface{})
+				if reality == nil || !util.AsBool(reality["enabled"]) {
+					continue
+				}
+				if key, _ := reality["public_key"].(string); key == e.realityKey {
+					reality[util.RealityMLKEMKey] = true
+				}
+			}
+		}
+	}
 }
 
 // addrCopies turns an entry into its outbounds: one per address, or the

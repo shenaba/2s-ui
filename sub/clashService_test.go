@@ -600,6 +600,22 @@ func TestClashExternalRealityMLKEM(t *testing.T) {
 // share kept (#346): their server is the embedded sing-box, which handles it.
 // An external link (a replica's included) keeps saying for itself, and the
 // sing-box JSON subscription never carries the field, which sing-box refuses.
+// seedRealityTls stores a Tls record serving Reality with the given client
+// public key: the record util.OwnRealityPublicKey reads "this panel's own
+// key" from, for the Clash export and the share links alike.
+func seedRealityTls(t *testing.T, key string) uint {
+	t.Helper()
+	row := model.Tls{
+		Name:   "reality-" + key,
+		Server: json.RawMessage(`{"enabled":true,"server_name":"www.cloudflare.com","reality":{"enabled":true,"private_key":"x","short_id":["a1"]}}`),
+		Client: json.RawMessage(`{"reality":{"public_key":"` + key + `"}}`),
+	}
+	if err := database.GetDB().Create(&row).Error; err != nil {
+		t.Fatalf("seed tls: %v", err)
+	}
+	return row.Id
+}
+
 func TestClashLocalRealityMLKEM(t *testing.T) {
 	setupSubDB(t)
 	db := database.GetDB()
@@ -619,6 +635,9 @@ func TestClashLocalRealityMLKEM(t *testing.T) {
 		row := &model.Inbound{
 			Type: "vless", Tag: in.server, Addrs: json.RawMessage(`[]`),
 			OutJson: outJson(in.server, in.reality), Options: json.RawMessage(`{}`),
+		}
+		if in.reality {
+			row.TlsId = seedRealityTls(t, "pk")
 		}
 		if err := db.Create(row).Error; err != nil {
 			t.Fatalf("seed inbound: %v", err)
@@ -688,7 +707,7 @@ func TestClashLocalRealityMLKEMAddressOverride(t *testing.T) {
 	db := database.GetDB()
 
 	row := &model.Inbound{
-		Type: "vless", Tag: "reality-in",
+		Type: "vless", Tag: "reality-in", TlsId: seedRealityTls(t, "own"),
 		OutJson: json.RawMessage(`{"type":"vless","tag":"reality-in","server":"base.example.com","server_port":443,` +
 			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"own","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
 		Addrs: json.RawMessage(`[` +
@@ -755,7 +774,7 @@ func TestClashLocalRealityMLKEMSettingOff(t *testing.T) {
 		t.Fatalf("seed setting: %v", err)
 	}
 	row := &model.Inbound{
-		Type: "vless", Tag: "reality-in", Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		Type: "vless", Tag: "reality-in", TlsId: seedRealityTls(t, "own"), Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
 		OutJson: json.RawMessage(`{"type":"vless","tag":"reality-in","server":"local.example.com","server_port":443,` +
 			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"own","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
 	}
@@ -833,5 +852,178 @@ func TestClashNodeReplicaRealityNotMarked(t *testing.T) {
 	}
 	if !seen {
 		t.Fatalf("no replica proxy:\n%s", *raw)
+	}
+}
+
+// A node replica that shares this panel's Reality keypair -- a cloned config,
+// common in a cluster -- is still the node's server: since #336 it sits in the
+// same list as the local inbounds, so the decision is made per entry, by where
+// it came from, not by key (#346). A local rider dialing through the replica
+// handshakes with its own, local server, and is marked.
+func TestClashRealityMLKEMReplicaSharingTheKey(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "jp2", Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	replica := &model.Inbound{
+		Type: "vless", Tag: "vless-node", NodeId: &node.Id,
+		Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(replicaOutJson), Options: json.RawMessage(`{}`),
+	}
+	pkTls := seedRealityTls(t, "pk")
+	local := &model.Inbound{
+		Type: "vless", Tag: "vless-local", TlsId: pkTls, Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		// The replica's key ("pk") on purpose.
+		OutJson: json.RawMessage(`{"type":"vless","tag":"vless-local","server":"local.example.com","server_port":443,` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"pk","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+	}
+	rider := &model.Inbound{
+		Type: "vless", Tag: "vless-rider", TlsId: pkTls, Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		OutJson: json.RawMessage(`{"type":"vless","tag":"vless-rider","server":"rider.example.com","server_port":443,"detour":"vless-node",` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"pk","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+	}
+	for _, in := range []*model.Inbound{replica, local, rider} {
+		if err := db.Create(in).Error; err != nil {
+			t.Fatalf("seed inbound: %v", err)
+		}
+	}
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "subsamekey", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d,%d]`, replica.Id, local.Id, rider.Id)), Links: json.RawMessage(`[]`),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	raw, _, err := (&ClashService{}).GetClash("subsamekey")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	want := map[string]bool{"jp.example.com": false, "local.example.com": true}
+	marked := map[string]bool{}
+	riders := 0
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		opts, _ := proxy["reality-opts"].(map[string]interface{})
+		on := opts["support-x25519mlkem768"] == true
+		// The rider's copy dials the replica's address through dialer-proxy
+		// and keeps its own TLS; tell it apart by the proxy it rides.
+		if _, rides := proxy["dialer-proxy"]; rides {
+			riders++
+			if !on {
+				t.Errorf("local rider not marked: %v", proxy)
+			}
+			continue
+		}
+		server, _ := proxy["server"].(string)
+		marked[server] = on
+	}
+	for server, w := range want {
+		if got, ok := marked[server]; !ok || got != w {
+			t.Errorf("%s: marked = %v (present %v), want %v\n%s", server, got, ok, w, *raw)
+		}
+	}
+	if riders == 0 {
+		t.Errorf("no rider proxy:\n%s", *raw)
+	}
+}
+
+// A replica riding a local Reality inbound dials through it but handshakes
+// with the node's own server: the mark follows the rider's origin, not the
+// target's, so the rider stays unmarked while the local target is marked
+// (#346).
+func TestClashRealityMLKEMReplicaRidesLocal(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "jp2", Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	local := &model.Inbound{
+		Type: "vless", Tag: "vless-local", TlsId: seedRealityTls(t, "pk"), Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		OutJson: json.RawMessage(`{"type":"vless","tag":"vless-local","server":"local.example.com","server_port":443,` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"pk","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+	}
+	riderOut := strings.Replace(replicaOutJson, `"transport":{}`, `"transport":{},"detour":"vless-local"`, 1)
+	replica := &model.Inbound{
+		Type: "vless", Tag: "vless-node", NodeId: &node.Id,
+		Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(riderOut), Options: json.RawMessage(`{}`),
+	}
+	for _, in := range []*model.Inbound{local, replica} {
+		if err := db.Create(in).Error; err != nil {
+			t.Fatalf("seed inbound: %v", err)
+		}
+	}
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "subriderlocal", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d]`, local.Id, replica.Id)), Links: json.RawMessage(`[]`),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	raw, _, err := (&ClashService{}).GetClash("subriderlocal")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	var sawTarget, sawRider bool
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		opts, _ := proxy["reality-opts"].(map[string]interface{})
+		on := opts["support-x25519mlkem768"] == true
+		if _, rides := proxy["dialer-proxy"]; rides {
+			sawRider = true
+			if on {
+				t.Errorf("replica rider marked through its local target: %v", proxy)
+			}
+			continue
+		}
+		if proxy["server"] == "local.example.com" {
+			sawTarget = true
+			if !on {
+				t.Errorf("local target not marked: %v", proxy)
+			}
+		}
+	}
+	if !sawTarget || !sawRider {
+		t.Fatalf("want the local target and the replica rider, got:\n%s", *raw)
+	}
+}
+
+// The Clash export and the share links take "this panel's own key" from the
+// same place, the inbound's Tls record. An out_json that still names the key
+// from before a rotation is not taken for it: that proxy would hand mihomo a
+// key the server no longer has.
+func TestClashRealityMLKEMStaleOutJsonKey(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	row := &model.Inbound{
+		Type: "vless", Tag: "rotated", TlsId: seedRealityTls(t, "new"), Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		OutJson: json.RawMessage(`{"type":"vless","tag":"rotated","server":"local.example.com","server_port":443,` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"old","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+	}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatalf("seed inbound: %v", err)
+	}
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "substale", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d]`, row.Id)), Links: json.RawMessage(`[]`),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+	raw, _, err := (&ClashService{}).GetClash("substale")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	opts, _ := firstProxy(t, *raw)["reality-opts"].(map[string]interface{})
+	if got, present := opts["support-x25519mlkem768"]; present {
+		t.Errorf("a proxy carrying a key the Tls record no longer names was marked: %v (%v)", got, opts)
 	}
 }

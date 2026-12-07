@@ -224,6 +224,10 @@ func InitDB(dbPath string) error {
 	if err := migrateReplicaLinks(); err != nil {
 		log.Printf("nodes: replica links migration deferred: %v", err)
 	}
+	// After the replica links: it edits only this panel's own inbounds'.
+	if err := migrateRealityMLKEMLinks(); err != nil {
+		log.Printf("links: Reality ML-KEM parameter not added yet: %v", err)
+	}
 	if err := migrateNodeTrafficIDs(); err != nil {
 		log.Printf("nodes: traffic ID migration deferred: %v", err)
 	}

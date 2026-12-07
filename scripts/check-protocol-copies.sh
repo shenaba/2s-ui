@@ -345,7 +345,7 @@ fi
 
 # The Clash export and the stored vless links turn on mihomo's
 # support-x25519mlkem768 for this panel's own Reality inbounds (#346,
-# markLocalRealityMLKEM in sub/clashService.go, util.WithRealityMLKEM). That
+# markRealityMLKEM in sub/jsonService.go, util.WithRealityMLKEM). That
 # is only safe because the embedded Reality server accepts a ClientHello whose
 # X25519 share sits inside an X25519MLKEM768 one: sing-box's
 # common/tls/reality_server.go hands the handshake to metacubex/utls's

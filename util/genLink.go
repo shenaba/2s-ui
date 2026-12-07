@@ -1268,10 +1268,15 @@ func pcsKeyFor(protocol string) string {
 // kept byte for byte: the parameter is appended to its query, not re-encoded.
 //
 // For the panel's own inbounds only: a node replica gets no key from
-// ownRealityPublicKey, so its links are returned as they are -- its Reality
+// OwnRealityPublicKey, so its links are returned as they are -- its Reality
 // server is the node's, of a version not known here.
+//
+// Known limit, shared with the Clash export: a link that keeps the inbound's
+// key is taken for this panel's server even when its address names another
+// machine running the same keypair. Nothing here can tell the two apart; an
+// operator who points an address at such a machine turns subRealityMLKEM off.
 func WithRealityMLKEM(links []string, i *model.Inbound) []string {
-	key := ownRealityPublicKey(i)
+	key := OwnRealityPublicKey(i)
 	if key == "" || len(links) == 0 {
 		return links
 	}
@@ -1282,14 +1287,16 @@ func WithRealityMLKEM(links []string, i *model.Inbound) []string {
 	return out
 }
 
-// ownRealityPublicKey is the public key an inbound's own Tls record hands its
+// OwnRealityPublicKey is the public key an inbound's own Tls record hands its
 // clients, "" when it serves no Reality or is a node replica (its server is the
-// node's, and its tls_id is no key into this panel's table). The same reading
-// prepareTls makes --
+// node's, and its tls_id is no key into this panel's table). It is the one
+// answer to "which key is this panel's own" for both the stored share links
+// (WithRealityMLKEM) and the Clash export (sub.markRealityMLKEM), so the two
+// cannot disagree about an inbound. The same reading prepareTls makes --
 // the server half's switch, the client half's key -- without the rest of it:
 // prepareTls also reads and hashes a pinned certificate from disk, and this
 // runs for every TLS inbound on every link build, Reality or not.
-func ownRealityPublicKey(i *model.Inbound) string {
+func OwnRealityPublicKey(i *model.Inbound) string {
 	if i == nil || i.NodeId != nil || i.TlsId == 0 || i.Tls == nil {
 		return ""
 	}

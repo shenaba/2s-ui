@@ -70,6 +70,7 @@ var protectedSettings = map[string]bool{
 	"globalResetLast":      true,
 	"globalResetArmed":     true,
 	"migratedReplicaLinks": true,
+	"migratedRealityMLKEM": true,
 	// Not seeded with the others, but GetAllSetting reads the whole table, so
 	// the row reaches the settings form as soon as the switch has been used
 	// once -- and the form posts back what it was given. maintenance has an

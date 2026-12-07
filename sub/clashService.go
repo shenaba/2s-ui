@@ -1,12 +1,10 @@
 package sub
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
 
 	"github.com/shenaba/2s-ui/database"
-	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service"
 	"github.com/shenaba/2s-ui/util"
@@ -72,14 +70,11 @@ func (s *ClashService) GetClash(subId string) (*string, []string, error) {
 		return nil, nil, err
 	}
 
-	outbounds, outTags, links, err := s.getOutbounds(client.Config, inDatas, nodeRemark(&s.SettingService, client))
+	// External links, joining below, say for themselves (#346).
+	opts := outboundOpts{realityMLKEM: s.SettingService.SubRealityMLKEM(database.GetDB())}
+	outbounds, outTags, links, err := s.getOutboundsWith(client.Config, inDatas, nodeRemark(&s.SettingService, client), opts)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	// Before the external links join: theirs say for themselves (#346).
-	if s.SettingService.SubRealityMLKEM(database.GetDB()) {
-		markLocalRealityMLKEM(*outbounds, localRealityKeys(inDatas))
 	}
 
 	extOutbounds, extTags := s.LinkService.GetExternalOutboundsForClash(&client.Links)
@@ -102,65 +97,6 @@ func (s *ClashService) GetClash(subId string) (*string, []string, error) {
 	headers := util.GetHeaders(client, updateInterval)
 
 	return &resultStr, headers, nil
-}
-
-// markLocalRealityMLKEM turns on mihomo's support-x25519mlkem768 for every
-// Reality outbound built from this panel's own inbounds, unless the
-// subRealityMLKEM setting is off. mihomo strips its
-// X25519MLKEM768 key share by default, for old Reality servers that mishandle
-// it; the server here is the embedded sing-box, whose Reality server
-// (metacubex/utls RealityServer) takes the client's auth key from the X25519
-// half of that share and follows the handshake target into X25519MLKEM768.
-// scripts/check-protocol-copies.sh pins both files this rests on.
-//
-// Only a copy whose public key is one of those inbounds' own (localKeys): a
-// subscription address may override the whole reality block with another
-// server's key -- a relay that is some other, possibly older, REALITY server --
-// and that server is not the one vouched for here.
-//
-// Only here, never in JsonService.getOutbounds: the sing-box JSON subscription
-// shares those maps' shape, and sing-box refuses the unknown field. Node
-// replicas are not covered: they are built from the same rows, but their
-// Reality server is the node's, of a version not known here, so their keys stay
-// out of localKeys (localRealityKeys).
-func markLocalRealityMLKEM(outbounds []map[string]interface{}, localKeys map[string]bool) {
-	for _, outbound := range outbounds {
-		tls, _ := outbound["tls"].(map[string]interface{})
-		reality, _ := tls["reality"].(map[string]interface{})
-		if reality == nil || !util.AsBool(reality["enabled"]) {
-			continue
-		}
-		if pbk, _ := reality["public_key"].(string); localKeys[pbk] {
-			reality[util.RealityMLKEMKey] = true
-		}
-	}
-}
-
-// localRealityKeys is the Reality public keys of the inbounds' own client
-// halves, before any subscription address overrides them. A node replica's
-// snapshot names the node's key, and is skipped.
-func localRealityKeys(inbounds []*model.Inbound) map[string]bool {
-	keys := map[string]bool{}
-	for _, inbound := range inbounds {
-		if inbound.NodeId != nil {
-			continue
-		}
-		var out struct {
-			Tls struct {
-				Reality struct {
-					Enabled   interface{} `json:"enabled"`
-					PublicKey string      `json:"public_key"`
-				} `json:"reality"`
-			} `json:"tls"`
-		}
-		if json.Unmarshal(inbound.OutJson, &out) != nil {
-			continue
-		}
-		if r := out.Tls.Reality; r.PublicKey != "" && util.AsBool(r.Enabled) {
-			keys[r.PublicKey] = true
-		}
-	}
-	return keys
 }
 
 func (s *ClashService) getClashConfig() (string, error) {
@@ -428,8 +364,8 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 				if sid, ok := reality["short_id"].(string); ok {
 					reality_opts["short-id"] = sid
 				}
-				// Set by markLocalRealityMLKEM for this panel's own inbounds,
-				// and by util.GetOutboundForClash from an external link.
+				// Set by markRealityMLKEM for this panel's own inbounds, and
+				// by util.GetOutboundForClash from an external link.
 				if mlkem, ok := reality[util.RealityMLKEMKey].(bool); ok {
 					reality_opts["support-x25519mlkem768"] = mlkem
 				}
