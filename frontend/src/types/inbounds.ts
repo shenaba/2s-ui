@@ -173,7 +173,7 @@ export interface VLESS extends InboundBasics {
 }
 
 export interface AnyTls extends InboundBasics {
-  padding_scheme: string[]
+  padding_scheme?: string[]
   tls: iTls
 }
 // mieru has no TLS: it encrypts on its own, keyed by each user's password.
@@ -319,17 +319,9 @@ const defaultValues: Record<InType, Inbound> = {
   tuic: <TUIC>{ type: InTypes.TUIC, congestion_control: "cubic", tls_id: 0 },
   hysteria2: <Hysteria2>{ type: InTypes.Hysteria2, tls_id: 0 },
   vless: <VLESS>{ type: InTypes.VLESS, tls_id: 0, transport: {} },
-  anytls: <AnyTls>{ type: InTypes.AnyTls, tls_id: 0, padding_scheme: [
-    "stop=8",
-    "0=30-30",
-    "1=100-400",
-    "2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000",
-    "3=9-9,500-1000",
-    "4=500-1000",
-    "5=500-1000",
-    "6=500-1000",
-    "7=500-1000"
-  ]},
+  // No padding_scheme: empty means the core default, which keeps following
+  // the library. The form's Default / Random switch is where it changes.
+  anytls: <AnyTls>{ type: InTypes.AnyTls, tls_id: 0 },
   mieru: <Mieru>{ type: InTypes.Mieru, transport: "TCP" },
   tun: <Tun>{ type: InTypes.Tun, mtu: 9000, stack: 'system', udp_timeout: '5m', auto_route: false },
   redirect: <Redirect>{ type: InTypes.Redirect },
@@ -356,7 +348,7 @@ function generateSecrets(inbound: any) {
 
 export function createInbound<T extends Inbound>(type: InType,json?: Partial<T>): Inbound {
   // Deep copy: a shallow spread hands every new inbound the very same nested
-  // objects (handshake, transport, padding_scheme), so filling in one form
+  // objects (handshake, transport), so filling in one form
   // rewrites the defaults the next one starts from. The clone is annotated
   // because spreading JSON.parse's `any` would make the literal `any` too and
   // stop TypeScript from checking it.

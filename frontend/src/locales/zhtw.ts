@@ -709,7 +709,10 @@ export default {
     anytls: {
       idleInterval: "閒置會話檢查間隔",
       idleTimeout: "閒置會話逾時",
-      minIdle: "最小閒置會話數"
+      minIdle: "最小閒置會話數",
+      paddingDefault: "預設",
+      paddingRandom: "隨機",
+      paddingCustom: "自訂"
     },
     mieru: {
       transport: "傳輸協定",
@@ -772,6 +775,7 @@ export default {
     idleTimeout: "閒置超時",
     pingTimeout: "Ping 超時",
     grpcServiceName: "服務名稱",
+    grpcServiceNameSlash: "包含 \"/\"：大多數用戶端（Xray、sing-box）將無法連線。請僅使用字母、數字和 - _ .",
     grpcPws: "允許無流",
   },
   mux: {

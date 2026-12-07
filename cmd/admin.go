@@ -1,28 +1,45 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/shenaba/2s-ui/config"
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/service"
+
+	"golang.org/x/term"
 )
 
-// resetAdmin puts the first account back to admin/admin.
+// resetAdmin resets the first account to the username "admin".
 //
-// It asks first. Without that, a mistyped command turned a live panel into
-// one with the best-known default credentials in the world, reachable from
-// wherever the panel is reachable from, and printed nothing that looked like
-// a warning. assumeYes comes from -yes, for the scripted case.
+// Interactively it confirms, then asks for the new password twice on the
+// terminal without echoing it (upstream alireza0/s-ui#1366), so recovering
+// access no longer means passing through admin/admin. Without a terminal it
+// refuses rather than read a visible line. assumeYes comes from -yes and keeps
+// the scripted behaviour, admin/admin, for a script that needs the default.
+//
+// The confirmation stays either way: a mistyped command used to turn a live
+// panel into one with the best-known default credentials in the world.
 func resetAdmin(assumeYes bool) {
+	newPassword := "admin"
 	if !assumeYes {
-		fmt.Println("This resets the first admin account to the username \"admin\" and the password \"admin\".")
-		fmt.Println("Anyone who can reach the panel will be able to log in until you change it.")
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Println(errNoTerminal)
+			os.Exit(1)
+		}
+		fmt.Println("This resets the first admin account to the username \"admin\" with a new password.")
 		if !confirm("Type y to continue: ") {
 			fmt.Println("cancelled")
 			return
 		}
+		password, err := readNewPassword()
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		newPassword = password
 	}
 
 	err := database.InitDB(config.GetDBPath())
@@ -32,13 +49,62 @@ func resetAdmin(assumeYes bool) {
 	}
 
 	userService := service.UserService{}
-	err = userService.UpdateFirstUser("admin", "admin")
+	err = userService.UpdateFirstUser("admin", newPassword)
 	if err != nil {
 		fmt.Println("reset admin credentials failed:", err)
 		return
 	}
-	fmt.Println("reset admin credentials success")
-	fmt.Println("Change them now: s-ui admin -username <user> -password <pass>")
+	if assumeYes {
+		fmt.Println("reset admin credentials success: username \"admin\", password \"admin\"")
+		fmt.Println("Anyone who can reach the panel can log in until you change them:")
+		fmt.Println("  " + selfCommand() + " admin -reset   (asks for a new password)")
+		return
+	}
+	fmt.Println("reset admin credentials success: username \"admin\" with the new password")
+	warnWeakPassword(newPassword)
+}
+
+var errNoTerminal = errors.New("no terminal to read the new password from: run this in a terminal, use -username and -password, or -reset -yes for admin/admin")
+
+// readNewPassword asks for a password twice on the terminal without echoing
+// it, and takes it exactly as typed: leading and trailing spaces are part of a
+// password. It reads the terminal itself rather than through a buffered reader
+// on stdin, which could swallow the second line into the first read's buffer.
+func readNewPassword() (string, error) {
+	return readNewPasswordFrom(int(os.Stdin.Fd()))
+}
+
+func readNewPasswordFrom(fd int) (string, error) {
+	if !term.IsTerminal(fd) {
+		return "", errNoTerminal
+	}
+	fmt.Print("Enter new password: ")
+	first, err := term.ReadPassword(fd)
+	fmt.Println()
+	if err != nil {
+		return "", fmt.Errorf("error reading password: %w", err)
+	}
+	if len(first) == 0 {
+		return "", errors.New("password cannot be empty")
+	}
+	fmt.Print("Confirm new password: ")
+	second, err := term.ReadPassword(fd)
+	fmt.Println()
+	if err != nil {
+		return "", fmt.Errorf("error reading password: %w", err)
+	}
+	if string(first) != string(second) {
+		return "", errors.New("passwords do not match, nothing changed")
+	}
+	return string(first), nil
+}
+
+// warnWeakPassword prints, rather than logs, the strength warning: the CLI
+// never initialises the logger, and a logger call here would panic.
+func warnWeakPassword(password string) {
+	if warning := service.PasswordStrengthWarning(password); warning != "" {
+		fmt.Println("warning:", warning)
+	}
 }
 
 // disableAdminTwoFa is the only way back in once the second factor cannot be
@@ -95,8 +161,10 @@ func updateAdmin(username string, password string) {
 		if err != nil {
 			fmt.Println("reset admin credentials failed:", err)
 			os.Exit(1)
-		} else {
-			fmt.Println("reset admin credentials success")
+		}
+		fmt.Println("reset admin credentials success")
+		if password != "" {
+			warnWeakPassword(password)
 		}
 	}
 }
@@ -120,5 +188,5 @@ func showAdmin() {
 	fmt.Println("First admin credentials:")
 	fmt.Println("\tUsername:\t", username)
 	fmt.Println("\tPassword:\t <hashed, not recoverable>")
-	fmt.Println("To set a new password, run: s-ui admin -username <user> -password <pass>")
+	fmt.Println("To set a new password, run: " + selfCommand() + " admin -username <user> -password <pass>")
 }

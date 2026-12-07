@@ -710,6 +710,9 @@ export default {
       idleInterval: "Idle Session Check Interval",
       idleTimeout: "Idle Session Timeout",
       minIdle: "Minimum Idle Session",
+      paddingDefault: "Default",
+      paddingRandom: "Random",
+      paddingCustom: "Custom",
     },
     mieru: {
       transport: "Transport",
@@ -778,6 +781,7 @@ export default {
     idleTimeout: "Idle Timeout",
     pingTimeout: "Ping Timeout",
     grpcServiceName: "Service Name",
+    grpcServiceNameSlash: "Contains \"/\": most clients (Xray, sing-box) will not connect. Use letters, digits, - _ .",
     grpcPws: "Permit Without Stream",
   },
   mux: {

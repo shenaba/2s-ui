@@ -59,8 +59,8 @@ const load = async () => {
 
 // The name is a path segment and may hold anything but nothing at all, so it
 // is encoded: a '#', '?' or space in it used to cut the URL short, and every
-// QR below -- the plain one, and Happ's, which takes the URL unencoded after
-// happ://add/ -- fetched another path. The server decodes it back.
+// QR below -- the plain one, and Happ's and Ghostlane's, which take the URL
+// unencoded after their add/ -- fetched another path. The server decodes it back.
 const clientSub = computed(() => Data().subURI + encodeURIComponent(client.value.name ?? ''))
 const singbox = computed(() => {
   const url = clientSub.value + '?format=json'
@@ -70,6 +70,10 @@ const singbox = computed(() => {
 // ?format=happ is what Happ's own User-Agent gets on the bare URL; naming it
 // keeps the import right from a scanner that sends some other one.
 const happ = computed(() => 'happ://add/' + clientSub.value + '?format=happ')
+// Ghostlane takes the subscription URL the same way, after ghostlane://add/,
+// and reads the plain links: the bare URL already serves those to a client
+// it does not name (formatForUserAgent), so no format is appended.
+const ghostlane = computed(() => 'ghostlane://add/' + clientSub.value)
 const subQrs = computed(() => [
   { label: t('setting.sub'), value: clientSub.value, copy: true },
   { label: t('setting.pageSub'), value: clientSub.value + '?format=page', copy: true },
@@ -77,6 +81,7 @@ const subQrs = computed(() => [
   { label: t('setting.clashSub'), value: clientSub.value + '?format=clash', copy: true },
   { label: 'SING-BOX', value: singbox.value, copy: false },
   { label: 'HAPP', value: happ.value, copy: false },
+  { label: 'GHOSTLANE', value: ghostlane.value, copy: false },
 ])
 const clientLinks = computed(() => client.value.links ?? [])
 

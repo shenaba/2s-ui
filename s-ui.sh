@@ -20,7 +20,7 @@ t() {
             opt_update)        echo "更新" ;;
             opt_custom_ver)    echo "自定义版本" ;;
             opt_uninstall)     echo "卸载" ;;
-            opt_reset_admin)   echo "重置管理员凭据为默认值" ;;
+            opt_reset_admin)   echo "重置管理员（用户名 admin，设置新密码）" ;;
             opt_set_admin)     echo "设置管理员凭据" ;;
             opt_view_admin)    echo "查看管理员凭据" ;;
             opt_reset_panel)   echo "重置面板设置" ;;
@@ -53,14 +53,14 @@ t() {
             msg_cancelled)     echo "已取消" ;;
             confirm_update)    echo "此操作将强制重装最新版，数据不会丢失，是否继续？" ;;
             confirm_uninstall) echo "确定要卸载面板吗？" ;;
-            confirm_reset_admin) echo "确定要将管理员凭据重置为默认值吗？" ;;
             confirm_reset_panel) echo "确定要将设置重置为默认值吗？" ;;
-            warn_reset_admin)  echo "不建议将管理员凭据重置为默认值！" ;;
             warn_set_admin)    echo "不建议将管理员凭据设置为简单文本。" ;;
             prompt_username)   echo "请输入用户名：" ;;
             prompt_password)   echo "请输入密码：" ;;
             prompt_panel_port) echo "输入面板端口（留空保留现有/默认值）：" ;;
             prompt_panel_path) echo "输入面板路径（留空保留现有/默认值）：" ;;
+            prompt_cert_file)  echo "输入面板证书文件路径（留空保留现有值）：" ;;
+            prompt_key_file)   echo "输入面板私钥文件路径（留空保留现有值）：" ;;
             prompt_sub_port)   echo "输入订阅端口（留空保留现有/默认值）：" ;;
             prompt_sub_path)   echo "输入订阅路径（留空保留现有/默认值）：" ;;
             msg_initializing)  echo "初始化中，请稍候..." ;;
@@ -80,7 +80,7 @@ t() {
             opt_update)        echo "更新" ;;
             opt_custom_ver)    echo "自訂版本" ;;
             opt_uninstall)     echo "解除安裝" ;;
-            opt_reset_admin)   echo "重設管理員憑證為預設值" ;;
+            opt_reset_admin)   echo "重設管理員（使用者名稱 admin，設定新密碼）" ;;
             opt_set_admin)     echo "設定管理員憑證" ;;
             opt_view_admin)    echo "檢視管理員憑證" ;;
             opt_reset_panel)   echo "重設面板設定" ;;
@@ -113,14 +113,14 @@ t() {
             msg_cancelled)     echo "已取消" ;;
             confirm_update)    echo "此操作將強制重裝最新版，資料不會遺失，是否繼續？" ;;
             confirm_uninstall) echo "確定要解除安裝面板嗎？" ;;
-            confirm_reset_admin) echo "確定要將管理員憑證重設為預設值嗎？" ;;
             confirm_reset_panel) echo "確定要將設定重設為預設值嗎？" ;;
-            warn_reset_admin)  echo "不建議將管理員憑證重設為預設值！" ;;
             warn_set_admin)    echo "不建議將管理員憑證設定為簡單文字。" ;;
             prompt_username)   echo "請輸入使用者名稱：" ;;
             prompt_password)   echo "請輸入密碼：" ;;
             prompt_panel_port) echo "輸入面板連接埠（留空保留現有/預設值）：" ;;
             prompt_panel_path) echo "輸入面板路徑（留空保留現有/預設值）：" ;;
+            prompt_cert_file)  echo "輸入面板憑證檔案路徑（留空保留現有值）：" ;;
+            prompt_key_file)   echo "輸入面板私鑰檔案路徑（留空保留現有值）：" ;;
             prompt_sub_port)   echo "輸入訂閱連接埠（留空保留現有/預設值）：" ;;
             prompt_sub_path)   echo "輸入訂閱路徑（留空保留現有/預設值）：" ;;
             msg_initializing)  echo "初始化中，請稍候..." ;;
@@ -140,7 +140,7 @@ t() {
             opt_update)        echo "Обновить" ;;
             opt_custom_ver)    echo "Выбор версии" ;;
             opt_uninstall)     echo "Удалить" ;;
-            opt_reset_admin)   echo "Сбросить учётные данные администратора" ;;
+            opt_reset_admin)   echo "Сбросить администратора (логин admin, новый пароль)" ;;
             opt_set_admin)     echo "Задать учётные данные администратора" ;;
             opt_view_admin)    echo "Показать учётные данные администратора" ;;
             opt_reset_panel)   echo "Сбросить настройки панели" ;;
@@ -173,14 +173,14 @@ t() {
             msg_cancelled)     echo "Отменено" ;;
             confirm_update)    echo "Будет принудительно переустановлена последняя версия, данные не будут потеряны. Продолжить?" ;;
             confirm_uninstall) echo "Вы уверены, что хотите удалить панель?" ;;
-            confirm_reset_admin) echo "Сбросить учётные данные администратора к значениям по умолчанию?" ;;
             confirm_reset_panel) echo "Сбросить настройки к значениям по умолчанию?" ;;
-            warn_reset_admin)  echo "Не рекомендуется сбрасывать учётные данные администратора к значениям по умолчанию!" ;;
             warn_set_admin)    echo "Не рекомендуется использовать простой текст в качестве учётных данных администратора." ;;
             prompt_username)   echo "Введите имя пользователя:" ;;
             prompt_password)   echo "Введите пароль:" ;;
             prompt_panel_port) echo "Порт панели (пусто — оставить текущее/по умолчанию):" ;;
             prompt_panel_path) echo "Путь панели (пусто — оставить текущее/по умолчанию):" ;;
+            prompt_cert_file)  echo "Путь к файлу сертификата панели (пусто — оставить текущий):" ;;
+            prompt_key_file)   echo "Путь к файлу ключа панели (пусто — оставить текущий):" ;;
             prompt_sub_port)   echo "Порт подписки (пусто — оставить текущее/по умолчанию):" ;;
             prompt_sub_path)   echo "Путь подписки (пусто — оставить текущее/по умолчанию):" ;;
             msg_initializing)  echo "Инициализация, подождите..." ;;
@@ -200,7 +200,7 @@ t() {
             opt_update)        echo "به‌روزرسانی" ;;
             opt_custom_ver)    echo "نسخه دلخواه" ;;
             opt_uninstall)     echo "حذف نصب" ;;
-            opt_reset_admin)   echo "بازنشانی اطلاعات ورود مدیر به پیش‌فرض" ;;
+            opt_reset_admin)   echo "بازنشانی مدیر (نام کاربری admin، رمز عبور جدید)" ;;
             opt_set_admin)     echo "تنظیم اطلاعات ورود مدیر" ;;
             opt_view_admin)    echo "نمایش اطلاعات ورود مدیر" ;;
             opt_reset_panel)   echo "بازنشانی تنظیمات پنل" ;;
@@ -233,14 +233,14 @@ t() {
             msg_cancelled)     echo "لغو شد" ;;
             confirm_update)    echo "آخرین نسخه به‌صورت اجباری دوباره نصب می‌شود و داده‌ها از بین نمی‌روند. ادامه می‌دهید؟" ;;
             confirm_uninstall) echo "آیا از حذف نصب پنل مطمئن هستید؟" ;;
-            confirm_reset_admin) echo "اطلاعات ورود مدیر به پیش‌فرض بازنشانی شود؟" ;;
             confirm_reset_panel) echo "تنظیمات به پیش‌فرض بازنشانی شود؟" ;;
-            warn_reset_admin)  echo "بازنشانی اطلاعات ورود مدیر به پیش‌فرض توصیه نمی‌شود!" ;;
             warn_set_admin)    echo "استفاده از متن ساده برای اطلاعات ورود مدیر توصیه نمی‌شود." ;;
             prompt_username)   echo "نام کاربری را وارد کنید:" ;;
             prompt_password)   echo "رمز عبور را وارد کنید:" ;;
             prompt_panel_port) echo "پورت پنل (برای حفظ مقدار فعلی/پیش‌فرض خالی بگذارید):" ;;
             prompt_panel_path) echo "مسیر پنل (برای حفظ مقدار فعلی/پیش‌فرض خالی بگذارید):" ;;
+            prompt_cert_file)  echo "مسیر فایل گواهی پنل (برای حفظ مقدار فعلی خالی بگذارید):" ;;
+            prompt_key_file)   echo "مسیر فایل کلید پنل (برای حفظ مقدار فعلی خالی بگذارید):" ;;
             prompt_sub_port)   echo "پورت اشتراک (برای حفظ مقدار فعلی/پیش‌فرض خالی بگذارید):" ;;
             prompt_sub_path)   echo "مسیر اشتراک (برای حفظ مقدار فعلی/پیش‌فرض خالی بگذارید):" ;;
             msg_initializing)  echo "در حال آماده‌سازی، لطفاً صبر کنید..." ;;
@@ -260,7 +260,7 @@ t() {
             opt_update)        echo "Cập nhật" ;;
             opt_custom_ver)    echo "Phiên bản tùy chọn" ;;
             opt_uninstall)     echo "Gỡ cài đặt" ;;
-            opt_reset_admin)   echo "Đặt lại thông tin đăng nhập quản trị về mặc định" ;;
+            opt_reset_admin)   echo "Đặt lại quản trị (tên đăng nhập admin, mật khẩu mới)" ;;
             opt_set_admin)     echo "Đặt thông tin đăng nhập quản trị" ;;
             opt_view_admin)    echo "Xem thông tin đăng nhập quản trị" ;;
             opt_reset_panel)   echo "Đặt lại cài đặt bảng điều khiển" ;;
@@ -293,14 +293,14 @@ t() {
             msg_cancelled)     echo "Đã hủy" ;;
             confirm_update)    echo "Thao tác này sẽ cài lại phiên bản mới nhất, dữ liệu sẽ không bị mất. Tiếp tục?" ;;
             confirm_uninstall) echo "Bạn có chắc muốn gỡ cài đặt bảng điều khiển?" ;;
-            confirm_reset_admin) echo "Đặt lại thông tin đăng nhập quản trị về mặc định?" ;;
             confirm_reset_panel) echo "Đặt lại cài đặt về mặc định?" ;;
-            warn_reset_admin)  echo "Không nên đặt lại thông tin đăng nhập quản trị về mặc định!" ;;
             warn_set_admin)    echo "Không nên dùng văn bản đơn giản làm thông tin đăng nhập quản trị." ;;
             prompt_username)   echo "Nhập tên người dùng:" ;;
             prompt_password)   echo "Nhập mật khẩu:" ;;
             prompt_panel_port) echo "Nhập cổng bảng điều khiển (để trống giữ giá trị hiện tại/mặc định):" ;;
             prompt_panel_path) echo "Nhập đường dẫn bảng điều khiển (để trống giữ giá trị hiện tại/mặc định):" ;;
+            prompt_cert_file)  echo "Nhập đường dẫn tệp chứng chỉ bảng điều khiển (để trống giữ giá trị hiện tại):" ;;
+            prompt_key_file)   echo "Nhập đường dẫn tệp khóa bảng điều khiển (để trống giữ giá trị hiện tại):" ;;
             prompt_sub_port)   echo "Nhập cổng đăng ký (để trống giữ giá trị hiện tại/mặc định):" ;;
             prompt_sub_path)   echo "Nhập đường dẫn đăng ký (để trống giữ giá trị hiện tại/mặc định):" ;;
             msg_initializing)  echo "Đang khởi tạo, vui lòng đợi..." ;;
@@ -320,7 +320,7 @@ t() {
             opt_update)        echo "Update" ;;
             opt_custom_ver)    echo "Custom Version" ;;
             opt_uninstall)     echo "Uninstall" ;;
-            opt_reset_admin)   echo "Reset admin credentials to default" ;;
+            opt_reset_admin)   echo "Reset admin (username admin, new password)" ;;
             opt_set_admin)     echo "Set admin credentials" ;;
             opt_view_admin)    echo "View admin credentials" ;;
             opt_reset_panel)   echo "Reset Panel Settings" ;;
@@ -353,14 +353,14 @@ t() {
             msg_cancelled)     echo "Cancelled" ;;
             confirm_update)    echo "This function will forcefully reinstall the latest version, and the data will not be lost. Do you want to continue?" ;;
             confirm_uninstall) echo "Are you sure you want to uninstall the panel?" ;;
-            confirm_reset_admin) echo "Are you sure you want to reset admin's credentials to default?" ;;
             confirm_reset_panel) echo "Are you sure you want to reset settings to default?" ;;
-            warn_reset_admin)  echo "It is not recommended to set admin's credentials to default!" ;;
             warn_set_admin)    echo "It is not recommended to set admin's credentials to a complex text." ;;
             prompt_username)   echo "Please set up your username:" ;;
             prompt_password)   echo "Please set up your password:" ;;
             prompt_panel_port) echo "Enter the panel port (leave blank for existing/default value):" ;;
             prompt_panel_path) echo "Enter the panel path (leave blank for existing/default value):" ;;
+            prompt_cert_file)  echo "Enter the panel certificate file path (leave blank for existing value):" ;;
+            prompt_key_file)   echo "Enter the panel key file path (leave blank for existing value):" ;;
             prompt_sub_port)   echo "Enter the subscription port (leave blank for existing/default value):" ;;
             prompt_sub_path)   echo "Enter the subscription path (leave blank for existing/default value):" ;;
             msg_initializing)  echo "Initializing, please wait..." ;;
@@ -463,6 +463,23 @@ confirm_restart() {
     else
         show_menu
     fi
+}
+
+# wait_status polls the service for up to ten seconds until check_status
+# returns the wanted code (0 running, 1 stopped). A single look after two
+# seconds reported a failure for a service that was only slow to come up.
+# The name must be passed through: with an empty one OpenRC looks up
+# /etc/init.d/ itself and always reports failure.
+wait_status() {
+    local _
+    for _ in 1 2 3 4 5; do
+        sleep 2
+        check_status "$1"
+        if [[ $? == "$2" ]]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 before_show_menu() {
@@ -581,11 +598,9 @@ uninstall() {
 }
 
 reset_admin() {
-    echo "$(t warn_reset_admin)"
-    confirm "$(t confirm_reset_admin)" "n"
-    if [[ $? == 0 ]]; then
-        /usr/local/s-ui/sui admin -reset
-    fi
+    # sui confirms and then asks for the new password twice without echoing
+    # it; `sui admin -reset -yes` is the scripted reset to admin/admin.
+    /usr/local/s-ui/sui admin -reset
     before_show_menu
 }
 
@@ -617,22 +632,32 @@ reset_setting() {
 
 set_setting() {
     echo -e "$(t prompt_panel_port)"
-    read config_port
+    read -r config_port
     echo -e "$(t prompt_panel_path)"
-    read config_path
+    read -r config_path
+    # sui checks that the two load as a pair and refuses otherwise; clearing
+    # them (back to HTTP) is `/usr/local/s-ui/sui setting -clearCert` -- the
+    # binary, not this script, which has no setting subcommand.
+    echo -e "$(t prompt_cert_file)"
+    read -r config_certFile
+    echo -e "$(t prompt_key_file)"
+    read -r config_keyFile
 
     echo -e "$(t prompt_sub_port)"
-    read config_subPort
+    read -r config_subPort
     echo -e "$(t prompt_sub_path)"
-    read config_subPath
+    read -r config_subPath
 
     echo -e "${yellow}$(t msg_initializing)${plain}"
-    params=""
-    [ -z "$config_port" ] || params="$params -port $config_port"
-    [ -z "$config_path" ] || params="$params -path $config_path"
-    [ -z "$config_subPort" ] || params="$params -subPort $config_subPort"
-    [ -z "$config_subPath" ] || params="$params -subPath $config_subPath"
-    /usr/local/s-ui/sui setting ${params}
+    # An array, not a string: a path with spaces must stay one argument.
+    params=()
+    [ -z "$config_port" ] || params+=(-port "$config_port")
+    [ -z "$config_path" ] || params+=(-path "$config_path")
+    [ -z "$config_certFile" ] || params+=(-certFile "$config_certFile")
+    [ -z "$config_keyFile" ] || params+=(-keyFile "$config_keyFile")
+    [ -z "$config_subPort" ] || params+=(-subPort "$config_subPort")
+    [ -z "$config_subPath" ] || params+=(-subPath "$config_subPath")
+    /usr/local/s-ui/sui setting "${params[@]}"
     before_show_menu
 }
 
@@ -659,12 +684,10 @@ start() {
         LOGI -e "${1} is running, No need to start again, If you need to restart, please select restart"
     else
         svc_start $1
-        sleep 2
-        check_status $1
-        if [[ $? == 0 ]]; then
+        if wait_status $1 0; then
             LOGI "${1} Started Successfully"
         else
-            LOGE "Failed to start ${1}, Probably because it takes longer than two seconds to start, Please check the log information later"
+            LOGE "Failed to start ${1} within 10 seconds, Please check the log information later"
         fi
     fi
 
@@ -680,14 +703,10 @@ stop() {
         LOGI "${1} stopped, No need to stop again!"
     else
         svc_stop $1
-        sleep 2
-        # Must pass $1 — empty name makes OpenRC look up /etc/init.d/ and
-        # always report failure even when the stop itself succeeded.
-        check_status $1
-        if [[ $? == 1 ]]; then
+        if wait_status $1 1; then
             LOGI "${1} stopped successfully"
         else
-            LOGE "Failed to stop ${1}, Probably because the stop time exceeds two seconds, Please check the log information later"
+            LOGE "Failed to stop ${1} within 10 seconds, Please check the log information later"
         fi
     fi
 
@@ -698,12 +717,10 @@ stop() {
 
 restart() {
     svc_restart $1
-    sleep 2
-    check_status $1
-    if [[ $? == 0 ]]; then
+    if wait_status $1 0; then
         LOGI "${1} Restarted successfully"
     else
-        LOGE "Failed to restart ${1}, Probably because it takes longer than two seconds to start, Please check the log information later"
+        LOGE "Failed to restart ${1} within 10 seconds, Please check the log information later"
     fi
     if [[ $# == 1 ]]; then
         before_show_menu

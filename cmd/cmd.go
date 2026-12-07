@@ -24,6 +24,9 @@ func ParseCmd() {
 	var path string
 	var subPort int
 	var subPath string
+	var certFile string
+	var keyFile string
+	var clearCert bool
 	var reset bool
 	var assumeYes bool
 	var show bool
@@ -38,6 +41,9 @@ func ParseCmd() {
 	settingCmd.BoolVar(&show, "show", false, "show current settings")
 	settingCmd.IntVar(&port, "port", 0, "set panel port")
 	settingCmd.StringVar(&path, "path", "", "set panel path")
+	settingCmd.StringVar(&certFile, "certFile", "", "set panel certificate file path (checked against the key)")
+	settingCmd.StringVar(&keyFile, "keyFile", "", "set panel private key file path (checked against the certificate)")
+	settingCmd.BoolVar(&clearCert, "clearCert", false, "clear the panel certificate and key paths, to serve HTTP after a restart")
 	settingCmd.IntVar(&subPort, "subPort", 0, "set sub port")
 	settingCmd.StringVar(&subPath, "subPath", "", "set sub path")
 
@@ -128,8 +134,11 @@ func ParseCmd() {
 		case reset:
 			resetSetting(assumeYes)
 		default:
-			updateSetting(port, path, subPort, subPath)
+			ok := updateSetting(port, path, certFile, keyFile, clearCert, subPort, subPath)
 			showSetting()
+			if !ok {
+				os.Exit(1)
+			}
 		}
 
 	case "backup":
@@ -143,4 +152,15 @@ func ParseCmd() {
 		fmt.Println("Invalid subcommands")
 		flag.Usage()
 	}
+}
+
+// selfCommand is how to run this binary again, for the hints the CLI prints.
+// Not "s-ui": that is the management script, which has no admin or setting
+// subcommand, and the binary itself is not on PATH (/usr/local/s-ui/sui on a
+// scripted install, elsewhere in Docker or on Windows).
+func selfCommand() string {
+	if len(os.Args) > 0 && os.Args[0] != "" {
+		return os.Args[0]
+	}
+	return "sui"
 }
