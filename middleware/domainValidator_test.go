@@ -26,6 +26,13 @@ func TestDomainValidator(t *testing.T) {
 		{"[2001:db8::1]", "[2001:db8::1]", http.StatusOK},
 		{"2001:db8::1", "[2001:db8::2]", http.StatusForbidden},
 		{"panel.example", "", http.StatusForbidden},
+		// An address matches in any spelling, as the SNI check does.
+		{"2001:DB8:0::1", "[2001:db8::1]:2095", http.StatusOK},
+		{"2001:db8::1", "[2001:0db8:0000::0001]", http.StatusOK},
+		{"[2001:db8::1]", "[2001:db8::1]:2095", http.StatusOK},
+		{"192.0.2.1", "192.0.2.10:2095", http.StatusForbidden},
+		{"192.0.2.1", "panel.example", http.StatusForbidden},
+		{"192.0.2.1", "", http.StatusForbidden},
 	} {
 		engine := gin.New()
 		engine.Use(DomainValidator(tc.domain))
