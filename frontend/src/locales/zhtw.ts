@@ -763,6 +763,7 @@ export default {
     idleTimeout: "閒置超時",
     pingTimeout: "Ping 超時",
     grpcServiceName: "服務名稱",
+    grpcServiceNameSlash: "包含 \"/\"：大多數用戶端（Xray、sing-box）將無法連線。請僅使用字母、數字和 - _ .",
     grpcPws: "允許無流",
   },
   mux: {
