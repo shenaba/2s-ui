@@ -126,6 +126,7 @@
       <ToggleRow v-model="subEncode" :label="$t('setting.subEncode')" />
       <ToggleRow v-model="subShowInfo" :label="$t('setting.subInfo')" />
       <ToggleRow v-model="subRemarkPrefix" :label="$t('setting.subRemarkPrefix')" />
+      <ToggleRow v-model="subRealityMLKEM" :label="$t('setting.subRealityMLKEM')" :desc="$t('setting.subRealityMLKEMDesc')" />
       <SRow :label="$t('setting.update')" :hint="$t('date.h')">
         <input class="input mono" type="number" min="0" v-model.number="subUpdates" />
       </SRow>
@@ -498,6 +499,7 @@ const settings = ref({
   subEncode: "true",
   subShowInfo: "false",
   subRemarkPrefix: "true",
+  subRealityMLKEM: "true",
   subURI: "",
   subJsonExt: "",
   subJsonExcludePkgUrls: "",
@@ -1037,6 +1039,11 @@ const subEncode = computed({
 const subRemarkPrefix = computed({
   get: () => { return settings.value.subRemarkPrefix != "false" },
   set: (v: boolean) => { settings.value.subRemarkPrefix = v ? "true" : "false" }
+})
+
+const subRealityMLKEM = computed({
+  get: () => { return settings.value.subRealityMLKEM != "false" },
+  set: (v: boolean) => { settings.value.subRealityMLKEM = v ? "true" : "false" }
 })
 
 const subShowInfo = computed({

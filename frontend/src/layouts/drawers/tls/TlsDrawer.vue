@@ -359,7 +359,7 @@ const changeTlsType = () => {
       reality: { enabled: true, handshake: { server_port: 443 }, short_id: RandomUtil.randomShortId() },
       server_name: '',
     }
-    tlsData.value.client = <oTls>{ reality: { public_key: '' }, utls: defaultOutTls.utls }
+    tlsData.value.client = <oTls>{ reality: { public_key: '' }, utls: structuredClone(defaultOutTls.utls) }
   } else {
     tlsData.value.server = <iTls>{ enabled: true }
     tlsData.value.client = <oTls>{}
@@ -700,7 +700,7 @@ const optionSNI = computed({
 })
 const optionALPN = computed({
   get: (): boolean => inTls.value.alpn != undefined,
-  set: (v: boolean) => { inTls.value.alpn = v ? defaultInTls.alpn : undefined },
+  set: (v: boolean) => { inTls.value.alpn = v ? structuredClone(defaultInTls.alpn) : undefined },
 })
 const optionMinV = computed({
   get: (): boolean => inTls.value.min_version != undefined,
@@ -712,11 +712,11 @@ const optionMaxV = computed({
 })
 const optionCS = computed({
   get: (): boolean => inTls.value.cipher_suites != undefined,
-  set: (v: boolean) => { inTls.value.cipher_suites = v ? defaultInTls.cipher_suites : undefined },
+  set: (v: boolean) => { inTls.value.cipher_suites = v ? structuredClone(defaultInTls.cipher_suites) : undefined },
 })
 const optionFP = computed({
   get: (): boolean => outTls.value.utls != undefined,
-  set: (v: boolean) => { outTls.value.utls = v ? defaultOutTls.utls : undefined },
+  set: (v: boolean) => { outTls.value.utls = v ? structuredClone(defaultOutTls.utls) : undefined },
 })
 const optionStore = computed({
   get: (): boolean => inTls.value.store != undefined,

@@ -769,6 +769,13 @@ func getTransport(tp_type string, q *url.Values) map[string]interface{} {
 	return transport
 }
 
+// RealityMLKEMKey is the share-link parameter and mihomo reality-opts key for
+// REALITY's X25519MLKEM768 key share. GetOutboundForClash (and, for local
+// inbounds, the Clash export itself) stores it under the same name on the
+// outbound's tls.reality, for ConvertToClashMeta to read back; WithRealityMLKEM
+// writes it onto the panel's own vless share links.
+const RealityMLKEMKey = "support-x25519mlkem768"
+
 // GetOutboundForClash is GetOutbound for the Clash export, which can carry an
 // Xray XHTTP transport that sing-box cannot. A vless link with type=xhttp (or
 // its old name splithttp) keeps host/path/mode and the JSON "extra" blob on its
@@ -793,6 +800,22 @@ func GetOutboundForClash(uri string, i int) (*map[string]interface{}, string, er
 	// says nothing.
 	if encryption := strings.TrimSpace(q.Get("encryption")); encryption != "" && encryption != "none" {
 		(*outbound)["encryption"] = encryption
+	}
+	// REALITY's ML-KEM key share (#346), mihomo's support-x25519mlkem768.
+	// sing-box's reality client has no such option and rejects unknown fields,
+	// so it too rides only this path. Read the way mihomo's own link converter
+	// reads it (MetaCubeX/mihomo#3199): strconv.ParseBool, an explicit false
+	// kept, empty or unparsable left unset, and nothing without a public key.
+	if value := q.Get(RealityMLKEMKey); value != "" {
+		if enabled, parseErr := strconv.ParseBool(value); parseErr == nil {
+			if tls, ok := (*outbound)["tls"].(map[string]interface{}); ok {
+				if reality, ok := tls["reality"].(map[string]interface{}); ok {
+					if pbk, _ := reality["public_key"].(string); pbk != "" {
+						reality[RealityMLKEMKey] = enabled
+					}
+				}
+			}
+		}
 	}
 	tp := strings.ToLower(q.Get("type"))
 	if tp != "xhttp" && tp != "splithttp" {

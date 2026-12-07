@@ -2,6 +2,8 @@ package sub
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -545,5 +547,291 @@ func TestClashWsHostFollowsSharedRule(t *testing.T) {
 		if got := headers["Host"]; got != tc.want {
 			t.Errorf("%s: Host = %#v, want %#v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// An external vless Reality link's support-x25519mlkem768 reaches the Clash
+// proxy's reality-opts (#346); a link without it keeps the output it had.
+func TestClashExternalRealityMLKEM(t *testing.T) {
+	setupSubDB(t)
+	const base = "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&pbk=pk&sid=a1&sni=example.com&fp=chrome&flow=xtls-rprx-vision"
+	for _, tc := range []struct {
+		name, query string
+		want        interface{} // nil = the key must be absent
+	}{
+		{"absent", "", nil},
+		{"true", "&support-x25519mlkem768=true", true},
+		{"false", "&support-x25519mlkem768=false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal([]Link{{Type: "external", Uri: base + tc.query + "#reality"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			links := json.RawMessage(raw)
+			outbounds, _ := (&LinkService{}).GetExternalOutboundsForClash(&links)
+			if len(outbounds) != 1 {
+				t.Fatalf("got %d outbounds, want 1", len(outbounds))
+			}
+			yamlOut, err := (&ClashService{}).ConvertToClashMeta(&outbounds, basicClashConfig)
+			if err != nil {
+				t.Fatalf("ConvertToClashMeta: %v", err)
+			}
+			opts, ok := firstProxy(t, yamlOut)["reality-opts"].(map[string]interface{})
+			if !ok {
+				t.Fatal("reality-opts missing")
+			}
+			if opts["public-key"] != "pk" || opts["short-id"] != "a1" {
+				t.Errorf("reality-opts lost its keys: %v", opts)
+			}
+			got, present := opts["support-x25519mlkem768"]
+			if tc.want == nil {
+				if present {
+					t.Errorf("support-x25519mlkem768 = %v, want it absent", got)
+				}
+			} else if got != tc.want {
+				t.Errorf("support-x25519mlkem768 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// This panel's own Reality inbounds are served to mihomo with the ML-KEM key
+// share kept (#346): their server is the embedded sing-box, which handles it.
+// An external link (a replica's included) keeps saying for itself, and the
+// sing-box JSON subscription never carries the field, which sing-box refuses.
+func TestClashLocalRealityMLKEM(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+
+	outJson := func(server string, reality bool) json.RawMessage {
+		tls := `{"enabled":true,"server_name":"www.cloudflare.com"}`
+		if reality {
+			tls = `{"enabled":true,"reality":{"enabled":true,"public_key":"pk","short_id":"a1"},"server_name":"www.cloudflare.com"}`
+		}
+		return json.RawMessage(`{"type":"vless","tag":"` + server + `","server":"` + server + `","server_port":443,"tls":` + tls + `}`)
+	}
+	var ids []uint
+	for _, in := range []struct {
+		server  string
+		reality bool
+	}{{"reality.example.com", true}, {"tls.example.com", false}} {
+		row := &model.Inbound{
+			Type: "vless", Tag: in.server, Addrs: json.RawMessage(`[]`),
+			OutJson: outJson(in.server, in.reality), Options: json.RawMessage(`{}`),
+		}
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed inbound: %v", err)
+		}
+		ids = append(ids, row.Id)
+	}
+	inbounds, _ := json.Marshal(ids)
+	links, _ := json.Marshal([]Link{{Type: "external", Remark: "ext", Uri: replicaLink}})
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "submlkem", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(inbounds), Links: json.RawMessage(links),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	raw, _, err := (&ClashService{}).GetClash("submlkem")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		server, _ := proxy["server"].(string)
+		seen[server] = true
+		opts, hasReality := proxy["reality-opts"].(map[string]interface{})
+		got, present := opts["support-x25519mlkem768"]
+		switch server {
+		case "reality.example.com":
+			if !hasReality || got != true {
+				t.Errorf("local reality proxy: reality-opts = %v, want support-x25519mlkem768: true", opts)
+			}
+		case "tls.example.com":
+			if hasReality {
+				t.Errorf("local tls proxy grew reality-opts: %v", opts)
+			}
+		case "jp.example.com":
+			if present {
+				t.Errorf("external link without the parameter got support-x25519mlkem768 = %v", got)
+			}
+		}
+	}
+	for _, server := range []string{"reality.example.com", "tls.example.com", "jp.example.com"} {
+		if !seen[server] {
+			t.Errorf("no proxy for %s:\n%s", server, *raw)
+		}
+	}
+
+	jsonRaw, _, err := (&JsonService{}).GetJson("submlkem", "json")
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	if strings.Contains(*jsonRaw, util.RealityMLKEMKey) {
+		t.Errorf("%s reached the sing-box JSON subscription:\n%s", util.RealityMLKEMKey, *jsonRaw)
+	}
+}
+
+// A subscription address that overrides the reality block with another
+// server's key is some other REALITY server, not the embedded sing-box, so it
+// keeps mihomo's default (#346). One that keeps the inbound's key -- no
+// override, or only a different short_id -- is still this panel's server.
+func TestClashLocalRealityMLKEMAddressOverride(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+
+	row := &model.Inbound{
+		Type: "vless", Tag: "reality-in",
+		OutJson: json.RawMessage(`{"type":"vless","tag":"reality-in","server":"base.example.com","server_port":443,` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"own","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+		Addrs: json.RawMessage(`[` +
+			`{"server":"plain.example.com","server_port":443,"remark":"-plain"},` +
+			`{"server":"relay.example.com","server_port":443,"remark":"-relay","tls":{"enabled":true,"reality":{"enabled":true,"public_key":"relay","short_id":"b2"}}},` +
+			`{"server":"sid.example.com","server_port":443,"remark":"-sid","tls":{"enabled":true,"reality":{"enabled":true,"public_key":"own","short_id":"c3"}}}` + `,` +
+			// What the address form saves after only a short_id was typed.
+			`{"server":"blank.example.com","server_port":443,"remark":"-blank","tls":{"enabled":true,"reality":{"enabled":true,"public_key":"","short_id":"d4"}}}` +
+			`]`),
+		Options: json.RawMessage(`{}`),
+	}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatalf("seed inbound: %v", err)
+	}
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "submlkemaddr", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d]`, row.Id)), Links: json.RawMessage(`[]`),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	raw, _, err := (&ClashService{}).GetClash("submlkemaddr")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	want := map[string]interface{}{"plain.example.com": true, "relay.example.com": nil, "sid.example.com": true, "blank.example.com": true}
+	seen := 0
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		server, _ := proxy["server"].(string)
+		w, known := want[server]
+		if !known {
+			continue
+		}
+		seen++
+		opts, _ := proxy["reality-opts"].(map[string]interface{})
+		if server == "blank.example.com" && (opts["public-key"] != "own" || opts["short-id"] != "d4") {
+			t.Errorf("an address that set only its short_id lost the inbound's key: %v", opts)
+		}
+		got, present := opts["support-x25519mlkem768"]
+		if w == nil && present {
+			t.Errorf("%s (another server's key): support-x25519mlkem768 = %v, want it absent", server, got)
+		}
+		if w != nil && got != w {
+			t.Errorf("%s: reality-opts = %v, want support-x25519mlkem768: %v", server, opts, w)
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("got %d of %d address proxies:\n%s", seen, len(want), *raw)
+	}
+}
+
+// With subRealityMLKEM off, a local Reality inbound goes back to mihomo's own
+// default -- no support-x25519mlkem768 -- while an external link that asks for
+// it still says so.
+func TestClashLocalRealityMLKEMSettingOff(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "subRealityMLKEM", Value: "false"}).Error; err != nil {
+		t.Fatalf("seed setting: %v", err)
+	}
+	row := &model.Inbound{
+		Type: "vless", Tag: "reality-in", Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{}`),
+		OutJson: json.RawMessage(`{"type":"vless","tag":"reality-in","server":"local.example.com","server_port":443,` +
+			`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"own","short_id":"a1"},"server_name":"www.cloudflare.com"}}`),
+	}
+	if err := db.Create(row).Error; err != nil {
+		t.Fatalf("seed inbound: %v", err)
+	}
+	links, _ := json.Marshal([]Link{{Type: "external", Remark: "ext", Uri: strings.Replace(replicaLink, "#", "&support-x25519mlkem768=true#", 1)}})
+	if err := db.Create(&model.Client{
+		Enable: true, Name: "submlkemoff", Config: json.RawMessage(clientVlessConfig),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d]`, row.Id)), Links: json.RawMessage(links),
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	raw, _, err := (&ClashService{}).GetClash("submlkemoff")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	seen := 0
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		opts, _ := proxy["reality-opts"].(map[string]interface{})
+		got, present := opts["support-x25519mlkem768"]
+		switch proxy["server"] {
+		case "local.example.com":
+			seen++
+			if present {
+				t.Errorf("setting off, local proxy still has support-x25519mlkem768 = %v", got)
+			}
+		case "jp.example.com":
+			seen++
+			if got != true {
+				t.Errorf("external link's own parameter lost with the setting off: %v", opts)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("got %d of 2 proxies:\n%s", seen, *raw)
+	}
+}
+
+// A node replica is built from the same rows as a local inbound since #336,
+// but its Reality server is the node's, of a version not known here: its Clash
+// proxy keeps mihomo's default (#346).
+func TestClashNodeReplicaRealityNotMarked(t *testing.T) {
+	setupSubDB(t)
+	seedNodeReplicaClient(t, "subreplicamlkem")
+
+	raw, _, err := (&ClashService{}).GetClash("subreplicamlkem")
+	if err != nil {
+		t.Fatalf("GetClash: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal clash config: %v", err)
+	}
+	seen := false
+	for _, item := range cfg["proxies"].([]interface{}) {
+		proxy := item.(map[string]interface{})
+		if proxy["server"] != "jp.example.com" {
+			continue
+		}
+		seen = true
+		opts, _ := proxy["reality-opts"].(map[string]interface{})
+		if opts["public-key"] != "pk" {
+			t.Errorf("replica proxy lost its reality-opts: %v", opts)
+		}
+		if got, present := opts["support-x25519mlkem768"]; present {
+			t.Errorf("replica proxy got support-x25519mlkem768 = %v", got)
+		}
+	}
+	if !seen {
+		t.Fatalf("no replica proxy:\n%s", *raw)
 	}
 }

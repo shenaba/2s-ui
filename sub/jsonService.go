@@ -437,12 +437,9 @@ func addrCopies(e *subEntry, clientRemark string) []subCopy {
 		// Override TLS
 		if addrTls, ok := addr["tls"].(map[string]interface{}); ok {
 			outTls, _ := newOut["tls"].(map[string]interface{})
-			if outTls == nil {
-				outTls = make(map[string]interface{})
-			}
-			for key, value := range addrTls {
-				outTls[key] = value
-			}
+			// The same merge the share links use (util.MergeAddrTls): an
+			// address that only changes its short_id keeps the inbound's key.
+			outTls = util.MergeAddrTls(outTls, addrTls)
 			// Per-address overrides are free-form maps — filter them too (#51).
 			util.StripServerTlsFields(outTls)
 			newOut["tls"] = outTls

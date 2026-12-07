@@ -339,6 +339,8 @@ export default {
     subEncode: "رمزگذاری",
     subInfo: "نمایش اطلاعات کاربر",
     subRemarkPrefix: "افزودن توضیح کاربر به ابتدای نام نودها",
+    subRealityMLKEM: "mihomo: حفظ ML-KEM برای Reality این پنل",
+    subRealityMLKEMDesc: "برای نودهای Reality خود این پنل، در اشتراک Clash و لینک‌های vless مقدار support-x25519mlkem768 را می‌نویسد تا mihomo تبادل کلید X25519MLKEM768 را نگه دارد. اگر پروکسی جلویی یا سایت مقصد handshake با ClientHello بزرگ‌تر مشکل دارد، آن را خاموش کنید.",
     subCustomHeaders: "هدرهای سفارشی",
     subCustomHeadersHint: "به هر پاسخ سابسکریپشن اضافه می‌شود، هر خط یک «Name: value»؛ خطوطی که با # شروع شوند نادیده گرفته می‌شوند. هدرهایی که خود پنل تنظیم می‌کند قابل بازنویسی نیستند.",
     path: "مسیر پیشفرض",

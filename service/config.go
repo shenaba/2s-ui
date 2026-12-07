@@ -726,10 +726,13 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		restartCore = true
 	case "settings":
 		remarkPrefix := s.SettingService.SubRemarkPrefix(tx)
+		realityMLKEM := s.SettingService.SubRealityMLKEM(tx)
 		err = s.SettingService.Save(tx, data)
-		// Stored client links carry the remark prefix, so flipping it has to
-		// rebuild them, the way a TLS edit does.
-		if err == nil && s.SettingService.SubRemarkPrefix(tx) != remarkPrefix {
+		// Stored client links carry the remark prefix and the Reality ML-KEM
+		// switch, so flipping either has to rebuild them, the way a TLS edit
+		// does.
+		if err == nil && (s.SettingService.SubRemarkPrefix(tx) != remarkPrefix ||
+			s.SettingService.SubRealityMLKEM(tx) != realityMLKEM) {
 			err = s.ClientService.RebuildLocalLinks(tx, hostname)
 		}
 	case "nodes":

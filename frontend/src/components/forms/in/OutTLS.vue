@@ -177,7 +177,7 @@ const optionSNI = computed({
 
 const optionALPN = computed({
   get: (): boolean => tls.value.alpn != undefined,
-  set: (v: boolean) => { props.outbound.tls.alpn = v ? defaultOutTls.alpn : undefined },
+  set: (v: boolean) => { props.outbound.tls.alpn = v ? structuredClone(defaultOutTls.alpn) : undefined },
 })
 
 const optionMinV = computed({
@@ -192,22 +192,22 @@ const optionMaxV = computed({
 
 const optionCS = computed({
   get: (): boolean => tls.value.cipher_suites != undefined,
-  set: (v: boolean) => { props.outbound.tls.cipher_suites = v ? defaultOutTls.cipher_suites : undefined },
+  set: (v: boolean) => { props.outbound.tls.cipher_suites = v ? structuredClone(defaultOutTls.cipher_suites) : undefined },
 })
 
 const optionFP = computed({
   get: (): boolean => tls.value.utls != undefined,
-  set: (v: boolean) => { props.outbound.tls.utls = v ? defaultOutTls.utls : undefined },
+  set: (v: boolean) => { props.outbound.tls.utls = v ? structuredClone(defaultOutTls.utls) : undefined },
 })
 
 const optionReality = computed({
   get: (): boolean => tls.value.reality != undefined,
-  set: (v: boolean) => { props.outbound.tls.reality = v ? defaultOutTls.reality : undefined },
+  set: (v: boolean) => { props.outbound.tls.reality = v ? structuredClone(defaultOutTls.reality) : undefined },
 })
 
 const optionEch = computed({
   get: (): boolean => tls.value.ech != undefined,
-  set: (v: boolean) => { props.outbound.tls.ech = v ? defaultOutTls.ech : undefined },
+  set: (v: boolean) => { props.outbound.tls.ech = v ? structuredClone(defaultOutTls.ech) : undefined },
 })
 
 const optionFragment = computed({

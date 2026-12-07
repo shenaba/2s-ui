@@ -9,6 +9,7 @@ import (
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/util"
 )
 
 func TestSubRemarkPrefixRebuildsLinks(t *testing.T) {
@@ -112,5 +113,122 @@ func TestRebuildLocalLinksIncludesNodeReplicas(t *testing.T) {
 	}
 	if !sawLocal || !sawExternal || !sawReplica {
 		t.Errorf("want the local inbound's link and the node's external link kept, got %s", stored.Links)
+	}
+}
+
+// subRealityMLKEM decides whether a local Reality inbound's stored vless links
+// carry support-x25519mlkem768=true (#346), and saving the setting through the
+// settings endpoint rebuilds them, the way subRemarkPrefix does.
+func TestSubRealityMLKEMRebuildsLinks(t *testing.T) {
+	s := runningPanel(t)
+	db := database.GetDB()
+	if _, err := (&SettingService{}).GetAllSetting(); err != nil {
+		t.Fatal(err)
+	}
+	tls := model.Tls{
+		Name:   "reality",
+		Server: json.RawMessage(`{"enabled":true,"server_name":"www.cloudflare.com","reality":{"enabled":true,"private_key":"x","short_id":["a1"]}}`),
+		Client: json.RawMessage(`{"reality":{"public_key":"own"}}`),
+	}
+	if err := db.Create(&tls).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound := model.Inbound{Type: "vless", Tag: "vl-reality", TlsId: tls.Id,
+		Options: json.RawMessage(`{"listen_port": 443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`)}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := model.Client{
+		Enable:   true,
+		Name:     "c1",
+		Config:   json.RawMessage(`{"vless": {"name": "c1", "uuid": "8b5e6d3c-3f3e-4c1a-9b1e-2b8a4f6f0a11"}}`),
+		Inbounds: json.RawMessage(fmt.Sprintf("[%d]", inbound.Id)),
+		Links:    json.RawMessage(`[]`),
+	}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	stored := func() string {
+		t.Helper()
+		var c model.Client
+		if err := db.First(&c, client.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(c.Links), "pbk=own") {
+			t.Fatalf("no reality link stored: %s", c.Links)
+		}
+		return string(c.Links)
+	}
+
+	// The default is on: a link built now carries it.
+	if err := (&ClientService{}).RebuildLocalLinks(db, "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); !strings.Contains(got, "support-x25519mlkem768=true") {
+		t.Errorf("default on: link lacks the parameter: %s", got)
+	}
+	if err := save(t, s, "settings", "set", `{"subRealityMLKEM": "false"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); strings.Contains(got, "support-x25519mlkem768") {
+		t.Errorf("switched off: stored link still carries the parameter: %s", got)
+	}
+	if err := save(t, s, "settings", "set", `{"subRealityMLKEM": "true"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); !strings.Contains(got, "support-x25519mlkem768=true") {
+		t.Errorf("switched back on: link lacks the parameter: %s", got)
+	}
+}
+
+// Flipping a setting from another host (127.0.0.1, an SSH tunnel) must not move
+// an address-less inbound's links there: RebuildLocalLinks keeps the server the
+// stored links already name, and uses the request's host only for an inbound
+// that has none yet.
+func TestRebuildLocalLinksKeepsStoredHost(t *testing.T) {
+	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
+		t.Fatal(err)
+	}
+	db := database.GetDB()
+	known := model.Inbound{Type: "vless", Tag: "known", Options: json.RawMessage(`{"listen_port": 443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`)}
+	fresh := model.Inbound{Type: "vless", Tag: "fresh", Options: json.RawMessage(`{"listen_port": 8443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`)}
+	for _, in := range []*model.Inbound{&known, &fresh} {
+		if err := db.Create(in).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := model.Client{
+		Enable:   true,
+		Name:     "c1",
+		Config:   json.RawMessage(`{"vless": {"name": "c1", "uuid": "8b5e6d3c-3f3e-4c1a-9b1e-2b8a4f6f0a11"}}`),
+		Inbounds: json.RawMessage(fmt.Sprintf("[%d, %d]", known.Id, fresh.Id)),
+		Links:    json.RawMessage(`[{"remark": "known", "type": "local", "uri": "vless://8b5e6d3c-3f3e-4c1a-9b1e-2b8a4f6f0a11@panel.example.com:443?type=tcp#known"}]`),
+	}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (&ClientService{}).RebuildLocalLinks(db, "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.Client
+	if err := db.First(&stored, client.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	var links []map[string]string
+	if err := json.Unmarshal(stored.Links, &links); err != nil {
+		t.Fatal(err)
+	}
+	hosts := map[string]string{}
+	for _, l := range links {
+		if l["type"] == "local" {
+			hosts[l["remark"]] = util.LinkHost(l["uri"])
+		}
+	}
+	if hosts["known"] != "panel.example.com" {
+		t.Errorf("an inbound's stored host moved to the request's: got %q, links %s", hosts["known"], stored.Links)
+	}
+	if hosts["fresh"] != "127.0.0.1" {
+		t.Errorf("an inbound with no stored link should take the request host: got %q, links %s", hosts["fresh"], stored.Links)
 	}
 }

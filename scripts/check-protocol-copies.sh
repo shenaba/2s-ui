@@ -23,14 +23,15 @@ cd "$(dirname "$0")/.."
 # while the Go cache was warm -- the first go.sum change (a dependabot PR) got
 # "gone from sing" for a file that was merely not downloaded. A module read
 # below must be listed here.
-go mod download github.com/sagernet/sing-box github.com/sagernet/sing github.com/sagernet/sing-quic
+go mod download github.com/sagernet/sing-box github.com/sagernet/sing github.com/sagernet/sing-quic github.com/metacubex/utls
 
 VERSION=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-box)
 MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-box)
 SING_MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing)
 QUIC_MODDIR=$(go list -m -f '{{.Dir}}' github.com/sagernet/sing-quic)
+UTLS_MODDIR=$(go list -m -f '{{.Dir}}' github.com/metacubex/utls)
 
-for dir in "$MODDIR" "$SING_MODDIR" "$QUIC_MODDIR"; do
+for dir in "$MODDIR" "$SING_MODDIR" "$QUIC_MODDIR" "$UTLS_MODDIR"; do
   if [ ! -d "$dir" ]; then
     echo "module not in cache after go mod download: '$dir'" >&2
     exit 1
@@ -339,6 +340,44 @@ if [ "$quic_status" -ne 0 ]; then
   echo
   echo "Upstream changed files that core/quicgrace mirrors." >&2
   echo "Read them in $QUIC_MODDIR against core/quicgrace and gracefulTLS, then update quic_sha256." >&2
+  status=1
+fi
+
+# The Clash export and the stored vless links turn on mihomo's
+# support-x25519mlkem768 for this panel's own Reality inbounds (#346,
+# markLocalRealityMLKEM in sub/clashService.go, util.WithRealityMLKEM). That
+# is only safe because the embedded Reality server accepts a ClientHello whose
+# X25519 share sits inside an X25519MLKEM768 one: sing-box's
+# common/tls/reality_server.go hands the handshake to metacubex/utls's
+# RealityServer, which takes the auth key from the X25519 half and follows the
+# handshake target into X25519MLKEM768. Neither file is ours, and a server that
+# stopped doing that would leave every mihomo client of a local Reality node
+# that sends only the hybrid share failing authentication -- with nothing here
+# failing. Pinned the same way: when one changes, check that the server still
+# handles an X25519MLKEM768 key share, then update the sum (or turn the
+# default of the subRealityMLKEM setting off).
+reality_status=0
+check_reality_file() {
+  label=$1 file=$2 want=$3
+  if [ ! -f "$file" ]; then
+    echo "  $label: FAIL - gone"
+    reality_status=1
+  elif [ "$(sha256_of "$file")" = "$want" ]; then
+    echo "  $label: ok"
+  else
+    echo "  $label: CHANGED - sha256 $(sha256_of "$file")"
+    reality_status=1
+  fi
+}
+echo "checking the Reality server the ML-KEM default relies on"
+check_reality_file "sing-box common/tls/reality_server.go" "$MODDIR/common/tls/reality_server.go" \
+  c0a09a064f2898fb8a796a906bf79cdc4cbb3e4dd8165900ac95cf6f1eb36a47
+check_reality_file "metacubex/utls reality.go" "$UTLS_MODDIR/reality.go" \
+  2e9aa5d2c384798b06ba72551d7c8b3205edd156141fe31e31166e2b26dcc433
+if [ "$reality_status" -ne 0 ]; then
+  echo
+  echo "The Reality server under subRealityMLKEM changed." >&2
+  echo "Check that $UTLS_MODDIR/reality.go still accepts an X25519MLKEM768 key share, then update the sums in this script." >&2
   status=1
 fi
 exit "$status"

@@ -125,6 +125,7 @@ var defaultValueMap = map[string]string{
 	"subClashNoDefGrp":   "false",
 	"subClashSprtAll":    "false",
 	"subClashUdp":        "false",
+	"subRealityMLKEM":    "true",
 	"subCustomHeaders":   "",
 	"globalReset":        "",
 	"globalResetLast":    "0",
@@ -829,6 +830,23 @@ func (s *SettingService) GetConfig() (string, error) {
 
 func (s *SettingService) SetConfig(config string) error {
 	return s.setString("config", config)
+}
+
+// SubRealityMLKEM reports whether this panel's own Reality inbounds are served
+// to mihomo with its ML-KEM key share kept (#346): support-x25519mlkem768 in
+// the Clash export and on stored vless share links. On by default -- their
+// server is the embedded sing-box, which handles it -- and a switch so an
+// operator whose front or handshake target chokes on the larger ClientHello can
+// go back to mihomo's own default. Like SubRemarkPrefix it reads through the
+// caller's db, and flipping it rebuilds the stored links.
+func (s *SettingService) SubRealityMLKEM(db *gorm.DB) bool {
+	setting := &model.Setting{}
+	value := defaultValueMap["subRealityMLKEM"]
+	if err := db.Model(model.Setting{}).Where("key = ?", "subRealityMLKEM").First(setting).Error; err == nil {
+		value = setting.Value
+	}
+	enabled, err := strconv.ParseBool(value)
+	return err != nil || enabled
 }
 
 // SubRemarkPrefix reports whether node names in subscriptions and stored

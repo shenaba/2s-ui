@@ -339,6 +339,8 @@ export default {
     subEncode: "启用 Base64 编码",
     subInfo: "启用用户信息",
     subRemarkPrefix: "节点名前加用户备注",
+    subRealityMLKEM: "mihomo：本面板 Reality 保留 ML-KEM",
+    subRealityMLKEMDesc: "在 Clash 订阅和 vless 分享链接中，为本面板自己的 Reality 节点写入 support-x25519mlkem768，让 mihomo 保留 X25519MLKEM768 密钥交换。若前置分流或伪装目标站处理不了更大的 ClientHello，请关闭。",
     subCustomHeaders: "自定义响应头",
     subCustomHeadersHint: "附加到每个订阅响应，每行一个 \"Name: value\"，以 # 开头的行会被忽略。面板自己设置的响应头不能覆盖。",
     path: "默认路径",

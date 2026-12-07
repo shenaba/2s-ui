@@ -339,6 +339,8 @@ export default {
     subEncode: "Kích hoạt mã hóa",
     subInfo: "Kích hoạt thông tin khách hàng",
     subRemarkPrefix: "Thêm ghi chú khách hàng vào trước tên node",
+    subRealityMLKEM: "mihomo: giữ ML-KEM cho Reality của panel này",
+    subRealityMLKEMDesc: "Ghi support-x25519mlkem768 cho các node Reality của chính panel này trong subscription Clash và link chia sẻ vless, để mihomo giữ trao đổi khóa X25519MLKEM768. Hãy tắt nếu proxy phía trước hoặc trang đích handshake không xử lý được ClientHello lớn hơn.",
     subCustomHeaders: "Tiêu đề tùy chỉnh",
     subCustomHeadersHint: "Thêm vào mọi phản hồi đăng ký, mỗi dòng một \"Name: value\"; dòng bắt đầu bằng # bị bỏ qua. Không thể ghi đè các tiêu đề do bảng điều khiển tự đặt.",
     path: "Đường dẫn mặc định",

@@ -341,6 +341,8 @@ export default {
     subEncode: "Enable Encoding",
     subInfo: "Enable Client Info",
     subRemarkPrefix: "Prefix node names with client remark",
+    subRealityMLKEM: "mihomo: keep ML-KEM for this panel's Reality",
+    subRealityMLKEMDesc: "Writes support-x25519mlkem768 on this panel's own Reality nodes in the Clash subscription and their vless share links, so mihomo keeps its X25519MLKEM768 key share. Turn off if a front or the handshake target cannot handle the larger ClientHello.",
     subCustomHeaders: "Custom Headers",
     subCustomHeadersHint: "Added to every subscription response, one \"Name: value\" per line; lines starting with # are ignored. Headers the panel sets itself cannot be overridden.",
     path: "Default Path",

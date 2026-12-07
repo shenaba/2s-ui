@@ -647,6 +647,7 @@ func payloadFields(data json.RawMessage) map[string]bool {
 
 func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*model.Client, hostname string) error {
 	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
+	realityMLKEM := (&SettingService{}).SubRealityMLKEM(tx)
 	clientInboundIds := make([][]uint, len(clients))
 	var allIds []uint
 	for i, client := range clients {
@@ -683,7 +684,7 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 			if !ok {
 				continue
 			}
-			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark))
+			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -739,6 +740,7 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 		return nil, nil
 	}
 	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
+	realityMLKEM := (&SettingService{}).SubRealityMLKEM(tx)
 	// Only what the links are built from and the two columns written back:
 	// node adoption can name every client, and a whole-row Save per client
 	// would also rewrite columns (traffic, enable) nothing here changed.
@@ -789,7 +791,7 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 		json.Unmarshal(client.Links, &clientLinks)
 		for i := range inbounds {
 			inbound := &inbounds[i]
-			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark))
+			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -873,6 +875,7 @@ func (s *ClientService) UpdateClientsOnInboundDelete(tx *gorm.DB, id uint, tag s
 
 func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]model.Inbound, hostname string, oldTag string) error {
 	remarkPrefix := (&SettingService{}).SubRemarkPrefix(tx)
+	realityMLKEM := (&SettingService{}).SubRealityMLKEM(tx)
 	var err error
 	for _, inbound := range *inbounds {
 		var clientIds []uint
@@ -892,7 +895,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			var clientLinks []map[string]string
 			newClientLinks := []map[string]string{}
 			json.Unmarshal(client.Links, &clientLinks)
-			newLinks := inboundLinks(client.Config, &inbound, hostname, linkRemark(remarkPrefix, client.Remark))
+			newLinks := inboundLinks(client.Config, &inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -1739,7 +1742,16 @@ func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, f
 	return diffInbounds, nil
 }
 
-// RebuildLocalLinks regenerates all panel-generated links.
+// RebuildLocalLinks regenerates all panel-generated links, for a setting that
+// changes how all of them are built.
+//
+// A local inbound with no Multi Domain addresses takes its links' server from
+// the hostname of the request, so flipping a setting from 127.0.0.1 or
+// through an SSH tunnel used to rewrite every such link to localhost. A
+// setting changes how links are built, not where they point: such an inbound
+// keeps the server its stored links already name (storedLinkHosts), and
+// hostname is used only for one that has none yet. A replica's links take
+// their server from its snapshot (util.LinkGenerator), never from hostname.
 func (s *ClientService) RebuildLocalLinks(tx *gorm.DB, hostname string) error {
 	var inbounds []model.Inbound
 	err := tx.Model(model.Inbound{}).Preload("Tls").
@@ -1747,7 +1759,64 @@ func (s *ClientService) RebuildLocalLinks(tx *gorm.DB, hostname string) error {
 	if err != nil {
 		return err
 	}
-	return s.UpdateLinksByInboundChange(tx, &inbounds, hostname, "")
+	stored, err := storedLinkHosts(tx)
+	if err != nil {
+		return err
+	}
+	byHost := map[string][]model.Inbound{}
+	var hosts []string
+	for _, inbound := range inbounds {
+		host := hostname
+		if !hasAddrs(inbound.Addrs) {
+			if h := stored[inbound.Tag]; h != "" {
+				host = h
+			}
+		}
+		if _, seen := byHost[host]; !seen {
+			hosts = append(hosts, host)
+		}
+		byHost[host] = append(byHost[host], inbound)
+	}
+	for _, host := range hosts {
+		group := byHost[host]
+		if err := s.UpdateLinksByInboundChange(tx, &group, host, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storedLinkHosts is, per inbound tag, the server its stored local links name:
+// the first one found. Every client's link of an inbound without addresses was
+// built with the same hostname, so any one of them says where they point.
+func storedLinkHosts(tx *gorm.DB) (map[string]string, error) {
+	var rows []model.Client
+	if err := tx.Model(model.Client{}).Select("id", "links").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	hosts := map[string]string{}
+	for _, row := range rows {
+		var links []map[string]string
+		if json.Unmarshal(row.Links, &links) != nil {
+			continue
+		}
+		for _, link := range links {
+			if link["type"] != "local" || link["remark"] == "" || hosts[link["remark"]] != "" {
+				continue
+			}
+			if host := util.LinkHost(link["uri"]); host != "" {
+				hosts[link["remark"]] = host
+			}
+		}
+	}
+	return hosts, nil
+}
+
+// hasAddrs reports whether an inbound's addrs column lists any address, the
+// case in which LinkGenerator ignores the request hostname.
+func hasAddrs(raw json.RawMessage) bool {
+	var addrs []json.RawMessage
+	return json.Unmarshal(raw, &addrs) == nil && len(addrs) > 0
 }
 
 // inboundLinks is a client's share links for one local inbound: none for a
@@ -1757,11 +1826,19 @@ func (s *ClientService) RebuildLocalLinks(tx *gorm.DB, hostname string) error {
 // alike, and switching it back on brings them back. The gate is here rather
 // than in util.LinkGenerator, where every Inbound literal -- enable being
 // false at its zero value -- would have read as switched off.
-func inboundLinks(config json.RawMessage, inbound *model.Inbound, hostname, remark string) []string {
+//
+// realityMLKEM is the subRealityMLKEM setting. util.WithRealityMLKEM leaves a
+// node replica's links alone: its Reality server is the node's, of a version
+// not known here, not the embedded sing-box.
+func inboundLinks(config json.RawMessage, inbound *model.Inbound, hostname, remark string, realityMLKEM bool) []string {
 	if !inbound.Enable {
 		return nil
 	}
-	return util.LinkGenerator(config, inbound, hostname, remark)
+	links := util.LinkGenerator(config, inbound, hostname, remark)
+	if realityMLKEM {
+		links = util.WithRealityMLKEM(links, inbound)
+	}
+	return links
 }
 
 // linkRemark is the remark stored links are prefixed with: the client's own,

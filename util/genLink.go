@@ -118,18 +118,8 @@ func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname stri
 			addrRemark, _ := addr["remark"].(string)
 			Addrs[index]["remark"] = JoinRemark(clientRemark, i.Tag+addrRemark)
 			if hasBaseTLS {
-				newTls := map[string]interface{}{}
-				for k, v := range tls {
-					newTls[k] = v
-				}
-
-				// Override tls
-				if addrTls, ok := addr["tls"].(map[string]interface{}); ok {
-					for k, v := range addrTls {
-						newTls[k] = v
-					}
-				}
-				Addrs[index]["tls"] = newTls
+				addrTls, _ := addr["tls"].(map[string]interface{})
+				Addrs[index]["tls"] = MergeAddrTls(tls, addrTls)
 			}
 		}
 	}
@@ -185,6 +175,71 @@ func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname stri
 	}
 
 	return []string{}
+}
+
+// LinkHost is the server a share link names, bare (an IPv6 literal without its
+// brackets), or "" when it names none that can be read: the "add" of a vmess
+// link's JSON, the URI host of every other one.
+func LinkHost(uri string) string {
+	scheme, _, found := strings.Cut(uri, "://")
+	if !found {
+		return ""
+	}
+	if strings.EqualFold(scheme, "vmess") {
+		data, err := B64StrToByte(vmessPayload(uri))
+		if err != nil {
+			return ""
+		}
+		var obj struct {
+			Add string `json:"add"`
+		}
+		if json.Unmarshal(data, &obj) != nil {
+			return ""
+		}
+		return NormalizeHost(obj.Add)
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// MergeAddrTls is an inbound's client TLS with one subscription address's
+// override laid over it, key by key, as a new map (neither argument is
+// changed). The reality block is merged one level deeper: the address form
+// starts it as {enabled, public_key: "", short_id: ""}, so an address that only
+// changed its short_id used to replace the inbound's whole block and ship an
+// empty public key -- a node mihomo refuses outright and a link with no pbk.
+// An empty string in the override's reality block therefore means "not set"
+// and keeps the inbound's value. The share links (LinkGenerator) and the
+// JSON/Clash subscriptions (sub.addrCopies) both go through here, so the two
+// cannot disagree about an address.
+func MergeAddrTls(base, override map[string]interface{}) map[string]interface{} {
+	merged := make(map[string]interface{}, len(base)+len(override))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range override {
+		overReality, isMap := v.(map[string]interface{})
+		baseReality, baseIsMap := merged[k].(map[string]interface{})
+		if k != "reality" || !isMap || !baseIsMap {
+			merged[k] = v
+			continue
+		}
+		reality := make(map[string]interface{}, len(baseReality)+len(overReality))
+		for rk, rv := range baseReality {
+			reality[rk] = rv
+		}
+		for rk, rv := range overReality {
+			if s, isString := rv.(string); isString && s == "" {
+				continue
+			}
+			reality[rk] = rv
+		}
+		merged[k] = reality
+	}
+	return merged
 }
 
 // reportedTlsRows remembers which TLS rows have already been complained about.
@@ -1201,4 +1256,82 @@ func pcsKeyFor(protocol string) string {
 		return "pinSHA256"
 	}
 	return "pcs"
+}
+
+// WithRealityMLKEM adds support-x25519mlkem768=true to the vless Reality links
+// among links that carry the inbound's own public key (#346), so mihomo keeps
+// its ML-KEM key share for this panel's Reality server as the Clash export
+// does. Only vless: mihomo reads the parameter from vless (and vmess AEAD
+// URI) links, and a vmess link here is base64 JSON. A link whose address
+// overrides the reality block with another server's key is some other server
+// and is left alone, as is one that already says. Everything else in a link is
+// kept byte for byte: the parameter is appended to its query, not re-encoded.
+//
+// For the panel's own inbounds only: a node replica gets no key from
+// ownRealityPublicKey, so its links are returned as they are -- its Reality
+// server is the node's, of a version not known here.
+func WithRealityMLKEM(links []string, i *model.Inbound) []string {
+	key := ownRealityPublicKey(i)
+	if key == "" || len(links) == 0 {
+		return links
+	}
+	out := make([]string, len(links))
+	for idx, link := range links {
+		out[idx] = withRealityMLKEM(link, key)
+	}
+	return out
+}
+
+// ownRealityPublicKey is the public key an inbound's own Tls record hands its
+// clients, "" when it serves no Reality or is a node replica (its server is the
+// node's, and its tls_id is no key into this panel's table). The same reading
+// prepareTls makes --
+// the server half's switch, the client half's key -- without the rest of it:
+// prepareTls also reads and hashes a pinned certificate from disk, and this
+// runs for every TLS inbound on every link build, Reality or not.
+func ownRealityPublicKey(i *model.Inbound) string {
+	if i == nil || i.NodeId != nil || i.TlsId == 0 || i.Tls == nil {
+		return ""
+	}
+	var server struct {
+		Reality struct {
+			Enabled interface{} `json:"enabled"`
+		} `json:"reality"`
+	}
+	if json.Unmarshal(i.Tls.Server, &server) != nil || !AsBool(server.Reality.Enabled) {
+		return ""
+	}
+	var client struct {
+		Reality struct {
+			PublicKey string `json:"public_key"`
+		} `json:"reality"`
+	}
+	if json.Unmarshal(i.Tls.Client, &client) != nil {
+		return ""
+	}
+	return client.Reality.PublicKey
+}
+
+func withRealityMLKEM(link, key string) string {
+	if len(link) < len("vless://") || !strings.EqualFold(link[:len("vless://")], "vless://") {
+		return link
+	}
+	u, err := url.Parse(link)
+	if err != nil {
+		return link
+	}
+	q := u.Query()
+	if q.Get("security") != "reality" || q.Get("pbk") != key || q.Has(RealityMLKEMKey) {
+		return link
+	}
+	base, fragment, hasFragment := strings.Cut(link, "#")
+	separator := "&"
+	if !strings.Contains(base, "?") {
+		separator = "?"
+	}
+	base += separator + RealityMLKEMKey + "=true"
+	if hasFragment {
+		return base + "#" + fragment
+	}
+	return base
 }

@@ -339,6 +339,8 @@ export default {
     subEncode: "啟用編碼",
     subInfo: "啟用用戶信息",
     subRemarkPrefix: "節點名前加用戶備註",
+    subRealityMLKEM: "mihomo：本面板 Reality 保留 ML-KEM",
+    subRealityMLKEMDesc: "在 Clash 訂閱和 vless 分享連結中，為本面板自己的 Reality 節點寫入 support-x25519mlkem768，讓 mihomo 保留 X25519MLKEM768 金鑰交換。若前置分流或偽裝目標站處理不了更大的 ClientHello，請關閉。",
     subCustomHeaders: "自訂回應標頭",
     subCustomHeadersHint: "附加到每個訂閱回應，每行一個 \"Name: value\"，以 # 開頭的行會被忽略。面板自行設定的標頭無法覆寫。",
     path: "默認路徑",
