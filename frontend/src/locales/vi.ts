@@ -34,6 +34,7 @@ export default {
     core: "Lỗi Sing-Box",
     invalidData: "Dữ liệu khỏ hợp lệ",
     pickClients: "Hãy chọn ít nhất một nhóm hoặc khách hàng, hoặc đặt khách hàng thành không có.",
+    configChanged: "Trang này đang giữ cấu hình cũ. Đã tải cấu hình hiện tại, hãy thực hiện lại thay đổi.",
   },
   ws: {
     down: "Mất kết nối",
@@ -99,6 +100,14 @@ export default {
       exclStats: "Loại trừ các biểu đồ",
       exclChanges: "Loại trừ các thay đổi",
       sbConfig: "Tải xuống cấu hình Sing-Box",
+      uploading: "Đang tải lên và kiểm tra bản sao lưu…",
+      restarting: "Đã khôi phục bản sao lưu. Đang chờ bảng điều khiển khởi động lại…",
+      restored: "Bảng điều khiển đã hoạt động trở lại. Hãy đăng nhập bằng tài khoản quản trị trong bản sao lưu.",
+      tlsClearedWeb: "Không thể tải tệp chứng chỉ bảng điều khiển trong bản sao lưu trên máy chủ này, nên bảng điều khiển đã chuyển về HTTP. Hãy đặt đường dẫn chứng chỉ mới trong Cài đặt.",
+      tlsClearedSub: "Không thể tải tệp chứng chỉ đăng ký trong bản sao lưu trên máy chủ này, nên đăng ký được phục vụ qua HTTP. Hãy đặt đường dẫn chứng chỉ mới trong Cài đặt.",
+      moved: "Cài đặt trong bản sao lưu chuyển bảng điều khiển sang {url}",
+      openPanel: "Mở bảng điều khiển",
+      notBack: "Bảng điều khiển không hoạt động trở lại trong vòng một phút. Kiểm tra nhật ký dịch vụ bằng: s-ui log",
     },
     stats: {
       title: "Sử dụng và số lượng",

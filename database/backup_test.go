@@ -78,7 +78,7 @@ func TestImportDBKeepsPoolUsableWhenImportFails(t *testing.T) {
 	}
 	defer f.Close()
 
-	err = ImportDB(f)
+	_, err = ImportDB(f)
 	if err == nil {
 		t.Fatal("expected ImportDB to reject an unmigratable backup")
 	}

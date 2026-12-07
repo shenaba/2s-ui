@@ -22,6 +22,9 @@ const Data = defineStore('Data', {
     enableTraffic: false,
     onlines: {inbound: <string[]>[], outbound: <string[]>[], user: <string[]>[]},
     config: <any>{},
+    // Identifies the stored config `config` was read from; sent back on a
+    // config save so the server can refuse one made from a stale page.
+    configStamp: "",
     inbounds: <any[]>[],
     outbounds: <any[]>[],
     services: <any[]>[],
@@ -160,7 +163,13 @@ const Data = defineStore('Data', {
       // true, so turning traffic history off left every graph button and the
       // target-sites card believing it was still on until a full page reload.
       if (typeof data.enableTraffic === 'boolean') this.enableTraffic = data.enableTraffic
-      if (data.config) this.config = data.config
+      if (data.config) {
+        this.config = data.config
+        // Paired with the config it came with, never kept from an older one:
+        // a newer config under an older stamp would be refused on save, and an
+        // older config under a newer stamp would be let through.
+        this.configStamp = typeof data.configStamp === 'string' ? data.configStamp : ""
+      }
       if (Object.hasOwn(data, 'clients')) this.applyClients(data.clients, data.clientsSeq)
       if (Object.hasOwn(data, 'inbounds')) this.inbounds = data.inbounds ?? []
       if (Object.hasOwn(data, 'outbounds')) this.outbounds = data.outbounds ?? []
@@ -194,9 +203,21 @@ const Data = defineStore('Data', {
         object: object,
         action: action,
         data: JSON.stringify(data, null, 2),
-        initUsers: initUsers?.join(',') ?? undefined
+        initUsers: initUsers?.join(',') ?? undefined,
+        // Every config view saves the whole base config as it holds it, so a
+        // page that went stale -- open across a restore, or behind a socket
+        // that missed a push -- would write its old config, rules and all,
+        // over the stored one (upstream #1374). Empty when the backend sent
+        // none, which the server reads as "not checked".
+        configBase: object === 'config' && this.configStamp ? this.configStamp : undefined,
       }
       const msg = await HttpUtils.post('api/save', postData)
+      if (!msg.success && object === 'config' && msg.obj?.configChanged) {
+        // The server has already said why; bring the stored config in, so the
+        // change can be made again on top of it.
+        push.warning({ message: i18n.global.t('error.configChanged'), duration: 8000 })
+        await this.loadData(true)
+      }
       if (msg.success) {
         const objectName = ['tls', 'config'].includes(object) ? object : object.substring(0, object.length - 1)
         push.success({

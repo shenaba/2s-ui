@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,6 +187,7 @@ func (a *ApiService) LoadPartialData(c *gin.Context, objs []string) error {
 				return err
 			}
 			data[obj] = json.RawMessage(config)
+			data["configStamp"] = service.ConfigStamp(config)
 		case "settings":
 			settings, err := a.SettingService.GetAllSetting()
 			if err != nil {
@@ -564,7 +566,16 @@ func (a *ApiService) Save(c *gin.Context, loginUser string, fanout bool, hostnam
 	act := c.Request.FormValue("action")
 	data := c.Request.FormValue("data")
 	initUsers := c.Request.FormValue("initUsers")
-	result, err := a.ConfigService.Save(obj, act, json.RawMessage(data), initUsers, loginUser, hostname)
+	// Only the config object reads it: the SPA saves the whole base config as
+	// its page holds it, so a stale page would write its old one back.
+	configBase := c.Request.FormValue("configBase")
+	result, err := a.ConfigService.Save(obj, act, json.RawMessage(data), initUsers, loginUser, hostname, configBase)
+	if errors.Is(err, service.ErrConfigChanged) {
+		// Said in a field, not only in the text: the page reloads the config
+		// on it, and the message is the operator's to read.
+		jsonMsgObj(c, "save", gin.H{"configChanged": true}, err)
+		return
+	}
 	if err != nil {
 		jsonMsg(c, "save", err)
 		return
@@ -713,13 +724,83 @@ func (a *ApiService) ImportDb(c *gin.Context) {
 		return
 	}
 	defer file.Close()
-	err = database.ImportDB(file)
-	if err == nil {
-		// The core reads the trusted PROXY protocol fronts from memory, not
-		// the database; the imported file names its own.
-		service.ApplyProxyProtocol()
+	before, beforeErr := a.panelAddress()
+	// cleared names the cert/key settings the import emptied because this
+	// server cannot load them; those servers come back on HTTP.
+	cleared, err := database.ImportDB(file)
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
 	}
-	jsonMsg(c, "", err)
+	// The core reads the trusted PROXY protocol fronts from memory, not the
+	// database; the imported file names its own.
+	service.ApplyProxyProtocol()
+	// Every open page now holds data the restore replaced, and the restart
+	// keeps this process -- and with it a change stamp the restored database
+	// knows nothing about, so a reconnecting page was told nothing changed
+	// and kept showing, and then saving, the old data (upstream #1374).
+	service.SetLastUpdate(time.Now().Unix())
+	if cleared == nil {
+		cleared = []string{}
+	}
+	result := gin.H{"clearedTls": cleared}
+	// The backup brings its own port, path, domain and certificates, so after
+	// the restart the panel may answer somewhere else. Say where, so the page
+	// can follow it instead of reloading an address nothing listens on.
+	if after, afterErr := a.panelAddress(); afterErr == nil {
+		result["panel"] = after
+		result["panelMoved"] = beforeErr == nil && before != after
+	}
+	jsonObj(c, result, nil)
+}
+
+// panelAddress is where the web server answers, as the settings describe it.
+// URI is the operator's override, which wins when set (a proxy, a NAT port);
+// an empty Domain means whatever host the page was reached on.
+type panelAddress struct {
+	URI    string `json:"uri"`
+	Domain string `json:"domain"`
+	Port   int    `json:"port"`
+	Path   string `json:"path"`
+	TLS    bool   `json:"tls"`
+}
+
+func (a *ApiService) panelAddress() (panelAddress, error) {
+	var addr panelAddress
+	var err error
+	if addr.URI, err = a.SettingService.GetWebURI(); err != nil {
+		return addr, err
+	}
+	if addr.Domain, err = a.SettingService.GetWebDomain(); err != nil {
+		return addr, err
+	}
+	if addr.Port, err = a.SettingService.GetPort(); err != nil {
+		return addr, err
+	}
+	if addr.Path, err = a.SettingService.GetWebPath(); err != nil {
+		return addr, err
+	}
+	nginx, err := a.SettingService.GetWebNginx()
+	if err != nil {
+		return addr, err
+	}
+	certMode, err := a.SettingService.GetWebCertMode()
+	if err != nil {
+		return addr, err
+	}
+	certFile, err := a.SettingService.GetCertFile()
+	if err != nil {
+		return addr, err
+	}
+	keyFile, err := a.SettingService.GetKeyFile()
+	if err != nil {
+		return addr, err
+	}
+	// web.go's order: behind the proxy the panel serves HTTP whatever the
+	// certificate fields say, then ACME, then the pair.
+	addr.TLS = !(runtime.GOOS != "windows" && nginx) &&
+		(certMode == "acme" || (certFile != "" && keyFile != ""))
+	return addr, nil
 }
 
 func (a *ApiService) Logout(c *gin.Context) {

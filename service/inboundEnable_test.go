@@ -79,7 +79,7 @@ func TestDisablingAnInboundAndBack(t *testing.T) {
 	client := seedLinkClient(t)
 	cid := strconv.FormatUint(uint64(client.Id), 10)
 
-	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":0}`), cid, "test", "localhost"); err != nil {
+	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":0}`), cid, "test", "localhost", ""); err != nil {
 		t.Fatalf("save inbound: %v", err)
 	}
 	id := rowId(t, model.Inbound{}, "in")
@@ -145,7 +145,7 @@ func TestANewInboundSavedDisabled(t *testing.T) {
 	client := seedLinkClient(t)
 	cid := strconv.FormatUint(uint64(client.Id), 10)
 
-	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"off","enable":false,"listen":"127.0.0.1","listen_port":0}`), cid, "test", "localhost"); err != nil {
+	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"off","enable":false,"listen":"127.0.0.1","listen_port":0}`), cid, "test", "localhost", ""); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	if storedInboundEnable(t, "off") {

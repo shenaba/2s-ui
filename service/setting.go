@@ -920,10 +920,14 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	// may be stale/deleted), so skip their file-existence check below.
 	// nginx 模式下面板自身只跑 HTTP,web 侧 cert/key 同样不使用,也跳过检查
 	// (此时证书可能尚未申请,路径还不存在)。
-	webAcme := settings["webCertMode"] == "acme"
-	subAcme := settings["subCertMode"] == "acme"
-	webNginx := settings["webNginx"] == "true"
-	subNginx := settings["subNginx"] == "true"
+	//
+	// Read through tx when the save does not carry them: the settings page
+	// posts only what it changed (upstream #1374), so a new certificate path
+	// typed on a panel already in ACME or proxy mode arrives without the mode.
+	webAcme := postedOrStored(tx, settings, "webCertMode") == "acme"
+	subAcme := postedOrStored(tx, settings, "subCertMode") == "acme"
+	webNginx := postedOrStored(tx, settings, "webNginx") == "true"
+	subNginx := postedOrStored(tx, settings, "subNginx") == "true"
 	for key, obj := range settings {
 		// A write-only credential arrives empty on every save that did not
 		// retype it -- GetAllSetting never sent the stored value out, so the
@@ -957,8 +961,8 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
-		// Only a template that changed: the settings page sends every key on
-		// every save, and keeps a stored template it cannot parse as it is, so
+		// Only a template that changed: an older settings page (and any apiv2
+		// caller copying it) sends every key on every save, and the page keeps a stored template it cannot parse as it is, so
 		// checking an unchanged one would refuse a port change over a template
 		// written before these checks existed.
 		if key == "subJsonExt" && !subJsonExtUnchanged(tx, obj) {
@@ -1034,6 +1038,19 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 		return rebaseMonthlyResets(tx, oldZone, newZone, time.Now().Unix())
 	}
 	return err
+}
+
+// postedOrStored is the value a settings save leaves for key: the posted one,
+// else the stored one, else its default.
+func postedOrStored(tx *gorm.DB, posted map[string]string, key string) string {
+	if v, ok := posted[key]; ok {
+		return v
+	}
+	var row model.Setting
+	if err := tx.Where("key = ?", key).Limit(1).Find(&row).Error; err != nil || row.Id == 0 {
+		return defaultValueMap[key]
+	}
+	return strings.TrimSpace(row.Value)
 }
 
 // certPairSides are the settings each server reads to decide whether it serves

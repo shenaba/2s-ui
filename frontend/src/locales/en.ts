@@ -34,6 +34,7 @@ export default {
     core: "Sing-Box Error",
     invalidData: "Invalid Data",
     pickClients: "Tick at least one group or client, or set the clients to none.",
+    configChanged: "This page held an older config. The current one has been loaded: make your change again.",
   },
   // The push socket carries every live number and the config payload; when it is
   // down the UI has nothing to fall back on, so both states must say why.
@@ -101,6 +102,14 @@ export default {
       exclStats: "Exclude graphs",
       exclChanges: "Exclude changes",
       sbConfig: "Download Sing-Box Config",
+      uploading: "Uploading and checking the backup…",
+      restarting: "Backup restored. Waiting for the panel to restart…",
+      restored: "The panel is back. Sign in with an admin account from the backup.",
+      tlsClearedWeb: "The backup's panel certificate files cannot be loaded on this server, so the panel is back on HTTP. Set new certificate paths in Settings.",
+      tlsClearedSub: "The backup's subscription certificate files cannot be loaded on this server, so subscriptions are served over HTTP. Set new certificate paths in Settings.",
+      moved: "The backup's settings move the panel to {url}",
+      openPanel: "Open panel",
+      notBack: "The panel did not come back within a minute. Check the service log with: s-ui log",
     },
     stats: {
       title: "Usage & Counts",

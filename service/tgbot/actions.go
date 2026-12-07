@@ -352,7 +352,7 @@ func save(chatID int64, obj, act string, data json.RawMessage) error {
 	var nodeSync service.NodeSyncService
 
 	actor := "tgbot:" + strconv.FormatInt(chatID, 10)
-	if _, err := configService.Save(obj, act, data, "", actor, botHostname()); err != nil {
+	if _, err := configService.Save(obj, act, data, "", actor, botHostname(), ""); err != nil {
 		return err
 	}
 	// The same fan-out the v1 API performs, for the same reason: without it a

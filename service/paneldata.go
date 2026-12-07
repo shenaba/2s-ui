@@ -252,6 +252,7 @@ func (s *PanelDataService) configHalf(hostname string) (map[string]interface{}, 
 		return nil, 0, 0, err
 	}
 	data["config"] = json.RawMessage(config)
+	data["configStamp"] = ConfigStamp(config)
 	data["clients"] = clients
 	data["tls"] = tlsConfigs
 	data["inbounds"] = inbounds

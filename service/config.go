@@ -616,7 +616,10 @@ type SaveResult struct {
 	Ids []uint `json:"ids,omitempty"`
 }
 
-func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string) (*SaveResult, error) {
+// Save applies one object's change. configBase is the ConfigStamp of the base
+// config the caller's page was loaded with: a config save from a page that went
+// stale is refused (see checkConfigBase). Empty skips that check.
+func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (*SaveResult, error) {
 	var err error
 	var savedIds []uint
 	// Set once the change row is in; the deferred commit is what publishes it.
@@ -713,6 +716,12 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	case "endpoints":
 		restartCore, err = s.EndpointService.Save(tx, act, data)
 	case "config":
+		// Inside the transaction, which is what makes it a compare-and-set:
+		// _txlock=immediate holds every other writer until this one commits.
+		err = s.SettingService.checkConfigBase(tx, configBase)
+		if err != nil {
+			return nil, err
+		}
 		// Parsed above, ahead of the transaction; the rules against the
 		// tables here, inside it (checkBaseRuleActions).
 		err = checkBaseRuleActions(tx, data)
@@ -801,15 +810,14 @@ func (s *ConfigService) CheckChanges(lu string) (bool, error) {
 	// value and answer with another.
 	cur := lastUpdate.Load()
 	if cur == 0 {
-		db := database.GetDB()
-		var count int64
-		err := db.Model(model.Changes{}).Where("date_time > ?", intLu).Count(&count).Error
-		if err == nil {
-			// Cache warm-up after a restart, not a change — deliberately not
-			// SetLastUpdate, which would wake the hub for news that isn't news.
-			lastUpdate.Store(time.Now().Unix())
-		}
-		return count > 0, err
+		// The first read since this process started. Its page was loaded from
+		// an earlier process, whose data may since have been replaced -- a
+		// database swapped in while the panel was down says nothing newer in
+		// its changes log than the page does -- so every page reloads once
+		// (upstream #1374). Deliberately not SetLastUpdate, which would wake
+		// the hub for news that isn't news.
+		lastUpdate.CompareAndSwap(0, time.Now().Unix())
+		return true, nil
 	}
 	return cur > intLu, nil
 }
