@@ -623,12 +623,21 @@ view_admin() {
 }
 
 reset_setting() {
+    confirm "$(t confirm_reset_panel)" "n"
+    if [[ $? == 0 ]]; then
+        /usr/local/s-ui/sui setting -reset
+    fi
+    before_show_menu
+}
+
+set_setting() {
     echo -e "$(t prompt_panel_port)"
     read -r config_port
     echo -e "$(t prompt_panel_path)"
     read -r config_path
     # sui checks that the two load as a pair and refuses otherwise; clearing
-    # them (back to HTTP) is `s-ui setting -clearCert`.
+    # them (back to HTTP) is `/usr/local/s-ui/sui setting -clearCert` -- the
+    # binary, not this script, which has no setting subcommand.
     echo -e "$(t prompt_cert_file)"
     read -r config_certFile
     echo -e "$(t prompt_key_file)"

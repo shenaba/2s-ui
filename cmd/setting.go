@@ -45,12 +45,16 @@ func resetSetting(assumeYes bool) {
 	}
 }
 
-func updateSetting(port int, path string, certFile string, keyFile string, clearCert bool, subPort int, subPath string) {
+// updateSetting applies the flags it is given and reports whether all of them
+// took: a script setting a port or a certificate has only the exit status to
+// tell a refused change from a stored one.
+func updateSetting(port int, path string, certFile string, keyFile string, clearCert bool, subPort int, subPath string) bool {
 	err := database.InitDB(config.GetDBPath())
 	if err != nil {
 		fmt.Println(err)
-		return
+		return false
 	}
+	ok := true
 
 	settingService := service.SettingService{}
 
@@ -58,6 +62,7 @@ func updateSetting(port int, path string, certFile string, keyFile string, clear
 		err := settingService.SetPort(port)
 		if err != nil {
 			fmt.Println("set port failed:", err)
+			ok = false
 		} else {
 			fmt.Println("set port success")
 		}
@@ -66,15 +71,19 @@ func updateSetting(port int, path string, certFile string, keyFile string, clear
 		err := settingService.SetWebPath(path)
 		if err != nil {
 			fmt.Println("set path failed:", err)
+			ok = false
 		} else {
 			fmt.Println("set path success")
 		}
 	}
-	updateWebCert(&settingService, certFile, keyFile, clearCert)
+	if !updateWebCert(&settingService, certFile, keyFile, clearCert) {
+		ok = false
+	}
 	if subPort > 0 {
 		err := settingService.SetSubPort(subPort)
 		if err != nil {
 			fmt.Println("set sub port failed:", err)
+			ok = false
 		} else {
 			fmt.Println("set sub port success")
 		}
@@ -83,33 +92,36 @@ func updateSetting(port int, path string, certFile string, keyFile string, clear
 		err := settingService.SetSubPath(subPath)
 		if err != nil {
 			fmt.Println("set sub path failed:", err)
+			ok = false
 		} else {
 			fmt.Println("set sub path success")
 		}
 	}
+	return ok
 }
 
 // updateWebCert applies -certFile/-keyFile/-clearCert through SetWebCert and
 // ClearWebCert, which keep the stored pair one web.go can start on.
 // -clearCert is the way back to HTTP when a certificate locks the panel out.
-func updateWebCert(settingService *service.SettingService, certFile, keyFile string, clearCert bool) {
+// It reports false when a change was asked for and refused.
+func updateWebCert(settingService *service.SettingService, certFile, keyFile string, clearCert bool) bool {
 	if !clearCert && certFile == "" && keyFile == "" {
-		return
+		return true
 	}
 	switch {
 	case clearCert && (certFile != "" || keyFile != ""):
 		fmt.Println("set cert failed: -clearCert cannot be combined with -certFile or -keyFile")
-		return
+		return false
 	case clearCert:
 		if err := settingService.ClearWebCert(); err != nil {
 			fmt.Println("clear cert failed:", err)
-			return
+			return false
 		}
 		fmt.Println("clear cert success: the panel serves HTTP after a restart")
 	default:
 		if err := settingService.SetWebCert(certFile, keyFile); err != nil {
 			fmt.Println("set cert failed:", err)
-			return
+			return false
 		}
 		fmt.Println("set cert success: the panel uses it after a restart")
 	}
@@ -119,6 +131,7 @@ func updateWebCert(settingService *service.SettingService, certFile, keyFile str
 		fmt.Println("note: the panel does not read the certificate paths while", reason+";")
 		fmt.Println("      this change takes effect only once that is switched off in the panel settings.")
 	}
+	return true
 }
 
 func showSetting() {

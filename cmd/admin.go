@@ -57,7 +57,7 @@ func resetAdmin(assumeYes bool) {
 	if assumeYes {
 		fmt.Println("reset admin credentials success: username \"admin\", password \"admin\"")
 		fmt.Println("Anyone who can reach the panel can log in until you change them:")
-		fmt.Println("  s-ui admin -reset   (asks for a new password)")
+		fmt.Println("  " + selfCommand() + " admin -reset   (asks for a new password)")
 		return
 	}
 	fmt.Println("reset admin credentials success: username \"admin\" with the new password")
@@ -188,5 +188,5 @@ func showAdmin() {
 	fmt.Println("First admin credentials:")
 	fmt.Println("\tUsername:\t", username)
 	fmt.Println("\tPassword:\t <hashed, not recoverable>")
-	fmt.Println("To set a new password, run: s-ui admin -username <user> -password <pass>")
+	fmt.Println("To set a new password, run: " + selfCommand() + " admin -username <user> -password <pass>")
 }

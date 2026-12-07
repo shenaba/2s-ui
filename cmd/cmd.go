@@ -134,8 +134,11 @@ func ParseCmd() {
 		case reset:
 			resetSetting(assumeYes)
 		default:
-			updateSetting(port, path, certFile, keyFile, clearCert, subPort, subPath)
+			ok := updateSetting(port, path, certFile, keyFile, clearCert, subPort, subPath)
 			showSetting()
+			if !ok {
+				os.Exit(1)
+			}
 		}
 
 	case "backup":
@@ -149,4 +152,15 @@ func ParseCmd() {
 		fmt.Println("Invalid subcommands")
 		flag.Usage()
 	}
+}
+
+// selfCommand is how to run this binary again, for the hints the CLI prints.
+// Not "s-ui": that is the management script, which has no admin or setting
+// subcommand, and the binary itself is not on PATH (/usr/local/s-ui/sui on a
+// scripted install, elsewhere in Docker or on Windows).
+func selfCommand() string {
+	if len(os.Args) > 0 && os.Args[0] != "" {
+		return os.Args[0]
+	}
+	return "sui"
 }
