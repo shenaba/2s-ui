@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
@@ -68,6 +70,31 @@ func (s *UserService) GetFirstUser() (*model.User, error) {
 		return nil, err
 	}
 	return user, nil
+}
+
+// PasswordStrengthWarning says why a freshly set password is obviously weak,
+// or returns "" for one that is not (upstream alireza0/s-ui#1366). It only
+// advises: callers warn and carry on. It returns the text instead of logging
+// it because the CLI, which sets passwords too, never initialises the logger.
+func PasswordStrengthWarning(password string) string {
+	if utf8.RuneCountInString(password) < 8 {
+		return "the password is shorter than 8 characters; consider a stronger one"
+	}
+	var hasUpper, hasLower, hasDigit bool
+	for _, c := range password {
+		switch {
+		case unicode.IsUpper(c):
+			hasUpper = true
+		case unicode.IsLower(c):
+			hasLower = true
+		case unicode.IsDigit(c):
+			hasDigit = true
+		}
+	}
+	if !hasUpper || !hasLower || !hasDigit {
+		return "the password lacks complexity; mix uppercase, lowercase and digits"
+	}
+	return ""
 }
 
 func (s *UserService) UpdateFirstUser(username string, password string) error {
