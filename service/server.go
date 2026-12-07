@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"math/big"
+	"net/netip"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +54,8 @@ func (s *ServerService) GetStatus(request string) *map[string]interface{} {
 			status["net"] = s.GetNetInfo()
 		case "sys":
 			status["sys"] = s.GetSystemInfo()
+		case "pubip":
+			status["pubip"] = s.GetPublicIP()
 		case "sbd":
 			status["sbd"] = s.GetSingboxInfo()
 		case "db":
@@ -230,25 +234,16 @@ func (s *ServerService) GetSystemInfo() map[string]interface{} {
 	info["cpuCount"] = runtime.NumCPU()
 	info["hostName"], _ = os.Hostname()
 	info["appVersion"] = config.GetVersion()
-	ipv4 := make([]string, 0)
-	ipv6 := make([]string, 0)
-	// get ip address
+	addrs := make([]string, 0)
 	netInterfaces, _ := net.Interfaces()
 	for i := 0; i < len(netInterfaces); i++ {
 		if len(netInterfaces[i].Flags) > 2 && netInterfaces[i].Flags[0] == "up" && netInterfaces[i].Flags[1] != "loopback" {
-			addrs := netInterfaces[i].Addrs
-
-			for _, address := range addrs {
-				if strings.Contains(address.Addr, ".") {
-					ipv4 = append(ipv4, address.Addr)
-				} else if address.Addr[0:6] != "fe80::" {
-					ipv6 = append(ipv6, address.Addr)
-				}
+			for _, address := range netInterfaces[i].Addrs {
+				addrs = append(addrs, address.Addr)
 			}
 		}
 	}
-	info["ipv4"] = ipv4
-	info["ipv6"] = ipv6
+	info["ipv4"], info["ipv6"] = rankHostAddrs(addrs)
 	info["bootTime"], _ = host.BootTime()
 
 	return info
@@ -466,4 +461,79 @@ func (s *ServerService) GetDatabaseInfo() map[string]int64 {
 	info["clientDown"] = clientDown
 
 	return info
+}
+
+// nonPublicV4 are ranges that, like a private address, nobody reaches from the
+// internet, but that netip.Addr.IsPrivate does not count: RFC 6598 shared
+// address space (CGNAT), and RFC 2544 benchmarking, which is where fake-IP TUN
+// interfaces (Clash/mihomo's default 198.18.0.1/16) put themselves.
+var nonPublicV4 = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+}
+
+// rankHostAddrs splits interface addresses ("addr/len", as gopsutil gives them)
+// into IPv4 and IPv6, each ordered so that the first entry is the one worth
+// showing: a public address before a private, CGNAT, fake-IP or ULA one, and
+// those before anything else. The home page shows only the first, and in
+// interface order that was as likely to be a Docker bridge (172.17.0.1) or a
+// ULA as the address the host is reached on (#345). Order is otherwise kept.
+// IPv6 link-local addresses are left out, as they always were; so is anything
+// that does not parse, or is loopback, unspecified or multicast. A v4-mapped
+// address is listed as IPv4, in IPv4 spelling.
+func rankHostAddrs(addrs []string) (ipv4 []string, ipv6 []string) {
+	type ranked struct {
+		s    string
+		rank int
+	}
+	var v4, v6 []ranked
+	for _, a := range addrs {
+		var ip netip.Addr
+		bits := -1
+		if p, err := netip.ParsePrefix(a); err == nil {
+			ip, bits = p.Addr(), p.Bits()
+		} else if ip, err = netip.ParseAddr(a); err != nil {
+			continue
+		}
+		if ip.Is4In6() {
+			// Listed as the IPv4 it is, so the IPv4 row does not read
+			// "::ffff:a.b.c.d"; its prefix length counted in IPv4 bits.
+			ip = ip.Unmap()
+			if bits >= 96 {
+				a = netip.PrefixFrom(ip, bits-96).String()
+			} else {
+				a = ip.String()
+			}
+		}
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+			continue
+		}
+		if ip.Is6() && ip.IsLinkLocalUnicast() {
+			continue
+		}
+		rank := 2
+		switch {
+		case ip.IsPrivate() || slices.ContainsFunc(nonPublicV4, func(p netip.Prefix) bool { return p.Contains(ip) }):
+			rank = 1
+		case ip.IsGlobalUnicast():
+			rank = 0
+		}
+		if ip.Is4() {
+			v4 = append(v4, ranked{a, rank})
+		} else {
+			v6 = append(v6, ranked{a, rank})
+		}
+	}
+	byRank := func(a, b ranked) int { return a.rank - b.rank }
+	slices.SortStableFunc(v4, byRank)
+	slices.SortStableFunc(v6, byRank)
+	ipv4 = make([]string, 0, len(v4))
+	for _, r := range v4 {
+		ipv4 = append(ipv4, r.s)
+	}
+	ipv6 = make([]string, 0, len(v6))
+	for _, r := range v6 {
+		ipv6 = append(ipv6, r.s)
+	}
+	return ipv4, ipv6
 }

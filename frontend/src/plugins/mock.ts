@@ -80,10 +80,13 @@ function statusObj() {
       cpuCount: 8,
       cpuType: 'Mock vCPU @ 3.2GHz',
       hostName: 'mock-edge-01',
-      ipv4: ['203.0.113.7'],
+      // A NATed cloud VM: only a private IPv4 on the interfaces.
+      ipv4: ['10.0.0.5/24'],
+      ipv6: ['2001:db8:85a3::8a2e:370:7334/64'],
       appVersion: MOCK_VERSION,
       bootTime: Math.floor(Date.now() / 1000) - 86400 * 3 - 3600 * 7,
     },
+    pubip: { ipv4: '203.0.113.7', ipv6: '2001:db8:85a3::8a2e:370:7334' },
   }
 }
 

@@ -1,9 +1,8 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -127,55 +126,31 @@ func showSetting() {
 	}
 }
 
+// getPublicIP 同时查询 IPv4 与 IPv6(util.LookupPublicIP 会校验答案的协议族与
+// 是否公网),有 IPv4 用 IPv4,否则用 IPv6,都没有返回 ""。两族并发、共用一个
+// 5s 期限:出站被屏蔽的主机上最多等 5s,而不是先等完 IPv4 再等 IPv6。
 func getPublicIP() string {
-	apis := []string{
-		"https://api64.ipify.org",
-		"https://ip.sb",
-		"https://icanhazip.com",
-		"https://ipinfo.io/ip",
-		"https://checkip.amazonaws.com",
-	}
-	type result struct {
-		ip  string
-		err error
-	}
-	ch := make(chan result, len(apis))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var found [2]string
 	var wg sync.WaitGroup
-	client := &http.Client{Timeout: 3 * time.Second}
-
-	for _, api := range apis {
+	for i, family := range []int{4, 6} {
 		wg.Add(1)
-		go func(url string) {
+		go func() {
 			defer wg.Done()
-			resp, err := client.Get(url)
-			if err != nil {
-				ch <- result{"", err}
-				return
+			if addr, err := util.LookupPublicIP(ctx, family, util.PublicIPServices); err == nil {
+				found[i] = addr.String()
 			}
-			defer resp.Body.Close()
-			body, err := io.ReadAll(resp.Body)
-			if err != nil {
-				ch <- result{"", err}
-				return
-			}
-			ch <- result{string(body), nil}
-		}(api)
+		}()
 	}
-
-	go func() {
-		wg.Wait()
-		close(ch)
-	}()
-
-	for res := range ch {
-		if res.err == nil && res.ip != "" {
-			return strings.TrimSpace(res.ip)
-		}
+	wg.Wait()
+	if found[0] != "" {
+		return found[0]
 	}
-	return ""
+	return found[1]
 }
 
-// 公网 IP 查询要走外网(每个 API 3s 超时),面板与订阅都可能用到,只查一次。
+// 公网 IP 查询要走外网(两族并发,共 5s 期限),面板与订阅都可能用到,只查一次。
 var (
 	publicIPOnce   sync.Once
 	publicIPCached string
@@ -231,7 +206,7 @@ func printAddresses(uri, domain, listen, path string, port int, tls bool) {
 	}
 	if pubIP := cachedPublicIP(); pubIP != "" {
 		fmt.Println("  Global address:")
-		fmt.Println("    " + proto + pubIP + portText + path)
+		fmt.Println("    " + proto + util.HostForURI(pubIP) + portText + path)
 	}
 }
 

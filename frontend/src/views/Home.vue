@@ -26,8 +26,19 @@
 
       <DPanel v-if="tiles.server" :title="$t('ui.server')" :sub="sys.hostName ?? ''" :pad="0">
         <div class="srv-grid">
-          <div><div class="srv-k">IPv4</div><div class="srv-v mono">{{ sys.ipv4?.[0] ?? '—' }}</div></div>
+          <!-- The public address, as outside services see it (#345); with
+               none found, the interfaces' best guess. The interfaces' own
+               addresses are one hover away. <bdi dir="ltr">: under RTL an IPv6
+               literal's "::" would otherwise reorder its groups. -->
+          <div><div class="srv-k">IPv4</div><div class="srv-v mono" :title="addrTitle(sys.ipv4)"><bdi dir="ltr">{{ ip4 }}</bdi></div></div>
           <div><div class="srv-k">{{ $t('ui.cpu') }}</div><div class="srv-v" :title="sys.cpuType">{{ (sys.cpuCount ?? '—') + ' cores' }}</div></div>
+          <!-- A whole row, under IPv4: half of one cuts most IPv6 addresses
+               short, and a full-length one (SLAAC) still does not fit a narrow
+               card, so it may wrap, after a colon. Only on a host that has one. -->
+          <div v-if="ip6" class="srv-wide">
+            <div class="srv-k">IPv6</div>
+            <div class="srv-v srv-wrap mono" :title="addrTitle(sys.ipv6)"><bdi dir="ltr"><template v-for="(g, i) in v6Groups" :key="i">{{ g }}<template v-if="i < v6Groups.length - 1">:<wbr></template></template></bdi></div>
+          </div>
           <div><div class="srv-k">{{ $t('ui.processMem') }}</div><div class="srv-v mono">{{ HumanReadable.sizeFormat(sbd.stats?.Alloc ?? 0) }}</div></div>
           <div><div class="srv-k">{{ $t('ui.uptime') }}</div><div class="srv-v mono">{{ uptime }}</div></div>
           <div><div class="srv-k">{{ $t('ui.panelLbl') }}</div><div class="srv-v mono" style="color: var(--brand);">{{ 'v' + (sys.appVersion ?? '—') }}</div></div>
@@ -279,6 +290,25 @@ const status = ref<any>({})
 const sys = ref<any>({})
 const sbd = computed(() => status.value.sbd ?? {})
 const sbVersion = computed(() => sbd.value.version || '—')
+// The public addresses ("pubip"): asked for apart from "sys" because the
+// backend may wait on the internet the first time it is asked.
+const pubip = ref<{ ipv4?: string; ipv6?: string }>({})
+// Interface addresses come as "addr/len"; the prefix length is only noise on
+// the card, so it shows the bare address and keeps the full list in the title.
+const firstAddr = (list?: string[]) => list?.[0]?.split('/')[0] ?? ''
+const addrTitle = (list?: string[]) => (list?.length ? list.join('\n') : undefined)
+const ip4 = computed(() => pubip.value.ipv4 || firstAddr(sys.value.ipv4) || '—')
+// The interfaces' IPv6 is only a stand-in when it is one the internet can
+// reach: the backend lists global ones first, so a ULA first (fc00::/7: a
+// sing-box TUN's fdfe:dcba:9876::1, a Docker network) means there is none, and
+// the row stays away rather than offer an address nobody can use.
+const isULA = (a: string) => /^f[cd][0-9a-f]{0,2}:/i.test(a)
+const ip6 = computed(() => {
+  if (pubip.value.ipv6) return pubip.value.ipv6
+  const a = firstAddr(sys.value.ipv6)
+  return isULA(a) ? '' : a
+})
+const v6Groups = computed(() => ip6.value.split(':'))
 
 // Server status topic sampling period. Only used for rate calculation on the first tick (before timestamp baseline exists),
 // subsequently calculated using actual interval from server timestamp t, not a polling period.
@@ -332,10 +362,19 @@ const loadSys = async () => {
   const msg = await HttpUtils.get('api/status', { r: 'sys' })
   if (msg.success && msg.obj?.sys) sys.value = msg.obj.sys
 }
+// Only for the Server tile: asking makes the backend look itself up on the
+// internet, which an operator who hid the tile has no use for.
+const loadPubip = async () => {
+  if (!tiles.server) return
+  const msg = await HttpUtils.get('api/status', { r: 'pubip' })
+  if (msg.success && msg.obj?.pubip) pubip.value = msg.obj.pubip
+}
+watch(() => tiles.server, on => { if (on) loadPubip() })
 
 let live: LiveSub | null = null
 onMounted(() => {
   loadSys()
+  loadPubip()
   loadChanges()
   live = liveSubscribe({ topic: 'status', params: () => ({ r: statusResources() }), onData: onSample })
 })
@@ -457,7 +496,9 @@ const setMaintenance = async (enable: boolean) => {
 .top-grid { display: grid; grid-template-columns: repeat(var(--top-cols, 3), minmax(0, 1fr)); gap: 14px; }
 .res-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; height: 100%; align-content: center; }
 .km-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; height: 100%; }
-.srv-grid { display: grid; flex: 1; grid-template-columns: 1fr 1fr; gap: 13px 14px; padding: 16px 20px; }
+.srv-grid { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 13px 14px; padding: 16px 20px; }
+.srv-wide { grid-column: 1 / -1; }
+.srv-v.srv-wrap { white-space: normal; }
 .srv-k { font-size: 10.5px; color: var(--text-3); margin-bottom: 3px; }
 .srv-v { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srv-status { display: flex; align-items: center; gap: 10px; padding: 13px 20px; border-top: 1px solid var(--line); }

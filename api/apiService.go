@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -269,6 +270,10 @@ func (a *ApiService) GetTargetStats(c *gin.Context) {
 
 func (a *ApiService) GetStatus(c *gin.Context) {
 	request := c.Query("r")
+	// Only here, not in GetStatus itself, which the websocket hub shares.
+	if slices.Contains(strings.Split(request, ","), "pubip") {
+		a.ServerService.WaitPublicIP()
+	}
 	result := a.ServerService.GetStatus(request)
 	jsonObj(c, result, nil)
 }
