@@ -25,18 +25,18 @@ import (
 // takesUsers holds, as GetAll writes it. n-future is a type this panel has
 // never heard of, which a newer node lists users for.
 const adoptNodeList = `{"success":true,"obj":{"inbounds":[
-	{"id":1,"type":"vless","tag":"n-vless","users":[]},
-	{"id":2,"type":"shadowsocks","tag":"n-ss-managed"},
-	{"id":3,"type":"shadowtls","tag":"n-stls2","version":2},
-	{"id":4,"type":"tun","tag":"n-tun"},
-	{"id":5,"type":"futureproto","tag":"n-future","users":[]}]}}`
+	{"id":1,"panel_uid":"uid-1","type":"vless","tag":"n-vless","users":[]},
+	{"id":2,"panel_uid":"uid-2","type":"shadowsocks","tag":"n-ss-managed"},
+	{"id":3,"panel_uid":"uid-3","type":"shadowtls","tag":"n-stls2","version":2},
+	{"id":4,"panel_uid":"uid-4","type":"tun","tag":"n-tun"},
+	{"id":5,"panel_uid":"uid-5","type":"futureproto","tag":"n-future","users":[]}]}}`
 
 var adoptNodeFull = map[string]string{
-	"1": `{"id":1,"type":"vless","tag":"n-vless","listen_port":443,"addrs":[],"out_json":{"server":"node.example","server_port":443}}`,
-	"2": `{"id":2,"type":"shadowsocks","tag":"n-ss-managed","listen_port":8388,"method":"2022-blake3-aes-128-gcm","managed":true}`,
-	"3": `{"id":3,"type":"shadowtls","tag":"n-stls2","listen_port":8443,"version":2}`,
-	"4": `{"id":4,"type":"tun","tag":"n-tun"}`,
-	"5": `{"id":5,"type":"futureproto","tag":"n-future","listen_port":9000}`,
+	"1": `{"id":1,"panel_uid":"uid-1","type":"vless","tag":"n-vless","listen_port":443,"addrs":[],"out_json":{"server":"node.example","server_port":443}}`,
+	"2": `{"id":2,"panel_uid":"uid-2","type":"shadowsocks","tag":"n-ss-managed","listen_port":8388,"method":"2022-blake3-aes-128-gcm","managed":true}`,
+	"3": `{"id":3,"panel_uid":"uid-3","type":"shadowtls","tag":"n-stls2","listen_port":8443,"version":2}`,
+	"4": `{"id":4,"panel_uid":"uid-4","type":"tun","tag":"n-tun"}`,
+	"5": `{"id":5,"panel_uid":"uid-5","type":"futureproto","tag":"n-future","listen_port":9000}`,
 }
 
 func adoptTestNode(t *testing.T) (nodeId uint, requests *atomic.Int32) {

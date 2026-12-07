@@ -216,6 +216,11 @@ func InitDB(dbPath string) error {
 	if err := backfillMieruClientConfig(); err != nil {
 		log.Printf("clients: mieru credentials not backfilled: %v", err)
 	}
+	// Without one, a master refuses to sync this panel's inbounds until it has
+	// them (readNodeInbounds); the next start retries.
+	if err := backfillInboundUids(); err != nil {
+		log.Printf("inbounds: identities not backfilled: %v", err)
+	}
 	if err := migrateReplicaLinks(); err != nil {
 		log.Printf("nodes: replica links migration deferred: %v", err)
 	}

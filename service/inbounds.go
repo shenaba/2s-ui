@@ -66,6 +66,8 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 			"enable": inbound.Enable,
 			"volume": inbound.Volume,
 			"tls_id": inbound.TlsId,
+			// A master adopting from this panel keys its replicas on it.
+			"panel_uid": inbound.PanelUid,
 		}
 		if inbound.NodeId != nil {
 			inbData["node_id"] = *inbound.NodeId
@@ -161,6 +163,10 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		}
 		if act == "new" {
 			inbound.Id = 0
+			// A fresh identity from BeforeCreate. A clone posts the source
+			// inbound's, and two rows sharing one would be one inbound to a
+			// master that adopted either.
+			inbound.PanelUid = ""
 		}
 		// Node replicas are read-only on this panel (edit them on their node;
 		// reconciliation refreshes the copy). Rejecting here also prevents an
@@ -181,10 +187,17 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		oldRunning := false
 		if act == "edit" {
 			var old model.Inbound
-			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down").
+			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down", "panel_uid").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
 				return err
+			}
+			// The identity is the row's, never the caller's.
+			inbound.PanelUid = old.PanelUid
+			if inbound.PanelUid == "" {
+				if inbound.PanelUid, err = model.NewPanelUid(); err != nil {
+					return err
+				}
 			}
 			if old.NodeId != nil {
 				return common.NewError("inbound belongs to a node: manage it on the node panel")

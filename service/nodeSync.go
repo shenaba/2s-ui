@@ -121,6 +121,9 @@ type remoteInbound struct {
 	// third panel. It cannot be adopted, but a replica adopted from one before
 	// that rule must still find it, or it would read as gone.
 	replica bool
+	// uid is the node row's PanelUid: the identity a remote ID is checked
+	// against, since the ID itself can be handed out again.
+	uid string
 }
 
 // nodeInventory indexes one successful read of a node's inbounds list.
@@ -141,11 +144,14 @@ func newNodeInventory(rows []remoteInbound) nodeInventory {
 // matchReplicas decides which node inbound each of this node's replicas
 // stands for; refreshReplicas, expectedClients and the import list all use it.
 //
-// A bound replica follows its remote ID while the inbound there is still
-// recognisably the same one: same type (a rename) or same tag (a type edit).
-// An ID is only stable within one node database: a node rebuilt from scratch
-// hands the same ID to an unrelated inbound, and following it would move every
-// client of the replica onto that inbound.
+// A bound replica follows its remote ID only while the inbound there is the
+// same one. An ID is only stable within one node database: a node rebuilt
+// from scratch, or restored from a backup, hands the same ID to an unrelated
+// inbound, and following it would move every client of the replica onto it.
+// The node's PanelUid is what says "the same one": it is never handed out
+// again. A replica bound before the node reported it is checked once against
+// type (a rename) or tag (a type edit), and refreshReplicas records the
+// identity it was matched to; from then on only the identity counts.
 //
 // A replica adopted before remote IDs existed is bound once, by its exact tag,
 // to an inbound no other replica claims -- the identity it had until now.
@@ -160,7 +166,14 @@ func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteI
 			continue
 		}
 		ib, ok := inv.byID[*r.RemoteId]
-		if !ok || claimed[ib.Id] || (ib.Type != r.Type && ib.Tag != r.Tag) {
+		if !ok || claimed[ib.Id] {
+			continue
+		}
+		if r.RemoteUid != "" {
+			if ib.uid != r.RemoteUid {
+				continue
+			}
+		} else if ib.Type != r.Type && ib.Tag != r.Tag {
 			continue
 		}
 		matched[r.Id], claimed[ib.Id] = ib, true
@@ -232,11 +245,12 @@ func (s *NodeSyncService) readNodeInbounds(node *model.Node, client *http.Client
 		Inbounds json.RawMessage `json:"inbounds"`
 	}
 	var rows []struct {
-		Id     uint            `json:"id"`
-		Type   string          `json:"type"`
-		Tag    string          `json:"tag"`
-		Users  json.RawMessage `json:"users"`
-		NodeId *uint           `json:"node_id"`
+		Id       uint            `json:"id"`
+		Type     string          `json:"type"`
+		Tag      string          `json:"tag"`
+		Users    json.RawMessage `json:"users"`
+		NodeId   *uint           `json:"node_id"`
+		PanelUid string          `json:"panel_uid"`
 	}
 	// A successful empty inventory may be null on older panels, but not absent.
 	if err := json.Unmarshal(obj, &payload); err != nil || json.Unmarshal(payload.Inbounds, &rows) != nil {
@@ -248,9 +262,14 @@ func (s *NodeSyncService) readNodeInbounds(node *model.Node, client *http.Client
 		if ib.Id == 0 || ib.Tag == "" || ids[ib.Id] || tags[ib.Tag] {
 			return nil, common.NewError("invalid or duplicate inbound identity in node inventory")
 		}
+		// Without it a remote ID cannot be told from an unrelated inbound
+		// that got the same ID later; the node is older than this panel.
+		if ib.PanelUid == "" {
+			return nil, common.NewError("the node does not report inbound identities: upgrade it to this version to sync its inbounds")
+		}
 		ids[ib.Id], tags[ib.Tag] = true, true
 		out = append(out, remoteInbound{Id: ib.Id, Type: ib.Type, Tag: ib.Tag,
-			TakesUsers: nodeInboundTakesUsers(ib.Type, ib.Users), replica: ib.NodeId != nil})
+			TakesUsers: nodeInboundTakesUsers(ib.Type, ib.Users), replica: ib.NodeId != nil, uid: ib.PanelUid})
 	}
 	return out, nil
 }
@@ -275,7 +294,7 @@ func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error
 		}
 	}
 	var replicas []model.Inbound
-	if err := database.GetDB().Select("id", "tag", "type", "remote_id").Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
+	if err := database.GetDB().Select("id", "tag", "type", "remote_id", "remote_uid").Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
 		return nil, err
 	}
 	// The same identity rule as reconcile, so a replica adopted before remote
@@ -455,6 +474,9 @@ func buildReplicaInbound(raw json.RawMessage, nodeId uint) (*model.Inbound, erro
 		remoteID := inb.Id
 		inb.RemoteId = &remoteID
 	}
+	// The node's identity becomes the replica's RemoteUid; the replica row
+	// gets one of its own from BeforeCreate.
+	inb.RemoteUid, inb.PanelUid = inb.PanelUid, ""
 	inb.Id, inb.TlsId = 0, 0
 	inb.Tls = nil
 	inb.NodeId = &nodeId
@@ -940,8 +962,8 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		if !ok {
 			if now, rejected := replicaRejected(*r, matched, inv); rejected {
 				logger.Warning("reconcile: node ", node.Name, ": replica ", r.Tag, " (", r.Type, ", inbound ", *r.RemoteId,
-					") is now ", now.Tag, " (", now.Type, ") there; not followed, and its clients are taken off it on the node."+
-						" Delete the replica and adopt the inbound again if it is the same one")
+					") is now a different inbound there, ", now.Tag, " (", now.Type, "); not followed, and its clients are"+
+						" taken off it on the node. Delete the replica and adopt the inbound again if it is the same one")
 			}
 			continue
 		}
@@ -980,11 +1002,11 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		seen[remoteID] = true
 		// The list and this fetch are two requests: an inbound renamed or
 		// retyped between them is picked up on the next round, not guessed at.
-		if want := matched[cur.Id]; want.Tag != fresh.Tag || want.Type != fresh.Type {
+		if want := matched[cur.Id]; want.Tag != fresh.Tag || want.Type != fresh.Type || want.uid != fresh.RemoteUid {
 			logger.Warning("reconcile: node ", node.Name, ": inbound ", remoteID, " changed during the refresh; left for the next round")
 			continue
 		}
-		if cur.RemoteId != nil && *cur.RemoteId == remoteID && cur.Tag == fresh.Tag && fresh.Type == cur.Type && fresh.Enable == cur.Enable &&
+		if cur.RemoteId != nil && *cur.RemoteId == remoteID && cur.RemoteUid == fresh.RemoteUid && cur.Tag == fresh.Tag && fresh.Type == cur.Type && fresh.Enable == cur.Enable &&
 			bytes.Equal(fresh.Options, cur.Options) && bytes.Equal(fresh.OutJson, cur.OutJson) && bytes.Equal(fresh.Addrs, cur.Addrs) {
 			continue
 		}
@@ -999,7 +1021,7 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 				q = q.Where("remote_id = ?", *cur.RemoteId)
 			}
 			res := q.Updates(map[string]interface{}{
-				"remote_id": remoteID, "tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
+				"remote_id": remoteID, "remote_uid": fresh.RemoteUid, "tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
 				"options": fresh.Options, "out_json": fresh.OutJson, "addrs": fresh.Addrs,
 			})
 			if res.Error != nil {

@@ -815,14 +815,14 @@ func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = database.CloseDBForTest() })
 	db := database.GetDB()
-	fullInbound := `{"id":42,"type":"vless","tag":"remote","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}`
+	fullInbound := `{"id":42,"panel_uid":"uid-42","type":"vless","tag":"remote","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}`
 	calls := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/inbounds"):
 			if r.URL.Query().Get("id") == "" {
-				_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":42,"type":"vless","tag":"remote","users":[]}]}}`))
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":42,"panel_uid":"uid-42","type":"vless","tag":"remote","users":[]}]}}`))
 			} else {
 				_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[` + fullInbound + `]}}`))
 			}
@@ -1019,5 +1019,111 @@ func TestRejectedRemoteIDTakesClientsOffTheInbound(t *testing.T) {
 	}
 	if _, ok := want[dave.Id]; ok || !retained[dave.Id] {
 		t.Errorf("dave (only on a replica whose inbound is gone) should be retained: expected=%v retained=%v", ok, retained[dave.Id])
+	}
+}
+
+// Once a replica has the node's identity, only the identity decides: an ID
+// that now holds a different inbound of the same type -- a rebuilt node, or
+// one restored from a backup -- is not followed, which type-or-tag alone
+// could not tell from a rename; the same inbound is followed through any edit.
+func TestMatchReplicasByIdentity(t *testing.T) {
+	id := func(v uint) *uint { return &v }
+	inv := newNodeInventory([]remoteInbound{
+		{Id: 1, Tag: "vless-z", Type: "vless", uid: "new-1"},
+		{Id: 2, Tag: "tro", Type: "trojan", uid: "u-2"},
+		{Id: 3, Tag: "renamed", Type: "vless", uid: "u-3"},
+	})
+	replicas := []model.Inbound{
+		{Id: 10, Tag: "vless-a", Type: "vless", RemoteId: id(1), RemoteUid: "u-1"}, // same type, other inbound
+		{Id: 11, Tag: "vless-b", Type: "vless", RemoteId: id(2), RemoteUid: "u-2"}, // same inbound, retyped and renamed
+		{Id: 12, Tag: "old", Type: "vless", RemoteId: id(3)},                       // bound before identities: checked once
+	}
+	got := matchReplicas(replicas, inv)
+	if _, ok := got[10]; ok {
+		t.Error("followed an ID that now holds another inbound of the same type")
+	}
+	if got[11].Id != 2 {
+		t.Errorf("did not follow its own inbound through a retype and rename: %v", got[11])
+	}
+	if got[12].Id != 3 {
+		t.Errorf("a replica bound before identities was not matched by type: %v", got[12])
+	}
+	if _, rejected := replicaRejected(replicas[0], got, inv); !rejected {
+		t.Error("a same-type reuse is not reported as rejected, so its clients would be retained")
+	}
+}
+
+// A node that does not report identities is older than this panel: import and
+// reconcile stop with that reason rather than follow IDs blindly.
+func TestReadNodeInboundsRequiresIdentities(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":1,"type":"vless","tag":"a","users":[]}]}}`))
+	}))
+	defer srv.Close()
+	_, err := (&NodeSyncService{}).readNodeInbounds(&model.Node{Name: "old", BaseUrl: srv.URL}, srv.Client())
+	if err == nil || !strings.Contains(err.Error(), "upgrade") {
+		t.Fatalf("an inventory without identities = %v, want an upgrade error", err)
+	}
+}
+
+// End to end on the same-type reuse: the row is left alone, its client is
+// taken off the node; and a replica bound before identities existed records
+// the node's on its first refresh.
+func TestSameTypeReuseIsNotFollowed(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "reuse.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	nodeID := uint(7)
+	replica := func(tag string, remote uint, uid string) model.Inbound {
+		r := remote
+		row := model.Inbound{Type: "vless", Tag: tag, NodeId: &nodeID, RemoteId: &r, RemoteUid: uid, Enable: true,
+			Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	reused := replica("vless-a", 1, "u-1") // id 1 is now vless-z, another inbound
+	unbound := replica("vless-b", 2, "")   // bound before identities existed
+	ids, _ := json.Marshal([]uint{reused.Id})
+	alice := model.Client{Name: "alice", Enable: true, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: ids, Links: json.RawMessage(`[]`)}
+	if err := db.Create(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query().Get("id"); q != "2" {
+			t.Errorf("refresh asked for %q; only inbound 2 is the same one", q)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":2,"panel_uid":"u-2","type":"vless","tag":"vless-b","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}]}}`))
+	}))
+	defer srv.Close()
+	node := &model.Node{Id: nodeID, Name: "node", BaseUrl: srv.URL}
+	svc := &NodeSyncService{}
+	inv := newNodeInventory([]remoteInbound{
+		{Id: 1, Tag: "vless-z", Type: "vless", uid: "new-1"},
+		{Id: 2, Tag: "vless-b", Type: "vless", uid: "u-2"},
+	})
+	if _, err := svc.refreshReplicas(node, srv.Client(), inv); err != nil {
+		t.Fatal(err)
+	}
+	var got model.Inbound
+	if err := db.First(&got, reused.Id).Error; err != nil || got.Tag != "vless-a" || got.RemoteUid != "u-1" {
+		t.Fatalf("reused-ID replica was rewritten: %+v, %v", got, err)
+	}
+	var bound model.Inbound
+	if err := db.First(&bound, unbound.Id).Error; err != nil || bound.RemoteUid != "u-2" {
+		t.Fatalf("identity not recorded on first refresh: %+v, %v", bound, err)
+	}
+	want, retained, err := svc.expectedClients(nodeID, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := want[alice.Id]; ok || retained[alice.Id] {
+		t.Errorf("alice (only on the reused-ID replica): expected=%v retained=%v; want neither", ok, retained[alice.Id])
 	}
 }
