@@ -422,7 +422,9 @@ func EnforceIPLimits() {
 	core.SetIPLimitActive(len(limits) > 0)
 	ipLimits.mu.RLock()
 	if ipLimits.clusterLeaseUntil > time.Now().Unix() {
-		for name := range ipLimits.clusterManaged { delete(limits, name) }
+		for name := range ipLimits.clusterManaged {
+			delete(limits, name)
+		}
 	}
 	ipLimits.mu.RUnlock()
 	nowUnix := time.Now().Unix()

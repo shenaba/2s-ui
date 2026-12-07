@@ -53,7 +53,7 @@ type LoginAttempt struct {
 
 type Client struct {
 	// MasterId is the upstream master's client ID, not this panel's primary key.
-	MasterId uint `json:"masterId" gorm:"default:0;not null"`
+	MasterId uint            `json:"masterId" gorm:"default:0;not null"`
 	Id       uint            `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
 	Enable   bool            `json:"enable" form:"enable"`
 	Name     string          `json:"name" form:"name"`
@@ -108,9 +108,9 @@ type Client struct {
 	// Last reset of this client's counters, in Unix milliseconds. Scheduled
 	// resets use the scheduled boundary so both panels recognize the same event.
 	TrafficResetAt int64 `json:"trafficResetAt" gorm:"default:0;not null"`
-	NextReset int64 `json:"nextReset" form:"nextReset" gorm:"default:0;not null"`
-	TotalUp   int64 `json:"totalUp" form:"totalUp" gorm:"default:0;not null"`
-	TotalDown int64 `json:"totalDown" form:"totalDown" gorm:"default:0;not null"`
+	NextReset      int64 `json:"nextReset" form:"nextReset" gorm:"default:0;not null"`
+	TotalUp        int64 `json:"totalUp" form:"totalUp" gorm:"default:0;not null"`
+	TotalDown      int64 `json:"totalDown" form:"totalDown" gorm:"default:0;not null"`
 }
 
 // MarshalJSON writes a client whose stored JSON columns do not hold JSON as
@@ -182,7 +182,7 @@ type Tokens struct {
 }
 
 type NodeTrafficCounter struct {
-	Up int64 `json:"up"`
+	Up   int64 `json:"up"`
 	Down int64 `json:"down"`
 }
 

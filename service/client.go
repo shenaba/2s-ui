@@ -128,7 +128,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				DelayStart: client.DelayStart, AutoReset: client.AutoReset, ResetDays: client.ResetDays,
 				ResetDayOfMonth: client.ResetDayOfMonth, NextReset: client.NextReset,
 				TrafficResetAt: client.TrafficResetAt,
-				Up: client.Up, Down: client.Down, TotalUp: client.TotalUp, TotalDown: client.TotalDown,
+				Up:             client.Up, Down: client.Down, TotalUp: client.TotalUp, TotalDown: client.TotalDown,
 			}
 		}
 		if err = json.Unmarshal(data, &client); err != nil {
@@ -147,15 +147,25 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			return nil, common.NewError("master client ID cannot be changed")
 		}
 		if client.MasterId != 0 {
-			if client.Group != clusterGroup { return nil, common.NewError("master client ID requires a managed client") }
+			if client.Group != clusterGroup {
+				return nil, common.NewError("master client ID requires a managed client")
+			}
 			if stored == nil || stored.MasterId == 0 {
 				var count int64
 				q := tx.Model(model.Client{}).Where("master_id = ?", client.MasterId)
-				if stored != nil { q = q.Where("id <> ?", client.Id) }
-				if err = q.Count(&count).Error; err != nil { return nil, err }
-				if count != 0 { return nil, common.NewError("master client ID already exists") }
+				if stored != nil {
+					q = q.Where("id <> ?", client.Id)
+				}
+				if err = q.Count(&count).Error; err != nil {
+					return nil, err
+				}
+				if count != 0 {
+					return nil, common.NewError("master client ID already exists")
+				}
 			}
-			if act == "new" { client.Id = 0 }
+			if act == "new" {
+				client.Id = 0
+			}
 		}
 		normalizeResetSchedule(&client, fields, stored)
 		if stored != nil {
@@ -248,7 +258,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		names := make([]string, 0, len(clients))
 		seen := make(map[string]bool, len(clients))
 		for _, client := range clients {
-			if client.MasterId != 0 { return nil, common.NewError("master client ID is assigned by sync, not bulk import") }
+			if client.MasterId != 0 {
+				return nil, common.NewError("master client ID is assigned by sync, not bulk import")
+			}
 			if err = normalizeClientName(client); err != nil {
 				return nil, err
 			}
@@ -614,7 +626,9 @@ func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.C
 	client.TgId = existing.TgId
 	client.TrafficResetAt = existing.TrafficResetAt
 	client.MasterId = existing.MasterId
-	if existing.MasterId != 0 { client.Group = existing.Group }
+	if existing.MasterId != 0 {
+		client.Group = existing.Group
+	}
 	return nil
 }
 

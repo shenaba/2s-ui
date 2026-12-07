@@ -237,18 +237,32 @@ func InitDB(dbPath string) error {
 func migrateNodeTrafficIDs() error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var nodes []model.Node
-		if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil { return err }
-		if len(nodes) == 0 { return nil }
+		if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil {
+			return err
+		}
+		if len(nodes) == 0 {
+			return nil
+		}
 		var clients []model.Client
-		if err := tx.Select("id", "name").Find(&clients).Error; err != nil { return err }
+		if err := tx.Select("id", "name").Find(&clients).Error; err != nil {
+			return err
+		}
 		ids := map[string]uint{}
 		for _, c := range clients {
-			if _, exists := ids[c.Name]; exists { ids[c.Name] = 0 } else { ids[c.Name] = c.Id }
+			if _, exists := ids[c.Name]; exists {
+				ids[c.Name] = 0
+			} else {
+				ids[c.Name] = c.Id
+			}
 		}
 		for _, n := range nodes {
-			if len(n.Baselines) == 0 { continue }
+			if len(n.Baselines) == 0 {
+				continue
+			}
 			var current model.NodeTrafficSnapshots
-			if json.Unmarshal(n.Baselines, &current) == nil && current.ByID != nil { continue }
+			if json.Unmarshal(n.Baselines, &current) == nil && current.ByID != nil {
+				continue
+			}
 			var old map[string]model.NodeTrafficCounter
 			if err := json.Unmarshal(n.Baselines, &old); err != nil {
 				log.Printf("nodes: unreadable traffic cache for node %d: %v", n.Id, err)
@@ -258,7 +272,10 @@ func migrateNodeTrafficIDs() error {
 			ambiguous := false
 			for name, v := range old {
 				if id, ok := ids[name]; ok {
-					if id == 0 { ambiguous = true; break }
+					if id == 0 {
+						ambiguous = true
+						break
+					}
 					current.ByID[id] = v
 				}
 			}
@@ -267,8 +284,12 @@ func migrateNodeTrafficIDs() error {
 				continue
 			}
 			raw, err := json.Marshal(current)
-			if err != nil { return err }
-			if err := tx.Model(&n).UpdateColumn("baselines", raw).Error; err != nil { return err }
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&n).UpdateColumn("baselines", raw).Error; err != nil {
+				return err
+			}
 		}
 		return nil
 	})

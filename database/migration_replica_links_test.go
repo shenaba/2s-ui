@@ -31,13 +31,15 @@ func TestMigrateReplicaLinks(t *testing.T) {
 	}
 	c := model.Client{Name: "alice", Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d]`, r.Id, off.Id))}
 	generated := util.LinkGenerator(c.Config, &r, "", "")
-	if len(generated) != 1 { t.Fatalf("expected one generated URI: %v", generated) }
+	if len(generated) != 1 {
+		t.Fatalf("expected one generated URI: %v", generated)
+	}
 	c.Links, _ = json.Marshal([]map[string]string{
-		{"type":"external", "remark":"[fin] remote", "uri":generated[0]},
-		{"type":"external", "remark":"[fin] remote", "uri":"vless://obsolete-node-cache"},
-		{"type":"external", "remark":"[fin] off", "uri":"vless://off"},
-		{"type":"external", "remark":"[fin] manual", "uri":"vless://manual"},
-		{"type":"local", "remark":"other", "uri":"vless://local"},
+		{"type": "external", "remark": "[fin] remote", "uri": generated[0]},
+		{"type": "external", "remark": "[fin] remote", "uri": "vless://obsolete-node-cache"},
+		{"type": "external", "remark": "[fin] off", "uri": "vless://off"},
+		{"type": "external", "remark": "[fin] manual", "uri": "vless://manual"},
+		{"type": "local", "remark": "other", "uri": "vless://local"},
 	})
 	if err := db.Create(&c).Error; err != nil {
 		t.Fatal(err)

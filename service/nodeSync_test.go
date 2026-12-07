@@ -102,9 +102,13 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	projected.Inbounds = json.RawMessage(`[42]`)
 	projected.Volume = 0
 	raw, err := json.Marshal(projected)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var cur nodeClientState
-	if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
+	if err := json.Unmarshal(raw, &cur); err != nil {
+		t.Fatal(err)
+	}
 	if clientDiffers(got, cur) {
 		t.Fatalf("identical client settings differ: %s", raw)
 	}
@@ -117,14 +121,20 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	{
 		raw := []byte(`{"autoReset":true,"delayStart":false,"resetDays":30,"resetDayOfMonth":0,"nextReset":2592001,"trafficResetAt":1000}`)
 		var cur nodeClientState
-		if err := json.Unmarshal(raw, &cur); err != nil { t.Fatal(err) }
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			t.Fatal(err)
+		}
 		want := map[string]interface{}{"autoReset": true, "delayStart": false, "resetDays": 30, "resetDayOfMonth": 0, "nextReset": int64(1)}
 		keepCompletedReset(want, cur)
-		if want["nextReset"] != int64(2592001) { t.Fatalf("completed boundary rewound: %v", want) }
+		if want["nextReset"] != int64(2592001) {
+			t.Fatalf("completed boundary rewound: %v", want)
+		}
 		want["nextReset"] = int64(1)
 		want["resetDays"] = 31
 		keepCompletedReset(want, cur)
-		if want["nextReset"] != int64(1) { t.Fatalf("master's policy change was ignored: %v", want) }
+		if want["nextReset"] != int64(1) {
+			t.Fatalf("master's policy change was ignored: %v", want)
+		}
 	}
 }
 
@@ -174,9 +184,9 @@ func TestClientDiffers(t *testing.T) {
 	disabled = null
 	disabled.Enable = false
 	for _, tc := range []struct {
-		name string
-		cur nodeClientState
-		mods map[string]interface{}
+		name    string
+		cur     nodeClientState
+		mods    map[string]interface{}
 		differs bool
 	}{
 		{"identical", base, nil, false},
@@ -247,10 +257,14 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	}
 
 	local := model.Inbound{Type: "vless", Tag: "local"}
-	if err := db.Create(&local).Error; err != nil { t.Fatal(err) }
+	if err := db.Create(&local).Error; err != nil {
+		t.Fatal(err)
+	}
 	ids, _ := json.Marshal([]uint{adopted.Id, local.Id})
 	c := model.Client{Name: "alice", Enable: true, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: ids, Links: json.RawMessage(`[{"remark":"manual","type":"external","uri":"vless://external"}]`)}
-	if err := db.Create(&c).Error; err != nil { t.Fatal(err) }
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
 	var queried []string
 	node := &model.Node{Id: nodeId, Name: "tokyo", Enable: true}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -348,28 +362,52 @@ func TestRefreshReplicasPullsNodeSideEdits(t *testing.T) {
 	if changes != 1 {
 		t.Errorf("changes rows = %d after an unchanged refresh, want the first 1", changes)
 	}
-	if got.Tag != "vless-node" || got.RemoteId == nil || *got.RemoteId != remote { t.Fatalf("wrong replica identity: %+v", got) }
+	if got.Tag != "vless-node" || got.RemoteId == nil || *got.RemoteId != remote {
+		t.Fatalf("wrong replica identity: %+v", got)
+	}
 	want, retained, err := svc.expectedClients(nodeId, tagToId)
-	if err != nil || retained[c.Id] || !jsonEqual(want[c.Id]["inbounds"], json.RawMessage(`[9]`)) { t.Fatalf("client binding lost: %v, %v", want, err) }
+	if err != nil || retained[c.Id] || !jsonEqual(want[c.Id]["inbounds"], json.RawMessage(`[9]`)) {
+		t.Fatalf("client binding lost: %v, %v", want, err)
+	}
 	var stored model.Client
-	if err := db.First(&stored, c.Id).Error; err != nil { t.Fatal(err) }
+	if err := db.First(&stored, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
 	var generated []map[string]string
-	if err := json.Unmarshal(stored.Links, &generated); err != nil { t.Fatal(err) }
+	if err := json.Unmarshal(stored.Links, &generated); err != nil {
+		t.Fatal(err)
+	}
 	if !jsonEqual(stored.Inbounds, ids) || len(generated) != 2 || generated[0]["remark"] != "vless-node" || generated[0]["type"] != "local" || !strings.Contains(generated[0]["uri"], "node.example:8443") || generated[1]["uri"] != "vless://external" {
 		t.Fatalf("rename changed bindings or links: %s %s", stored.Inbounds, stored.Links)
 	}
 	before, beforeLinks := got, append(json.RawMessage(nil), stored.Links...)
 	missing := vlessInventory(map[string]uint{"vless-node": 99})
-	if changed, err := svc.refreshReplicas(node, srv.Client(), missing); changed || err != nil { t.Fatalf("missing ID changed replica: %v, %v", changed, err) }
-	if err := db.First(&got, adopted.Id).Error; err != nil { t.Fatal(err) }
-	if !got.Enable || got.Tag != before.Tag || got.RemoteId == nil || *got.RemoteId != remote || !jsonEqual(got.Options, before.Options) || !jsonEqual(got.OutJson, before.OutJson) || !jsonEqual(got.Addrs, before.Addrs) { t.Fatalf("missing ID changed snapshot: %+v", got) }
-	if err := db.First(&stored, c.Id).Error; err != nil { t.Fatal(err) }
-	if !jsonEqual(stored.Inbounds, ids) || !jsonEqual(stored.Links, beforeLinks) { t.Fatal("missing ID changed assignments or links") }
+	if changed, err := svc.refreshReplicas(node, srv.Client(), missing); changed || err != nil {
+		t.Fatalf("missing ID changed replica: %v, %v", changed, err)
+	}
+	if err := db.First(&got, adopted.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enable || got.Tag != before.Tag || got.RemoteId == nil || *got.RemoteId != remote || !jsonEqual(got.Options, before.Options) || !jsonEqual(got.OutJson, before.OutJson) || !jsonEqual(got.Addrs, before.Addrs) {
+		t.Fatalf("missing ID changed snapshot: %+v", got)
+	}
+	if err := db.First(&stored, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !jsonEqual(stored.Inbounds, ids) || !jsonEqual(stored.Links, beforeLinks) {
+		t.Fatal("missing ID changed assignments or links")
+	}
 	want, retained, err = svc.expectedClients(nodeId, missing)
-	if err != nil || len(want) != 0 || !retained[c.Id] { t.Fatalf("missing ID must not push or delete client: %v, %v, %v", want, retained, err) }
-	if err := db.Model(&stored).Update("inbounds", json.RawMessage(`[]`)).Error; err != nil { t.Fatal(err) }
+	if err != nil || len(want) != 0 || !retained[c.Id] {
+		t.Fatalf("missing ID must not push or delete client: %v, %v, %v", want, retained, err)
+	}
+	if err := db.Model(&stored).Update("inbounds", json.RawMessage(`[]`)).Error; err != nil {
+		t.Fatal(err)
+	}
 	want, retained, err = svc.expectedClients(nodeId, missing)
-	if err != nil || len(want) != 0 || retained[c.Id] { t.Fatalf("explicit unassignment not recognized: %v, %v, %v", want, retained, err) }
+	if err != nil || len(want) != 0 || retained[c.Id] {
+		t.Fatalf("explicit unassignment not recognized: %v, %v, %v", want, retained, err)
+	}
 }
 
 // An explicit enable change on an existing remote ID updates the replica and
@@ -581,8 +619,12 @@ func TestReplicaRenameCollisionDoesNotStopThePush(t *testing.T) {
 		t.Fatalf("expectedClients: %v", err)
 	}
 	var bobRow, brokenRow model.Client
-	if err := db.Where("name = ?", "bob").First(&bobRow).Error; err != nil { t.Fatal(err) }
-	if err := db.Where("name = ?", "broken").First(&brokenRow).Error; err != nil { t.Fatal(err) }
+	if err := db.Where("name = ?", "bob").First(&bobRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("name = ?", "broken").First(&brokenRow).Error; err != nil {
+		t.Fatal(err)
+	}
 	bob, ok := want[bobRow.Id]
 	if !ok || !jsonEqual(bob["inbounds"], json.RawMessage(`[4]`)) || bob["enable"] != false {
 		t.Fatalf("bob not pushed switched off onto inbound 4: %v", want)
@@ -630,10 +672,16 @@ func TestNodeTrafficFoldsCounterMovementByMasterID(t *testing.T) {
 	if err := db.Create(&node).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := database.CloseDBForTest(); err != nil { t.Fatal(err) }
-	if err := database.InitDB(path); err != nil { t.Fatal(err) }
+	if err := database.CloseDBForTest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(path); err != nil {
+		t.Fatal(err)
+	}
 	db = database.GetDB()
-	if err := db.First(&node, node.Id).Error; err != nil { t.Fatal(err) }
+	if err := db.First(&node, node.Id).Error; err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := readTrafficSnapshot(node.Baselines)
 	if err != nil || len(snapshot) != 1 || snapshot[master.Id].Up != 10 || snapshot[master.Id].Down != 20 {
 		t.Fatalf("legacy traffic cache not converted: %v, %v", snapshot, err)
@@ -753,66 +801,98 @@ func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
 	want := map[uint]map[string]interface{}{5: {"masterId": id, "name": "renamed"}}
 	legacy := map[string][]nodeClientState{"renamed": {{Id: 92, MasterId: &zero, Name: "renamed"}}}
 	matches, unresolved := matchLegacyClients(want, nil, legacy)
-	if unresolved || matches[5].Id != 92 || !clientDiffers(want[5], matches[5]) { t.Fatal("legacy client not bound in place") }
+	if unresolved || matches[5].Id != 92 || !clientDiffers(want[5], matches[5]) {
+		t.Fatal("legacy client not bound in place")
+	}
 	legacy = map[string][]nodeClientState{"other": {{Id: 93, MasterId: &zero, Name: "other"}}}
 	matches, unresolved = matchLegacyClients(want, nil, legacy)
-	if !unresolved || len(matches) != 0 { t.Fatal("ambiguous old client must not be guessed") }
-    logger.InitLogger(logging.CRITICAL)
-    if err := database.InitDB(filepath.Join(t.TempDir(), "reconcile-order.db")); err != nil { t.Fatal(err) }
-    t.Cleanup(func() { _ = database.CloseDBForTest() })
-    db := database.GetDB()
-    fullInbound := `{"id":42,"type":"vless","tag":"remote","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}`
-    calls := make(chan string, 8)
-    srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        w.Header().Set("Content-Type", "application/json")
-        switch {
-        case strings.HasSuffix(r.URL.Path, "/inbounds"):
-            if r.URL.Query().Get("id") == "" {
-                _, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":42,"type":"vless","tag":"remote","users":[]}]}}`))
-            } else {
-                _, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[`+fullInbound+`]}}`))
-            }
-        case strings.HasSuffix(r.URL.Path, "/clients"):
-            _, _ = w.Write([]byte(`{"success":true,"obj":{"clients":[{"id":70,"masterId":7,"name":"Alex","group":"@cluster"},{"id":90,"masterId":9,"name":"Before","group":"@cluster"}]}}`))
-        case strings.HasSuffix(r.URL.Path, "/save"):
-            action, raw := r.FormValue("action"), r.FormValue("data")
-            switch action {
-            case "del":
-                var id uint
-                if err := json.Unmarshal([]byte(raw), &id); err != nil || id != 70 { t.Errorf("delete %s, err=%v", raw, err) }
-            case "edit", "new":
-                var c struct { Id uint `json:"id"`; MasterId uint `json:"masterId"`; Name string `json:"name"` }
-                if err := json.Unmarshal([]byte(raw), &c); err != nil { t.Error(err) }
-                if action == "edit" && (c.Id != 90 || c.MasterId != 9 || c.Name != "After") { t.Errorf("incorrect edit: %+v", c) }
-                if action == "new" && (c.Id != 0 || c.MasterId != 8 || c.Name != "Alex") { t.Errorf("incorrect create: %+v", c) }
-            default:
-                t.Errorf("unexpected action: %s", action)
-            }
-            calls <- action
-            _, _ = w.Write([]byte(`{"success":true,"obj":null}`))
-        default:
-            t.Errorf("unexpected request: %s", r.URL.Path)
-            w.WriteHeader(http.StatusNotFound)
-        }
-    }))
-    defer srv.Close()
-    node := model.Node{Name: "test-order", BaseUrl: srv.URL, Enable: true}
-    if err := db.Create(&node).Error; err != nil { t.Fatal(err) }
-    replica, err := buildReplicaInbound(json.RawMessage(fullInbound), node.Id)
-    if err != nil { t.Fatal(err) }
-    if err := db.Create(replica).Error; err != nil { t.Fatal(err) }
-    assigned, _ := json.Marshal([]uint{replica.Id})
-    for _, c := range []model.Client{
-        {Id: 8, Name: "Alex", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
-        {Id: 9, Name: "After", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
-    } {
-        if err := db.Create(&c).Error; err != nil { t.Fatal(err) }
-    }
-    if err := (&NodeSyncService{}).runReconcile(node.Id, 0); err != nil { t.Fatal(err) }
-    if len(calls) != 3 { t.Fatalf("got %d writes, want 3", len(calls)) }
-    for _, want := range []string{"del", "edit", "new"} {
-        if got := <-calls; got != want { t.Fatalf("action=%s, want %s", got, want) }
-    }
+	if !unresolved || len(matches) != 0 {
+		t.Fatal("ambiguous old client must not be guessed")
+	}
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "reconcile-order.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	fullInbound := `{"id":42,"type":"vless","tag":"remote","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}`
+	calls := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/inbounds"):
+			if r.URL.Query().Get("id") == "" {
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":42,"type":"vless","tag":"remote","users":[]}]}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[` + fullInbound + `]}}`))
+			}
+		case strings.HasSuffix(r.URL.Path, "/clients"):
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"clients":[{"id":70,"masterId":7,"name":"Alex","group":"@cluster"},{"id":90,"masterId":9,"name":"Before","group":"@cluster"}]}}`))
+		case strings.HasSuffix(r.URL.Path, "/save"):
+			action, raw := r.FormValue("action"), r.FormValue("data")
+			switch action {
+			case "del":
+				var id uint
+				if err := json.Unmarshal([]byte(raw), &id); err != nil || id != 70 {
+					t.Errorf("delete %s, err=%v", raw, err)
+				}
+			case "edit", "new":
+				var c struct {
+					Id       uint   `json:"id"`
+					MasterId uint   `json:"masterId"`
+					Name     string `json:"name"`
+				}
+				if err := json.Unmarshal([]byte(raw), &c); err != nil {
+					t.Error(err)
+				}
+				if action == "edit" && (c.Id != 90 || c.MasterId != 9 || c.Name != "After") {
+					t.Errorf("incorrect edit: %+v", c)
+				}
+				if action == "new" && (c.Id != 0 || c.MasterId != 8 || c.Name != "Alex") {
+					t.Errorf("incorrect create: %+v", c)
+				}
+			default:
+				t.Errorf("unexpected action: %s", action)
+			}
+			calls <- action
+			_, _ = w.Write([]byte(`{"success":true,"obj":null}`))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	node := model.Node{Name: "test-order", BaseUrl: srv.URL, Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	replica, err := buildReplicaInbound(json.RawMessage(fullInbound), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(replica).Error; err != nil {
+		t.Fatal(err)
+	}
+	assigned, _ := json.Marshal([]uint{replica.Id})
+	for _, c := range []model.Client{
+		{Id: 8, Name: "Alex", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
+		{Id: 9, Name: "After", Enable: true, Config: json.RawMessage(`{}`), Inbounds: assigned, Links: json.RawMessage(`[]`)},
+	} {
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (&NodeSyncService{}).runReconcile(node.Id, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("got %d writes, want 3", len(calls))
+	}
+	for _, want := range []string{"del", "edit", "new"} {
+		if got := <-calls; got != want {
+			t.Fatalf("action=%s, want %s", got, want)
+		}
+	}
 }
 
 // A replica adopted before remote IDs existed is bound by its exact tag the

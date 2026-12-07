@@ -470,7 +470,7 @@ func buildReplicaInbound(raw json.RawMessage, nodeId uint) (*model.Inbound, erro
 // ---------- reconciliation ----------
 
 type nodeClientState struct {
-	MasterId *uint `json:"masterId"`
+	MasterId *uint           `json:"masterId"`
 	Id       uint            `json:"id"`
 	Name     string          `json:"name"`
 	Enable   bool            `json:"enable"`
@@ -751,16 +751,24 @@ func (s *NodeSyncService) actualClusterClients(node *model.Node, client *http.Cl
 		legacy = make(map[string][]nodeClientState)
 	}
 	for _, c := range clients {
-		if c.Group != clusterGroup { continue }
-		if full && c.Id == 0 { return nil, nil, common.NewError("managed node client has no local ID") }
+		if c.Group != clusterGroup {
+			continue
+		}
+		if full && c.Id == 0 {
+			return nil, nil, common.NewError("managed node client has no local ID")
+		}
 		if c.MasterId == nil {
 			return nil, nil, common.NewError("node must support master client IDs before synchronization")
 		}
 		if *c.MasterId == 0 {
-			if full { legacy[c.Name] = append(legacy[c.Name], c) }
+			if full {
+				legacy[c.Name] = append(legacy[c.Name], c)
+			}
 			continue
 		}
-		if _, exists := out[*c.MasterId]; exists { return nil, nil, common.NewError("duplicate master client ID on node") }
+		if _, exists := out[*c.MasterId]; exists {
+			return nil, nil, common.NewError("duplicate master client ID on node")
+		}
 		out[*c.MasterId] = c
 	}
 	return out, legacy, nil
@@ -774,10 +782,17 @@ func matchLegacyClients(expected map[uint]map[string]interface{}, actual map[uin
 	matches := map[uint]nodeClientState{}
 	nameCounts := map[string]int{}
 	boundNames := map[string]bool{}
-	for _, cur := range actual { boundNames[cur.Name] = true }
-	for _, want := range expected { name, _ := want["name"].(string); nameCounts[name]++ }
+	for _, cur := range actual {
+		boundNames[cur.Name] = true
+	}
+	for _, want := range expected {
+		name, _ := want["name"].(string)
+		nameCounts[name]++
+	}
 	for id, want := range expected {
-		if _, exists := actual[id]; exists { continue }
+		if _, exists := actual[id]; exists {
+			continue
+		}
 		name, _ := want["name"].(string)
 		rows := legacy[name]
 		if !boundNames[name] && nameCounts[name] == 1 && len(rows) == 1 && rows[0].Id != 0 {
@@ -810,8 +825,12 @@ func keepCompletedReset(want map[string]interface{}, cur nodeClientState) {
 // clientDiffers compares the master's desired client against the node's current
 // one on the fields we own. Config is compared structurally to avoid whitespace noise.
 func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
-	if id, ok := want["masterId"].(uint); ok && (cur.MasterId == nil || *cur.MasterId != id) { return true }
-	if name, ok := want["name"].(string); ok && name != cur.Name { return true }
+	if id, ok := want["masterId"].(uint); ok && (cur.MasterId == nil || *cur.MasterId != id) {
+		return true
+	}
+	if name, ok := want["name"].(string); ok && name != cur.Name {
+		return true
+	}
 	if util.AsBool(want["enable"]) != cur.Enable {
 		return true
 	}

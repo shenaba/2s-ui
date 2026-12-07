@@ -47,15 +47,27 @@ type ClusterIPData struct {
 func clusterIPClients(upstream bool) (map[string]int, map[uint]string, error) {
 	var rows []model.Client
 	q := database.GetDB().Model(model.Client{}).Select("id", "name", "master_id", "limit_ip").Where("limit_ip > 0 AND enable = ?", true)
-	if upstream { q = q.Where("`group` = ? AND master_id > 0", clusterGroup) } else { q = q.Where("COALESCE(`group`, '') <> ?", clusterGroup) }
-	if err := q.Find(&rows).Error; err != nil { return nil, nil, err }
+	if upstream {
+		q = q.Where("`group` = ? AND master_id > 0", clusterGroup)
+	} else {
+		q = q.Where("COALESCE(`group`, '') <> ?", clusterGroup)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, nil, err
+	}
 	limits := make(map[string]int, len(rows))
 	names := make(map[uint]string, len(rows))
 	for _, row := range rows {
 		id := row.Id
-		if upstream { id = row.MasterId }
-		if _, ok := names[id]; ok { return nil, nil, fmt.Errorf("duplicate client ID %d in cluster IP limits", id) }
-		if _, ok := limits[row.Name]; ok { return nil, nil, fmt.Errorf("duplicate local client name %s in cluster IP limits", row.Name) }
+		if upstream {
+			id = row.MasterId
+		}
+		if _, ok := names[id]; ok {
+			return nil, nil, fmt.Errorf("duplicate client ID %d in cluster IP limits", id)
+		}
+		if _, ok := limits[row.Name]; ok {
+			return nil, nil, fmt.Errorf("duplicate local client name %s in cluster IP limits", row.Name)
+		}
 		names[id], limits[row.Name] = row.Name, row.LimitIp
 	}
 	return limits, names, nil
@@ -64,11 +76,15 @@ func clusterIPClients(upstream bool) (map[string]int, map[uint]string, error) {
 // ClusterIPSnapshot is one node's limited managed clients, by master ID.
 func ClusterIPSnapshot() (ClusterIPData, error) {
 	limits, names, err := clusterIPClients(true)
-	if err != nil { return ClusterIPData{}, err }
+	if err != nil {
+		return ClusterIPData{}, err
+	}
 	local := clusterIPSnapshot(limits)
 	out := ClusterIPData{ByID: map[uint][]string{}}
 	for id, name := range names {
-		if ips, ok := local[name]; ok { out.ByID[id] = ips }
+		if ips, ok := local[name]; ok {
+			out.ByID[id] = ips
+		}
 	}
 	return out, nil
 }
@@ -112,14 +128,20 @@ func normalizeClusterIP(raw string) (netip.Addr, error) {
 
 // ApplyClusterBans applies the upstream master's decision to its clients only.
 func ApplyClusterBans(raw ClusterIPData) error {
-	if raw.ByID == nil { return fmt.Errorf("cluster IP bans require master IDs") }
+	if raw.ByID == nil {
+		return fmt.Errorf("cluster IP bans require master IDs")
+	}
 	_, names, err := clusterIPClients(true)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	local := map[string][]string{}
 	scope := map[string]bool{}
 	for id, name := range names {
 		scope[name] = true
-		if ips, ok := raw.ByID[id]; ok { local[name] = ips }
+		if ips, ok := raw.ByID[id]; ok {
+			local[name] = ips
+		}
 	}
 	return applyClusterBans(local, true, scope)
 }
@@ -227,7 +249,9 @@ func EnforceClusterIPLimits() {
 				return
 			}
 			errs[i] = json.Unmarshal(obj, &snapshots[i])
-			if errs[i] == nil && snapshots[i].ByID == nil { errs[i] = fmt.Errorf("node does not report master client IDs") }
+			if errs[i] == nil && snapshots[i].ByID == nil {
+				errs[i] = fmt.Errorf("node does not report master client IDs")
+			}
 		}(i)
 	}
 	wg.Wait()
@@ -252,7 +276,9 @@ func EnforceClusterIPLimits() {
 			continue
 		}
 		for id, ips := range snapshot.ByID {
-			if user, ok := names[id]; ok { all[user] = append(all[user], ips...) }
+			if user, ok := names[id]; ok {
+				all[user] = append(all[user], ips...)
+			}
 		}
 	}
 
@@ -269,7 +295,9 @@ func EnforceClusterIPLimits() {
 	}
 	wire := ClusterIPData{ByID: map[uint][]string{}}
 	for id, name := range names {
-		if ips, ok := bans[name]; ok { wire.ByID[id] = ips }
+		if ips, ok := bans[name]; ok {
+			wire.ByID[id] = ips
+		}
 	}
 	data, err := json.Marshal(wire)
 	if err != nil {

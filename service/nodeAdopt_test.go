@@ -82,7 +82,9 @@ func TestFetchNodeInboundsReportsTakesUsers(t *testing.T) {
 		{NodeId: &nodeId, Tag: "n-vless", Type: "vless"},
 		{NodeId: &nodeId, RemoteId: &remote, Tag: "old-tag", Type: "shadowsocks"},
 	} {
-		if err := db.Create(&row).Error; err != nil { t.Fatal(err) }
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	list, err := (&NodeSyncService{}).FetchNodeInbounds(nodeId)
 	if err != nil {
@@ -185,9 +187,13 @@ func TestAdoptInboundsBindsClients(t *testing.T) {
 	}
 	// A second rename cannot allow importing the same remote ID again.
 	adoptNodeFull["1"] = strings.Replace(original, "n-vless", "renamed-again", 1)
-	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []uint{1}, "", "admin"); err == nil { t.Fatal("duplicate remote ID imported") }
+	if err := (&NodeSyncService{}).AdoptInbounds(nodeId, []uint{1}, "", "admin"); err == nil {
+		t.Fatal("duplicate remote ID imported")
+	}
 	var count int64
-	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Count(&count).Error; err != nil || count != 5 { t.Fatalf("replicas = %d, err=%v", count, err) }
+	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeId).Count(&count).Error; err != nil || count != 5 {
+		t.Fatalf("replicas = %d, err=%v", count, err)
+	}
 }
 
 func TestAdoptInboundsRefusesBadInitUsersBeforeTheNode(t *testing.T) {
@@ -244,10 +250,10 @@ func TestGetAllUsersKeyFollowsTakesUsers(t *testing.T) {
 // imported, rather than an import-only success the caller mistakes for access.
 func TestAdoptInboundsRefusesABindToNobody(t *testing.T) {
 	for _, tc := range []struct {
-		name string
+		name       string
 		inboundIDs []uint
-		who  func(alice, upstream uint) string
-		says string // the error names which half came up empty
+		who        func(alice, upstream uint) string
+		says       string // the error names which half came up empty
 	}{
 		{"no selected inbound takes users", []uint{2, 4, 5},
 			func(alice, _ uint) string { return ids(alice) }, "takes users"},
