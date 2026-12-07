@@ -943,3 +943,81 @@ func TestLegacyReplicaIsBoundOnceByTag(t *testing.T) {
 		t.Fatalf("bound replica did not follow its ID: %v", m)
 	}
 }
+
+// A bound replica whose remote ID now holds an inbound of another type and tag
+// is not followed. Its inbound is still on the node, and so is its clients'
+// access to it: they are pushed without it (or, with nothing else left, not
+// expected at all, which removes them), never retained -- a retained client
+// keeps that access past a quota, an expiry or a switch-off here. A replica
+// whose inbound is gone keeps the retained treatment: there is nothing left
+// there to reach.
+func TestRejectedRemoteIDTakesClientsOffTheInbound(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "rejected.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	nodeID := uint(7)
+	replica := func(tag string, remote uint) model.Inbound {
+		r := remote
+		row := model.Inbound{Type: "vless", Tag: tag, NodeId: &nodeID, RemoteId: &r, Enable: true,
+			Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	retyped := replica("vless-a", 5) // inbound 5 is now trojan "tro" on the node
+	kept := replica("vless-b", 6)    // unchanged
+	gone := replica("vless-g", 9)    // deleted on the node
+	client := func(name string, enable bool, rows ...model.Inbound) model.Client {
+		ids := make([]uint, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.Id)
+		}
+		raw, _ := json.Marshal(ids)
+		c := model.Client{Name: name, Enable: enable, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: raw, Links: json.RawMessage(`[]`)}
+		if err := db.Create(&c).Error; err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	bob := client("bob", false, retyped)
+	carol := client("carol", true, retyped, kept)
+	dave := client("dave", true, gone)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query().Get("id"); q != "6" {
+			t.Errorf("refresh asked for %q; only the matched inbound 6 should be read", q)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":6,"type":"vless","tag":"vless-b","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}]}}`))
+	}))
+	defer srv.Close()
+	node := &model.Node{Id: nodeID, Name: "node", BaseUrl: srv.URL}
+	svc := &NodeSyncService{}
+	inv := newNodeInventory([]remoteInbound{{Id: 5, Tag: "tro", Type: "trojan"}, {Id: 6, Tag: "vless-b", Type: "vless"}})
+
+	if _, err := svc.refreshReplicas(node, srv.Client(), inv); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	var got model.Inbound
+	if err := db.First(&got, retyped.Id).Error; err != nil || got.Tag != "vless-a" || got.Type != "vless" || got.RemoteId == nil || *got.RemoteId != 5 {
+		t.Fatalf("rejected replica was rewritten: %+v, %v", got, err)
+	}
+
+	want, retained, err := svc.expectedClients(nodeID, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := want[bob.Id]; ok || retained[bob.Id] {
+		t.Errorf("bob (only on the rejected replica): expected=%v retained=%v; want neither, so the node drops him", ok, retained[bob.Id])
+	}
+	if c, ok := want[carol.Id]; !ok || retained[carol.Id] || !jsonEqual(c["inbounds"], json.RawMessage(`[6]`)) {
+		t.Errorf("carol should be pushed onto inbound 6 alone: %v, retained=%v", want[carol.Id], retained[carol.Id])
+	}
+	if _, ok := want[dave.Id]; ok || !retained[dave.Id] {
+		t.Errorf("dave (only on a replica whose inbound is gone) should be retained: expected=%v retained=%v", ok, retained[dave.Id])
+	}
+}

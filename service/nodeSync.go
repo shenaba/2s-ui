@@ -178,6 +178,21 @@ func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteI
 	return matched
 }
 
+// replicaRejected reports whether a bound replica went unmatched although its
+// remote ID is still on the node: the inbound there now has another type and
+// another tag, so matchReplicas would not follow the ID. Unlike a replica whose
+// inbound is gone, its clients still have that inbound on the node.
+func replicaRejected(r model.Inbound, matched map[uint]remoteInbound, inv nodeInventory) (remoteInbound, bool) {
+	if r.RemoteId == nil {
+		return remoteInbound{}, false
+	}
+	if _, ok := matched[r.Id]; ok {
+		return remoteInbound{}, false
+	}
+	ib, ok := inv.byID[*r.RemoteId]
+	return ib, ok
+}
+
 // nodeInboundTakesUsers decides, from one entry of a node's inbounds list,
 // whether clients adopted onto it can be bound. The import modal shows the
 // clients picker on it and AdoptInbounds binds by it, so the two cannot
@@ -687,6 +702,14 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 			if ib, ok := matched[id]; ok {
 				nodeLocalIds = append(nodeLocalIds, ib.Id)
 			} else if replica, ok := owned[id]; ok {
+				// Rejected, not gone: the inbound is still on the node, and so
+				// is this client's access to it. Retaining the client would
+				// keep that access past anything decided here -- a quota spent,
+				// an expiry, a switch-off. The client is pushed without it, or
+				// removed from the node when nothing else is left.
+				if _, rejected := replicaRejected(replica, matched, inv); rejected {
+					continue
+				}
 				unmatched = true
 				unbound = unbound || replica.RemoteId == nil
 			}
@@ -915,6 +938,11 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		r := &replicas[i]
 		ib, ok := matched[r.Id]
 		if !ok {
+			if now, rejected := replicaRejected(*r, matched, inv); rejected {
+				logger.Warning("reconcile: node ", node.Name, ": replica ", r.Tag, " (", r.Type, ", inbound ", *r.RemoteId,
+					") is now ", now.Tag, " (", now.Type, ") there; not followed, and its clients are taken off it on the node."+
+						" Delete the replica and adopt the inbound again if it is the same one")
+			}
 			continue
 		}
 		byRemote[ib.Id] = r
