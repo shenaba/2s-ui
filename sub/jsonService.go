@@ -142,15 +142,9 @@ func (j *JsonService) getData(subId string) (*model.Client, []*model.Inbound, er
 		return nil, nil, err
 	}
 	var inbounds []*model.Inbound
-	// node_id IS NULL: a replica's route already reaches the subscription as the
-	// "[node] " external link refreshNodeLinks folds into client.Links. Building
-	// an outbound from the replica row too emits the same tag twice, which
-	// sing-box and mihomo both reject outright — and that second copy is the
-	// broken one, since adoption clears tls_id and getOutbounds then drops flow.
-	// service/client.go applies the same filter for the plain link subscription.
-	// A disabled inbound is not running, and its links are gone too
-	// (service.inboundLinks): served here it would be a node that never answers.
-	err = db.Model(model.Inbound{}).Preload("Tls").Where("id in ? and node_id IS NULL and enable = ?", clientInbounds, true).Find(&inbounds).Error
+	// Every assigned, enabled inbound supplies its stored client configuration.
+	// Remote rows never enter the local core; subscription generation is shared.
+	err = db.Model(model.Inbound{}).Preload("Tls").Where("id in ? and enable = ?", clientInbounds, true).Find(&inbounds).Error
 	if err != nil {
 		return nil, nil, err
 	}
@@ -270,8 +264,13 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 					continue
 				}
 				if key == "flow" {
+					// A replica has no local TLS foreign key. Its client-side TLS
+					// snapshot is the authority for Vision eligibility.
 					if inData.TlsId == 0 {
-						continue
+						tls, _ := outbound["tls"].(map[string]interface{})
+						if inData.NodeId == nil || !util.AsBool(tls["enabled"]) {
+							continue
+						}
 					}
 					if tr, ok := outbound["transport"].(map[string]interface{}); ok {
 						if transportType, _ := tr["type"].(string); transportType != "" {
@@ -307,9 +306,27 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 		}
 
 		var addrs []map[string]interface{}
-		err = json.Unmarshal(inData.Addrs, &addrs)
-		if err != nil {
-			return nil, nil, nil, err
+		if inData.NodeId == nil || len(inData.Addrs) > 0 {
+			if err := json.Unmarshal(inData.Addrs, &addrs); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		// Preserve the existing replica address fallback before the shared
+		// address expansion. Never substitute the master's hostname.
+		if inData.NodeId != nil {
+			valid := addrs[:0]
+			for _, addr := range addrs {
+				if addr == nil {
+					continue
+				}
+				for _, key := range []string{"server", "server_port"} {
+					if _, ok := addr[key]; !ok {
+						addr[key] = outbound[key]
+					}
+				}
+				valid = append(valid, addr)
+			}
+			addrs = valid
 		}
 		tag, _ := outbound["tag"].(string)
 		entries = append(entries, &subEntry{inTag: tag, outbound: outbound, protocol: protocol, addrs: addrs})
@@ -647,8 +664,7 @@ func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, o
 		"tag":  "direct",
 	}
 
-	// No routes at all — e.g. the client only references node replicas and
-	// reconciliation has not yet written their "[node] " links. urltest would
+	// No routes at all — e.g. every assigned inbound is disabled. urltest would
 	// have nothing to probe, and a nil outTags even marshals to `null`, which
 	// makes sing-box reject the whole config. Ship a selector over direct so the
 	// profile still imports.
@@ -915,8 +931,8 @@ func splitMixed(protocol string, out map[string]interface{}) []map[string]interf
 	return []map[string]interface{}{socksOut, httpOut}
 }
 
-// nodeRemark is the remark node names are prefixed with: the client's own, or
-// none when the subRemarkPrefix setting turns the prefix off.
+// nodeRemark supplies the client's remark prefix for outbound names when enabled.
+// It does not depend on the name of a remote panel.
 func nodeRemark(settings *service.SettingService, client *model.Client) string {
 	if !settings.SubRemarkPrefix(database.GetDB()) {
 		return ""

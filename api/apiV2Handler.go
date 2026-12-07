@@ -54,10 +54,10 @@ func (a *APIv2Handler) postHandler(c *gin.Context) {
 	case "save":
 		// sync=true asks for the immediate node fanout the web UI always gets.
 		// It controls latency only — without it a change still reaches nodes
-		// via the hourly ReconcileAllOnline safety net. Loop safety for pushed
+		// via the periodic ReconcileAllOnline safety net. Loop safety for pushed
 		// changes lives in expectedClients' node_id scoping, not in this flag.
 		// Malformed values are rejected: silently degrading to "no fanout"
-		// would report success while nodes stay stale for up to an hour.
+		// would report success while nodes stay stale until the next reconcile.
 		fanout := false
 		if v := c.Request.FormValue("sync"); v != "" {
 			parsed, err := strconv.ParseBool(v)

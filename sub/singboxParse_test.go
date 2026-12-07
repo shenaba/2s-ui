@@ -94,8 +94,7 @@ func TestJsonSubscriptionParsesAsSingBoxConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setupSubDB(t)
 
-			// Exactly what refreshNodeLinks folds into client.Links: a link the
-			// panel generated itself, stored as an external entry.
+			// Exercise a genuine external URI import using a generated example.
 			generated := util.LinkGenerator(
 				json.RawMessage(config),
 				&model.Inbound{

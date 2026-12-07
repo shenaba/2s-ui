@@ -16,7 +16,7 @@ func mustSend(t *testing.T, s *Suppressor, e Event, now time.Time, want bool, wh
 }
 
 // State events are delivered on a transition and nowhere else. Without this a
-// node that stays unreachable produces one alert every 5s (NodesJob's cadence)
+// node that stays unreachable produces one alert every 5s (node probe cadence)
 // and a core that will not start produces one every 5s too (checkCoreJob's),
 // which is the fastest way to get the whole feature muted.
 func TestSuppressStateTransitions(t *testing.T) {

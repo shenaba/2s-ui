@@ -432,11 +432,8 @@ func TestHysteriaLinksSurviveBadOutJson(t *testing.T) {
 	}
 }
 
-// The generated links are parsed back by the panel itself: genNodeReplicaLinks
-// stores a node's link as an "external" entry and GetExternalOutbounds decodes
-// it for the JSON and Clash subscriptions, discarding it without a word when
-// the parse fails. Switching the ss userinfo to SIP002's base64url broke that
-// round trip, and nothing caught it.
+// Generated share URIs must round-trip through the ordinary external link
+// parser. The node controller no longer generates a separate external cache.
 func TestLinkGeneratorRoundTripsThroughGetOutbound(t *testing.T) {
 	tests := []struct {
 		inboundType string

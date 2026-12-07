@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -34,7 +36,22 @@ type Inbound struct {
 	// NULL = this inbound runs on the local core; set = it is a replica of an
 	// inbound living on that managed node and must NEVER reach the local core
 	// (see the node_id IS NULL guards in service/inbounds.go).
-	NodeId *uint `json:"node_id,omitempty" form:"node_id" gorm:"index"`
+	NodeId *uint `json:"node_id,omitempty" form:"node_id" gorm:"index;uniqueIndex:idx_inbound_remote"`
+	// RemoteId is the owner panel's inbound ID. Nil marks an old replica
+	// that has not yet been matched, or a local inbound.
+	RemoteId *uint `json:"-" gorm:"uniqueIndex:idx_inbound_remote"`
+	// PanelUid identifies this row for good: random, set when the row is
+	// created (BeforeCreate) and never changed by a save. Unlike Id it is not
+	// handed out again -- a rebuilt database numbers its inbounds from 1, and
+	// one restored from a backup hands the IDs created after that backup to
+	// new inbounds -- so a master that adopted this inbound can tell it from
+	// an unrelated one that later got the same ID. Named so that it cannot be
+	// a sing-box field: everything not taken out in UnmarshalJSON is.
+	PanelUid string `json:"panel_uid" form:"-" gorm:"index"`
+	// RemoteUid is the PanelUid of the node inbound a replica stands for,
+	// paired with RemoteId. Empty on a local inbound, and on a replica adopted
+	// before the node reported one (bound on its next refresh).
+	RemoteUid string `json:"-" form:"-"`
 
 	Addrs   json.RawMessage `json:"addrs" form:"addrs"`
 	OutJson json.RawMessage `json:"out_json" form:"out_json"`
@@ -110,6 +127,13 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 		i.NodeId = &nodeId
 	}
 	delete(raw, "node_id")
+	// Internal identity is assigned by adoption, not by an API caller.
+	delete(raw, "remote_id")
+	delete(raw, "remote_uid")
+	// Read here so a master can record it from a node's snapshot; a local
+	// save overwrites it (InboundService.save), so a caller cannot set it.
+	i.PanelUid, _ = raw["panel_uid"].(string)
+	delete(raw, "panel_uid")
 
 	// Addrs
 	i.Addrs, _ = json.MarshalIndent(raw["addrs"], "", "  ")
@@ -173,6 +197,7 @@ func (i Inbound) MarshalFull() (*map[string]interface{}, error) {
 	combined["volume"] = i.Volume
 	combined["up"] = i.Up
 	combined["down"] = i.Down
+	combined["panel_uid"] = i.PanelUid
 	// Panel shape only — MarshalJSON (sing-box shape) must never carry this.
 	if i.NodeId != nil {
 		combined["node_id"] = *i.NodeId
@@ -200,9 +225,28 @@ func (i Inbound) MarshalFull() (*map[string]interface{}, error) {
 // Only a deliberate one (EnableSet): false is also the zero value, and every
 // literal that never mentions enable -- a migration's, a test fixture's -- is
 // meant to get the column's default.
+//
+// BeforeCreate also gives a row without one its PanelUid, on every create
+// path: a save, an adoption, a backup import, a migration.
 func (i *Inbound) BeforeCreate(tx *gorm.DB) error {
 	i.createDisabled = i.EnableSet && !i.Enable
+	if i.PanelUid == "" {
+		uid, err := NewPanelUid()
+		if err != nil {
+			return err
+		}
+		i.PanelUid = uid
+	}
 	return nil
+}
+
+// NewPanelUid returns a fresh random inbound identity.
+func NewPanelUid() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func (i *Inbound) AfterCreate(tx *gorm.DB) error {

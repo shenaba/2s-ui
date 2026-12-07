@@ -35,7 +35,7 @@ const (
 		`"tls":{"enabled":true,"reality":{"enabled":true,"public_key":"pk","short_id":"a1"},` +
 		`"server_name":"www.cloudflare.com","utls":{"enabled":true,"fingerprint":"chrome"}},"transport":{}}`
 
-	// What refreshNodeLinks folds into client.Links for that replica.
+	// A generated share link stored alongside the structured inbound.
 	replicaLink = `vless://5bdbac27-7a82-42c5-9ef4-751f64bd15e4@jp.example.com:16600` +
 		`?security=reality&pbk=pk&sid=a1&sni=www.cloudflare.com&fp=chrome&flow=xtls-rprx-vision#vless-node`
 
@@ -44,12 +44,16 @@ const (
 
 // seedNodeReplicaClient reproduces the state the panel reaches after adopting a
 // node inbound and binding a client to it: a replica row (node_id set, tls_id
-// cleared by adoption) plus the "[node] " external link reconciliation writes.
+// cleared by adoption) plus an ordinary generated share link.
 func seedNodeReplicaClient(t *testing.T, subId string) {
 	t.Helper()
 	db := database.GetDB()
 
-	nodeId := uint(1)
+	node := model.Node{Name: "jp2", Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nodeId := node.Id
 	replica := &model.Inbound{
 		Type:    "vless",
 		Tag:     "vless-node",
@@ -62,7 +66,7 @@ func seedNodeReplicaClient(t *testing.T, subId string) {
 		t.Fatalf("seed replica: %v", err)
 	}
 
-	links := fmt.Sprintf(`[{"remark":"[jp2] vless-node","type":"external","uri":%q}]`, replicaLink)
+	links := fmt.Sprintf(`[{"remark":"vless-node","type":"local","uri":%q}]`, replicaLink)
 	client := &model.Client{
 		Enable:   true,
 		Name:     subId,
@@ -95,7 +99,7 @@ func outboundsOf(t *testing.T, raw string) []map[string]interface{} {
 }
 
 // A client bound to a node replica must get that route exactly once. The replica
-// row and the "[node] " external link describe the same route, and emitting both
+// row and its generated share link describe the same route, and emitting both
 // makes sing-box reject the whole config with "duplicate outbound tag".
 func TestGetJson_NodeReplicaEmittedOnce(t *testing.T) {
 	setupSubDB(t)
@@ -124,8 +128,7 @@ func TestGetJson_NodeReplicaEmittedOnce(t *testing.T) {
 	if len(matched) != 1 {
 		t.Fatalf("vless-node emitted %d times, want 1:\n%s", len(matched), *raw)
 	}
-	// The surviving copy must be the link-derived one. The replica row loses
-	// flow (adoption clears tls_id), and reality without vision cannot connect.
+	// The surviving copy is the structured replica, including Vision.
 	if matched[0]["flow"] != "xtls-rprx-vision" {
 		t.Fatalf("surviving outbound must keep flow, got %v", matched[0]["flow"])
 	}
@@ -164,8 +167,7 @@ func TestGetClash_NodeReplicaEmittedOnce(t *testing.T) {
 	}
 }
 
-// Filtering the replica out can leave a client with no routes at all — it only
-// references node inbounds and reconciliation has not written their links yet.
+// A disabled replica can leave a client with no routes at all.
 // The config still has to import: urltest with an empty (or null) outbounds list
 // is rejected outright, which is worse than the duplicate this fix removed.
 func TestGetJson_NoRoutesStillImports(t *testing.T) {
@@ -174,7 +176,7 @@ func TestGetJson_NoRoutesStillImports(t *testing.T) {
 
 	nodeId := uint(1)
 	replica := &model.Inbound{
-		Type: "vless", Tag: "vless-node", NodeId: &nodeId,
+		Type: "vless", Tag: "vless-node", NodeId: &nodeId, Enable: false, EnableSet: true,
 		Addrs:   json.RawMessage(`[]`),
 		OutJson: json.RawMessage(replicaOutJson),
 		Options: json.RawMessage(`{}`),
@@ -229,7 +231,7 @@ func TestGetClash_NoRoutesStillImports(t *testing.T) {
 
 	nodeId := uint(1)
 	replica := &model.Inbound{
-		Type: "vless", Tag: "vless-node", NodeId: &nodeId,
+		Type: "vless", Tag: "vless-node", NodeId: &nodeId, Enable: false, EnableSet: true,
 		Addrs:   json.RawMessage(`[]`),
 		OutJson: json.RawMessage(replicaOutJson),
 		Options: json.RawMessage(`{}`),
@@ -1399,5 +1401,48 @@ func TestSubDropsStoredUtlsOnQuic(t *testing.T) {
 	}
 	if fp := clashProxy(t, *clash, "vless-in")["client-fingerprint"]; fp != "chrome" {
 		t.Errorf("vless client-fingerprint = %v, want chrome:\n%s", fp, *clash)
+	}
+}
+
+// Structured subscriptions work without generated share links and retain
+// settings that neither legacy http2 nor naive+https URIs can represent.
+func TestNodeNaiveUsesStoredClientConfig(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "jp2", Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	in := model.Inbound{Type: "naive", Tag: "node-naive", NodeId: &node.Id,
+		Addrs: json.RawMessage(`[]`), Options: json.RawMessage(`{"listen_port":443}`),
+		OutJson: json.RawMessage(`{"type":"naive","tag":"node-naive","server":"node.example","server_port":443,"quic":true,"quic_congestion_control":"bbr","tls":{"enabled":true,"server_name":"node.example"}}`)}
+	if err := db.Create(&in).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := model.Client{Enable: true, Name: "node-naive-test", Config: json.RawMessage(`{"naive":{"username":"u","password":"p"}}`), Inbounds: json.RawMessage(fmt.Sprintf(`[%d]`, in.Id)), Links: json.RawMessage(`[]`)}
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, links := range []string{`[]`, `[{"type":"local","remark":"node-naive","uri":"naive+https://u:p@node.example:443#legacy"},{"type":"local","remark":"node-naive","uri":"naive+quic://u:p@node.example:443#legacy-quic"}]`} {
+		if err := db.Model(&c).Update("links", json.RawMessage(links)).Error; err != nil {
+			t.Fatal(err)
+		}
+		raw, _, err := (&JsonService{}).GetJson(c.Name, "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, ob := range outboundsOf(t, *raw) {
+			if ob["type"] != "naive" {
+				continue
+			}
+			n++
+			if ob["quic"] != true || ob["quic_congestion_control"] != "bbr" || ob["server"] != "node.example" {
+				t.Fatalf("lost node options: %v", ob)
+			}
+		}
+		if n != 1 {
+			t.Fatalf("got %d naive outbounds, want one", n)
+		}
 	}
 }

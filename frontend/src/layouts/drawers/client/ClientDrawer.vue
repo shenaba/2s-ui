@@ -189,26 +189,6 @@
           <hr class="form-divider" />
         </template>
 
-        <!-- Node links are maintained by cluster reconciliation; shown read-only
-             because the server re-derives them and would revert any edit here. -->
-        <template v-if="nodeLinks.length > 0">
-          <SectionLabel style="margin-bottom: 10px;">{{ $t('pages.nodes') }}</SectionLabel>
-          <div style="display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px;">
-            <div
-              v-for="(lnk, i) in nodeLinks"
-              :key="'node' + i"
-              class="link-row"
-              :title="$t('copyToClipboard')"
-              @click="copyToClipboard(lnk.uri)"
-            >
-              <span class="mono" style="color: var(--text-3); flex: none;">{{ lnk.remark }}</span>
-              <span class="mono link-uri" dir="ltr">{{ lnk.uri }}</span>
-              <Ico name="copy" :size="13" style="color: var(--text-3); flex: none;" />
-            </div>
-          </div>
-          <hr class="form-divider" />
-        </template>
-
         <div style="display: flex; align-items: center; margin-bottom: 10px;">
           <SectionLabel>{{ $t('client.external') }}</SectionLabel>
           <div style="flex: 1;" />
@@ -284,23 +264,14 @@ const loading = ref(false)
 const client = ref<Client>(createClient())
 const clientConfig = ref<any>({})
 const extLinks = ref<Link[]>([])
-const nodeLinks = ref<Link[]>([])
 const subLinks = ref<Link[]>([])
 const localLinks = computed(() => client.value.links?.filter((l) => l.type == 'local') ?? [])
 // Everything a proxy client can import as a node, in the order shown. External
 // subscriptions are left out: they are URLs to subscribe to, not node URIs.
 const allImportableLinks = computed(() => [
   ...localLinks.value.map((l) => l.uri),
-  ...nodeLinks.value.map((l) => l.uri),
   ...extLinks.value.map((l) => l.uri).filter((u) => u != ''),
 ])
-// Node links are external links the server owns: reconciliation rewrites them
-// from each node's snapshot, and a save re-reads them from the row rather than
-// the payload. Editing one here would be reverted without a word, so they are
-// listed read-only alongside the local links instead of in the editable list.
-const isNodeOwned = (remark?: string) =>
-  !!remark && Data().nodes.some((n: any) => remark.startsWith(`[${n.name}] `))
-
 const tabs = computed((): [string, string][] => [
   ['general', t('ui.general')],
   ['keys', t('ui.uuidPass')],
@@ -457,8 +428,7 @@ const updateData = async (id: number) => {
   }
   // links are kept untouched and merged back into the payload on save
   extLinks.value =
-    client.value.links?.filter((l) => l.type == 'external' && !isNodeOwned(l.remark)) ?? []
-  nodeLinks.value = client.value.links?.filter((l) => l.type == 'external' && isNodeOwned(l.remark)) ?? []
+    client.value.links?.filter((l) => l.type == 'external') ?? []
   subLinks.value = client.value.links?.filter((l) => l.type == 'sub') ?? []
 }
 

@@ -26,7 +26,7 @@ func TestAddInboundsToClients(t *testing.T) {
 
 	nodeId := uint(1)
 	local := model.Inbound{Type: "vless", Tag: "vl", Options: json.RawMessage(`{"listen_port": 443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`)}
-	replica := model.Inbound{Type: "vless", Tag: "node-vl", NodeId: &nodeId, Options: json.RawMessage(`{"listen_port": 8443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{}`)}
+	replica := model.Inbound{Type: "vless", Tag: "node-vl", NodeId: &nodeId, Options: json.RawMessage(`{"listen_port": 8443}`), Addrs: json.RawMessage(`[]`), OutJson: json.RawMessage(`{"server":"node.example.com","server_port":8443}`)}
 	for _, ib := range []*model.Inbound{&local, &replica} {
 		if err := db.Create(ib).Error; err != nil {
 			t.Fatal(err)
@@ -34,8 +34,8 @@ func TestAddInboundsToClients(t *testing.T) {
 	}
 
 	cfg := json.RawMessage(`{"vless": {"name": "x", "uuid": "8b5e6d3c-3f3e-4c1a-9b1e-2b8a4f6f0a11"}}`)
-	nodeLink := `[{"remark":"[n1] node-vl","type":"external","uri":"vless://node"}]`
-	fresh := model.Client{Enable: true, Name: "fresh", Config: cfg, Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(nodeLink)}
+	externalLink := `[{"remark":"manual","type":"external","uri":"vless://node"}]`
+	fresh := model.Client{Enable: true, Name: "fresh", Config: cfg, Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(externalLink)}
 	holder := model.Client{Enable: true, Name: "holder", Config: cfg, Inbounds: mustJSONRaw(t, []uint{replica.Id}), Links: json.RawMessage(`[]`)}
 	other := model.Client{Enable: true, Name: "other", Config: cfg, Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`)}
 	// Pushed here by a master this panel is a node of: never bound by choice.
@@ -76,23 +76,22 @@ func TestAddInboundsToClients(t *testing.T) {
 	if want := []uint{local.Id, replica.Id}; !reflect.DeepEqual(ids, want) {
 		t.Errorf("fresh: inbounds %v, want %v", ids, want)
 	}
-	var sawLocal, sawNode bool
+	var sawLocal, sawNode, sawExternal bool
 	for _, l := range links {
 		switch l["remark"] {
 		case "vl":
 			sawLocal = l["type"] == "local" && strings.HasPrefix(l["uri"], "vless://")
-		case "[n1] node-vl":
-			sawNode = l["type"] == "external"
+		case "manual":
+			sawExternal = l["type"] == "external"
 		case "node-vl":
-			// A local link for a replica would carry this panel's hostname.
-			t.Errorf("fresh: replica got a local link: %v", l)
+			sawNode = l["type"] == "local" && strings.Contains(l["uri"], "node.example.com:8443")
 		}
 	}
 	if !sawLocal {
 		t.Errorf("fresh: no local link for the local inbound: %v", links)
 	}
-	if !sawNode {
-		t.Errorf("fresh: the node's own link was dropped: %v", links)
+	if !sawNode || !sawExternal {
+		t.Errorf("fresh: node or external link missing: %v", links)
 	}
 
 	// Already holding the replica: added once, not twice.

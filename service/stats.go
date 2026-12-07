@@ -705,7 +705,7 @@ func (s *StatsService) GetOnlines() (onlines, error) {
 
 // GetClientRates reports the throughput of each client that moved traffic in
 // the last rate sample. Local core only: a node's clients reach this panel's
-// totals through NodeTrafficJob a minute at a time, which is no basis for a
+// totals through node traffic collection every ten seconds, which is no basis for a
 // rate, so a client a node serves has only its local share here -- and one
 // served by nodes alone shows online with no rate at all.
 func (s *StatsService) GetClientRates() map[string]ClientRate {

@@ -330,7 +330,7 @@ func (a *ApiService) GetClusterIps(c *gin.Context) {
 }
 
 func (a *ApiService) ApplyClusterBans(c *gin.Context) {
-	var bans map[string][]string
+	var bans service.ClusterIPData
 	if err := json.Unmarshal([]byte(c.PostForm("data")), &bans); err != nil {
 		jsonMsg(c, "clusterBans", err)
 		return
@@ -549,7 +549,7 @@ func (a *ApiService) TwoFaDisable(c *gin.Context) {
 
 // Save handles POST api/save. fanout triggers an immediate node reconcile for
 // client/inbound changes (v1 always; v2 with sync=true). It affects latency
-// only — the hourly ReconcileAllOnline pushes state regardless — and is not
+// only — the periodic ReconcileAllOnline pushes state regardless — and is not
 // what prevents mutual-master ping-pong: a pushed client references the
 // receiving panel's own inbounds, so expectedClients' node_id scoping keeps it
 // out of every outgoing push. hostname feeds generated links; callers pick the
@@ -1123,15 +1123,15 @@ func (a *ApiService) AdoptInbounds(c *gin.Context, loginUser string) {
 		jsonMsg(c, "adoptInbounds", common.NewError("invalid node id"))
 		return
 	}
-	var tags []string
-	if err := json.Unmarshal([]byte(c.PostForm("tags")), &tags); err != nil {
-		jsonMsg(c, "adoptInbounds", common.NewError("invalid tags"))
+	var inboundIDs []uint
+	if err := json.Unmarshal([]byte(c.PostForm("inboundIds")), &inboundIDs); err != nil || len(inboundIDs) == 0 {
+		jsonMsg(c, "adoptInbounds", common.NewError("invalid inbound IDs"))
 		return
 	}
 	// Same field, same format as api/save's initUsers for a new local inbound;
 	// empty means import only.
 	initUsers := c.PostForm("initUsers")
-	if err := a.NodeSyncService.AdoptInbounds(uint(id), tags, initUsers, loginUser); err != nil {
+	if err := a.NodeSyncService.AdoptInbounds(uint(id), inboundIDs, initUsers, loginUser); err != nil {
 		jsonMsg(c, "adoptInbounds", err)
 		return
 	}

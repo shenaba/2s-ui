@@ -63,12 +63,13 @@ var defaultConfig = `{
 // advances itself. installId is a per-install random value the panel derives
 // schedules from (GetInstallId); rewriting it would only move them.
 var protectedSettings = map[string]bool{
-	"secret":           true,
-	"installId":        true,
-	"config":           true,
-	"version":          true,
-	"globalResetLast":  true,
-	"globalResetArmed": true,
+	"secret":               true,
+	"installId":            true,
+	"config":               true,
+	"version":              true,
+	"globalResetLast":      true,
+	"globalResetArmed":     true,
+	"migratedReplicaLinks": true,
 	// Not seeded with the others, but GetAllSetting reads the whole table, so
 	// the row reaches the settings form as soon as the switch has been used
 	// once -- and the form posts back what it was given. maintenance has an

@@ -7,6 +7,7 @@ import (
 
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
+	"github.com/shenaba/2s-ui/util"
 
 	"github.com/op/go-logging"
 )
@@ -37,7 +38,7 @@ func vlessReplica(addrs string) *model.Inbound {
 // reconcile, which runs either on a cron tick or on a bare `go` from an API
 // handler. Neither has a recover, so this takes the process down -- and the
 // reconcile runs again on the next boot, so it keeps taking it down.
-func TestGenNodeReplicaLinksSurvivesANullAddressRow(t *testing.T) {
+func TestSharedGeneratorReplicaSurvivesANullAddressRow(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 
 	tests := []struct {
@@ -54,7 +55,7 @@ func TestGenNodeReplicaLinksSurvivesANullAddressRow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.addrs, func(t *testing.T) {
-			links := genNodeReplicaLinks(vlessReplica(tt.addrs), replicaClient())
+			links := util.LinkGenerator(replicaClient().Config, vlessReplica(tt.addrs), "master.invalid", replicaClient().Remark)
 			if len(links) != len(tt.want) {
 				t.Fatalf("got %d links %v, want %d", len(links), links, len(tt.want))
 			}
@@ -71,7 +72,7 @@ func TestGenNodeReplicaLinksSurvivesANullAddressRow(t *testing.T) {
 // address editor stores -- enabled + server_name only) used to replace the
 // snapshot's tls outright, so a Reality inbound lost pbk/sid/fp and the master
 // served security=tls. The row overrides field by field instead.
-func TestGenNodeReplicaLinksKeepsRealityUnderAnAddressTlsOverride(t *testing.T) {
+func TestSharedGeneratorReplicaKeepsRealityUnderAnAddressTlsOverride(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 
 	nodeId := uint(7)
@@ -86,7 +87,7 @@ func TestGenNodeReplicaLinksKeepsRealityUnderAnAddressTlsOverride(t *testing.T) 
 			`"tls":{"enabled":true,"server_name":"override.example"}}]`),
 	}
 
-	links := genNodeReplicaLinks(replica, replicaClient())
+	links := util.LinkGenerator(replicaClient().Config, replica, "master.invalid", replicaClient().Remark)
 	if len(links) != 1 {
 		t.Fatalf("got %d links %v, want 1", len(links), links)
 	}
@@ -99,12 +100,12 @@ func TestGenNodeReplicaLinksKeepsRealityUnderAnAddressTlsOverride(t *testing.T) 
 
 // The counterpart that keeps the above honest: an address book with no nulls in
 // it still produces one link per row.
-func TestGenNodeReplicaLinksUsesEveryAddressRow(t *testing.T) {
+func TestSharedGeneratorReplicaUsesEveryAddressRow(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 
-	links := genNodeReplicaLinks(
+	links := util.LinkGenerator(replicaClient().Config,
 		vlessReplica(`[{"server":"one.example"},{"server":"two.example","server_port":8443}]`),
-		replicaClient())
+		"master.invalid", replicaClient().Remark)
 	if len(links) != 2 {
 		t.Fatalf("got %d links %v, want 2", len(links), links)
 	}
