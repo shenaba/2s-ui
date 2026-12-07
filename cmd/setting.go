@@ -45,7 +45,7 @@ func resetSetting(assumeYes bool) {
 	}
 }
 
-func updateSetting(port int, path string, subPort int, subPath string) {
+func updateSetting(port int, path string, certFile string, keyFile string, clearCert bool, subPort int, subPath string) {
 	err := database.InitDB(config.GetDBPath())
 	if err != nil {
 		fmt.Println(err)
@@ -70,6 +70,7 @@ func updateSetting(port int, path string, subPort int, subPath string) {
 			fmt.Println("set path success")
 		}
 	}
+	updateWebCert(&settingService, certFile, keyFile, clearCert)
 	if subPort > 0 {
 		err := settingService.SetSubPort(subPort)
 		if err != nil {
@@ -85,6 +86,38 @@ func updateSetting(port int, path string, subPort int, subPath string) {
 		} else {
 			fmt.Println("set sub path success")
 		}
+	}
+}
+
+// updateWebCert applies -certFile/-keyFile/-clearCert through SetWebCert and
+// ClearWebCert, which keep the stored pair one web.go can start on.
+// -clearCert is the way back to HTTP when a certificate locks the panel out.
+func updateWebCert(settingService *service.SettingService, certFile, keyFile string, clearCert bool) {
+	if !clearCert && certFile == "" && keyFile == "" {
+		return
+	}
+	switch {
+	case clearCert && (certFile != "" || keyFile != ""):
+		fmt.Println("set cert failed: -clearCert cannot be combined with -certFile or -keyFile")
+		return
+	case clearCert:
+		if err := settingService.ClearWebCert(); err != nil {
+			fmt.Println("clear cert failed:", err)
+			return
+		}
+		fmt.Println("clear cert success: the panel serves HTTP after a restart")
+	default:
+		if err := settingService.SetWebCert(certFile, keyFile); err != nil {
+			fmt.Println("set cert failed:", err)
+			return
+		}
+		fmt.Println("set cert success: the panel uses it after a restart")
+	}
+	// The pair is stored either way, but a reverse proxy or ACME means no
+	// restart reads it -- say so rather than let "success" promise HTTP/HTTPS.
+	if reason, err := settingService.WebCertPairIgnored(); err == nil && reason != "" {
+		fmt.Println("note: the panel does not read the certificate paths while", reason+";")
+		fmt.Println("      this change takes effect only once that is switched off in the panel settings.")
 	}
 }
 
@@ -107,6 +140,12 @@ func showSetting() {
 	}
 	if (*allSetting)["webDomain"] != "" {
 		fmt.Println("\tPanel Domain:\t", (*allSetting)["webDomain"])
+	}
+	if (*allSetting)["webCertFile"] != "" {
+		fmt.Println("\tPanel Cert:\t", (*allSetting)["webCertFile"])
+	}
+	if (*allSetting)["webKeyFile"] != "" {
+		fmt.Println("\tPanel Key:\t", (*allSetting)["webKeyFile"])
 	}
 	if (*allSetting)["webURI"] != "" {
 		fmt.Println("\tPanel URI:\t", (*allSetting)["webURI"])
