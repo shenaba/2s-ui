@@ -44,7 +44,7 @@ func TestAnInboundOverItsCapIsSwitchedOffUntilReset(t *testing.T) {
 	s := runningPanel(t)
 	client := seedLinkClient(t)
 	cid := strconv.FormatUint(uint64(client.Id), 10)
-	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"capped","listen":"127.0.0.1","listen_port":0,"volume":1000}`), cid, "test", "localhost"); err != nil {
+	if _, err := s.Save("inbounds", "new", []byte(`{"type":"mixed","tag":"capped","listen":"127.0.0.1","listen_port":0,"volume":1000}`), cid, "test", "localhost", ""); err != nil {
 		t.Fatalf("save inbound: %v", err)
 	}
 	if err := save(t, s, "inbounds", "new", `{"type":"mixed","tag":"free","listen":"127.0.0.1","listen_port":0}`); err != nil {

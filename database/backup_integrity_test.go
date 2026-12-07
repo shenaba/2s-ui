@@ -73,7 +73,7 @@ func TestImportDBRefusesCorruptPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	err = ImportDB(f)
+	_, err = ImportDB(f)
 	if err == nil || !strings.Contains(err.Error(), "integrity") {
 		t.Fatalf("ImportDB = %v, want the integrity check to refuse the file", err)
 	}

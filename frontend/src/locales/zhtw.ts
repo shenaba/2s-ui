@@ -34,6 +34,7 @@ export default {
     core: "Sing-Box 錯誤",
     invalidData: "無效數據",
     pickClients: "請至少勾選一個分組或用戶端，或將用戶端設為「無」。",
+    configChanged: "此頁面持有的是舊設定，已重新載入目前設定，請重新修改。",
   },
   ws: {
     down: "連線已中斷",
@@ -99,6 +100,14 @@ export default {
       exclStats: "排除圖表記錄",
       exclChanges: "排除更改記錄",
       sbConfig: "下載 Sing-Box 配置",
+      uploading: "正在上傳並檢查備份…",
+      restarting: "備份已還原，正在等待面板重新啟動…",
+      restored: "面板已恢復運作。請使用備份中的管理員帳號登入。",
+      tlsClearedWeb: "備份中的面板憑證檔案無法在本機載入，面板已改用 HTTP。請在設定中填寫新的憑證路徑。",
+      tlsClearedSub: "備份中的訂閱憑證檔案無法在本機載入，訂閱已改用 HTTP。請在設定中填寫新的憑證路徑。",
+      moved: "備份中的設定將面板位址改為 {url}",
+      openPanel: "開啟面板",
+      notBack: "面板在一分鐘內未能恢復。請用以下指令檢視服務日誌：s-ui log",
     },
     stats: {
       title: "使用量與統計",

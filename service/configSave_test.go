@@ -37,7 +37,7 @@ func runningPanel(t *testing.T) *ConfigService {
 
 func save(t *testing.T, s *ConfigService, obj, act, data string) error {
 	t.Helper()
-	_, err := s.Save(obj, act, []byte(data), "", "test", "localhost")
+	_, err := s.Save(obj, act, []byte(data), "", "test", "localhost", "")
 	return err
 }
 

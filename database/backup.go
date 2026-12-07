@@ -2,6 +2,7 @@ package database
 
 import (
 	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -271,20 +272,37 @@ func GetDb(exclude string) ([]byte, error) {
 	return fileContents, nil
 }
 
-func ImportDB(file multipart.File) error {
+// ImportDB replaces the live database with the upload and restarts the app. It
+// returns the TLS settings it had to clear because this server cannot load the
+// certificate they point at (see clearUnusableTLS); those servers come back on
+// HTTP.
+func ImportDB(file multipart.File) ([]string, error) {
+	cleared, err := importDB(file)
+	if err != nil {
+		return nil, err
+	}
+
+	// Restart app
+	if err = SendSighup(); err != nil {
+		return cleared, common.NewErrorf("Error restarting app: %v", err)
+	}
+	return cleared, nil
+}
+
+func importDB(file multipart.File) (cleared []string, err error) {
 	// Check if the file is a SQLite database
 	isValidDb, err := IsSQLiteDB(file)
 	if err != nil {
-		return common.NewErrorf("Error checking db file format: %v", err)
+		return nil, common.NewErrorf("Error checking db file format: %v", err)
 	}
 	if !isValidDb {
-		return common.NewError("Invalid db file format")
+		return nil, common.NewError("Invalid db file format")
 	}
 
 	// Reset the file reader to the beginning
 	_, err = file.Seek(0, 0)
 	if err != nil {
-		return common.NewErrorf("Error resetting file reader: %v", err)
+		return nil, common.NewErrorf("Error resetting file reader: %v", err)
 	}
 
 	// Save the file as temporary file
@@ -294,13 +312,13 @@ func ImportDB(file multipart.File) error {
 	if err == nil {
 		errRemove := os.Remove(tempPath)
 		if errRemove != nil {
-			return common.NewErrorf("Error removing existing temporary db file: %v", errRemove)
+			return nil, common.NewErrorf("Error removing existing temporary db file: %v", errRemove)
 		}
 	}
 	// Create the temporary file
 	tempFile, err := os.Create(tempPath)
 	if err != nil {
-		return common.NewErrorf("Error creating temporary db file: %v", err)
+		return nil, common.NewErrorf("Error creating temporary db file: %v", err)
 	}
 	defer tempFile.Close()
 
@@ -348,7 +366,7 @@ func ImportDB(file multipart.File) error {
 	// Save uploaded file to temporary file
 	_, err = io.Copy(tempFile, file)
 	if err != nil {
-		return common.NewErrorf("Error saving db: %v", err)
+		return nil, common.NewErrorf("Error saving db: %v", err)
 	}
 	// Close before the renames below rather than leaving it to the deferred
 	// Close, which only runs once this function returns: Windows refuses to
@@ -356,13 +374,13 @@ func ImportDB(file multipart.File) error {
 	// to die at "Error moving db file". The defer stays as a safety net for
 	// the early returns above.
 	if err = tempFile.Close(); err != nil {
-		return common.NewErrorf("Error saving db: %v", err)
+		return nil, common.NewErrorf("Error saving db: %v", err)
 	}
 
 	// Check if we can init db or not
 	newDb, err := gorm.Open(sqlite.Open(tempPath), &gorm.Config{})
 	if err != nil {
-		return common.NewErrorf("Error checking db: %v", err)
+		return nil, common.NewErrorf("Error checking db: %v", err)
 	}
 	// Opening reads nothing past the header, so a file with the right magic
 	// and corrupt pages got this far and was moved into place (upstream
@@ -375,7 +393,14 @@ func ImportDB(file multipart.File) error {
 		newDb_db.Close()
 	}
 	if integrity != nil {
-		return integrity
+		return nil, integrity
+	}
+
+	// Before the upload replaces anything: a pair this server cannot load
+	// would stop the panel at the restart below, with nothing left to reach
+	// it through and fix it from (upstream #1374).
+	if cleared, err = clearUnusableTLS(tempPath); err != nil {
+		return nil, err
 	}
 
 	// Backup the current database for fallback
@@ -389,14 +414,14 @@ func ImportDB(file multipart.File) error {
 	if _, statErr := os.Stat(fallbackPath); statErr == nil {
 		archived := fallbackPath + "." + time.Now().Format("20060102-150405")
 		if errRename := os.Rename(fallbackPath, archived); errRename != nil {
-			return common.NewErrorf("Error archiving the database an earlier failed import left at %s: %v", fallbackPath, errRename)
+			return nil, common.NewErrorf("Error archiving the database an earlier failed import left at %s: %v", fallbackPath, errRename)
 		}
 		logger.Warning("a database preserved by an earlier failed import was archived at ", archived)
 	}
 	// Move the current database to the fallback location
 	err = os.Rename(config.GetDBPath(), fallbackPath)
 	if err != nil {
-		return common.NewErrorf("Error backing up temporary db file: %v", err)
+		return nil, common.NewErrorf("Error backing up temporary db file: %v", err)
 	}
 
 	// Removed only once the import has actually taken. On the two paths below
@@ -415,9 +440,9 @@ func ImportDB(file multipart.File) error {
 	if err != nil {
 		errRename := os.Rename(fallbackPath, config.GetDBPath())
 		if errRename != nil {
-			return common.NewErrorf("Error moving db file and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
+			return nil, common.NewErrorf("Error moving db file and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
 		}
-		return common.NewErrorf("Error moving db file: %v", err)
+		return nil, common.NewErrorf("Error moving db file: %v", err)
 	}
 	dbPathIsOriginal = false
 
@@ -437,21 +462,82 @@ func ImportDB(file multipart.File) error {
 		}
 		errRename := os.Rename(fallbackPath, config.GetDBPath())
 		if errRename != nil {
-			return common.NewErrorf("Error migrating db and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
+			return nil, common.NewErrorf("Error migrating db and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
 		}
 		dbPathIsOriginal = true
-		return common.NewErrorf("Error migrating db: %v", err)
+		return nil, common.NewErrorf("Error migrating db: %v", err)
 	}
 	dbReopened = true
 	importDone = true
+	return cleared, nil
+}
 
-	// Restart app
-	err = SendSighup()
+// tlsPairSides are the certificate/key settings the web and sub servers load
+// when they start, with the two settings under which they do not: the proxy
+// terminates TLS (not on Windows, where the nginx mode does not exist), or ACME
+// issues the certificate. service.certPairSides judges a settings save the same
+// way.
+var tlsPairSides = []struct{ cert, key, mode, nginx string }{
+	{"webCertFile", "webKeyFile", "webCertMode", "webNginx"},
+	{"subCertFile", "subKeyFile", "subCertMode", "subNginx"},
+}
+
+// clearUnusableTLS empties every certificate/key pair in the database at path
+// that this server would load and cannot, and returns the keys it emptied. A
+// backup carries the paths of the server it was taken on; restored elsewhere,
+// they stopped the panel at the restart that follows the import (upstream
+// #1374). A half-set pair is cleared too: the servers refuse to start on one of
+// those just the same.
+func clearUnusableTLS(path string) ([]string, error) {
+	candidate, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 	if err != nil {
-		return common.NewErrorf("Error restarting app: %v", err)
+		return nil, common.NewErrorf("Error checking db: %v", err)
+	}
+	defer func() {
+		if sqlDB, e := candidate.DB(); e == nil {
+			_ = sqlDB.Close()
+		}
+	}()
+	if !candidate.Migrator().HasTable(&model.Setting{}) {
+		return nil, nil
 	}
 
-	return nil
+	var cleared []string
+	for _, side := range tlsPairSides {
+		values := map[string]string{}
+		for _, key := range []string{side.cert, side.key, side.mode, side.nginx} {
+			var row model.Setting
+			if err := candidate.Where("key = ?", key).Limit(1).Find(&row).Error; err != nil {
+				return nil, common.NewErrorf("Error reading %s: %v", key, err)
+			}
+			values[key] = strings.TrimSpace(row.Value)
+		}
+		if runtime.GOOS != "windows" && values[side.nginx] == "true" {
+			continue
+		}
+		if values[side.mode] == "acme" {
+			continue
+		}
+		cert, key := values[side.cert], values[side.key]
+		if cert == "" && key == "" {
+			continue
+		}
+		if cert != "" && key != "" {
+			_, loadErr := tls.LoadX509KeyPair(cert, key)
+			if loadErr == nil {
+				continue
+			}
+			logger.Warning("import: clearing ", side.cert, " and ", side.key, ": ", loadErr)
+		} else {
+			logger.Warning("import: clearing ", side.cert, " and ", side.key, ": only one of the pair is set")
+		}
+		pair := []string{side.cert, side.key}
+		if err := candidate.Model(&model.Setting{}).Where("key IN ?", pair).Update("value", "").Error; err != nil {
+			return nil, common.NewErrorf("Error clearing %s and %s: %v", side.cert, side.key, err)
+		}
+		cleared = append(cleared, pair...)
+	}
+	return cleared, nil
 }
 
 func IsSQLiteDB(file io.Reader) (bool, error) {

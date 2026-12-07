@@ -431,6 +431,7 @@ import { i18n, intlLocale } from '@/locales'
 import HttpUtils from '@/plugins/httputil'
 import api from '@/plugins/api'
 import { FindDiff } from '@/plugins/utils'
+import { buildPanelURL, sleep, waitReachable } from '@/plugins/panelRestart'
 import EditorModal from '@/layouts/drawers/EditorModal.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -453,6 +454,15 @@ const tab = ref('interface')
 const loading = ref(false)
 // 保存时要跟当前值逐字段比对,判断反代配置需不需要重新生成(见 save)
 const oldSettings = ref<Record<string, any>>({})
+// What the server sent, before setData's normalisation (the old ACME mode, the
+// certificate paths derived from the domain). A save posts only what differs
+// from it: posting the whole form wrote back every value it was loaded with,
+// so a page left open across a restore -- or in another tab -- silently undid
+// whatever had changed since (upstream #1374). Diffed against this rather than
+// oldSettings, so the normalisation still reaches the database on the next
+// save, as it did when the whole form went.
+const loadedSettings = ref<Record<string, any>>({})
+const changedSettings = () => FindDiff.changed(settings.value as Record<string, any>, loadedSettings.value)
 const jsonEditor = ref(false)
 const clashEditor = ref(false)
 
@@ -630,6 +640,7 @@ const loadData = async () => {
 }
 
 const setData = (data: any) => {
+  loadedSettings.value = { ...data }
   settings.value = data
   // 已移除面板内置「自动 ACME」模式：旧数据残留的 'acme' 规整为手动文件模式，并提示用户去确认续期
   const hadAcme = settings.value.webCertMode === 'acme' || settings.value.subCertMode === 'acme'
@@ -770,7 +781,7 @@ const save = async () => {
   }
 
   loading.value = true
-  const msg = await HttpUtils.post('api/save', { object: 'settings', action: 'set', data: JSON.stringify(settings.value) })
+  const msg = await HttpUtils.post('api/save', { object: 'settings', action: 'set', data: JSON.stringify(changedSettings()) })
   if (msg.success) {
     push.success({
       title: i18n.global.t('success'),
@@ -795,7 +806,6 @@ const normalizePath = (p: string) => {
   return s
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 const restartApp = async () => {
   loading.value = true
@@ -822,20 +832,9 @@ const panelIsTLS = () =>
   settings.value.webNginx !== "true" &&
   (settings.value.webCertMode === "acme" || settings.value.webCertFile !== "" || settings.value.webKeyFile !== "")
 
-const buildURL = (host: string, port: string, isTLS: boolean, path: string) => {
-  if (!host || host.length == 0) host = window.location.hostname
-  if (!port || port.length == 0) port = window.location.port
-
-  const protocol = isTLS ? "https:" : "http:"
-
-  if (port === "" || (isTLS && port === "443") || (!isTLS && port === "80")) {
-    port = ""
-  } else {
-    port = `:${port}`
-  }
-
-  return `${protocol}//${host}${port}${path}settings`
-}
+// The settings page lands on itself after the restart.
+const buildURL = (host: string, port: string, isTLS: boolean, path: string) =>
+  buildPanelURL(host, port, isTLS, path) + 'settings'
 
 // 高级选项:由反向代理终结 TLS(面板保持 HTTP)。沿用 webNginx 键,web.go 对它的语义不变
 const webBehindProxy = computed({
@@ -983,11 +982,12 @@ const proxiedDomains = computed(() => {
 })
 
 // 需要重启才生效的改动的自动收尾:保存设置→重启面板→探活→跳转(sub 留在原页)。
-// 注意:保存的是整页 settings,用户其它尚未保存的改动会随本次保存一并生效。
+// 注意:保存的是整页上所有未保存的改动,不只是触发这次重启的那几项,它们会一并生效。
 const saveAndRestart = async (isWeb: boolean) => {
-  const saveMsg = await HttpUtils.post('api/save', { object: 'settings', action: 'set', data: JSON.stringify(settings.value) })
+  const saveMsg = await HttpUtils.post('api/save', { object: 'settings', action: 'set', data: JSON.stringify(changedSettings()) })
   if (!saveMsg.success) return
   oldSettings.value = { ...settings.value }
+  loadedSettings.value = { ...settings.value }
   // 后端安排 500ms 后重启,响应通常能正常返回;但结果一律不看——重启窗口边界上仍可能
   // 连接被掐,而那也只说明重启已开始,不该就此停下把用户留在死页。照样探活+跳转,真没
   // 重启则探活超时后照样跳,由浏览器给出最终错误(与 waitReachable 的兜底哲学一致)。
@@ -1015,19 +1015,6 @@ const saveAndRestart = async (isWeb: boolean) => {
 // 很快失败,而是一直挂到浏览器默认连接超时(可达 90s+),固定次数的循环便退化成数分钟的
 // 卡死。改用总预算封顶,单次超时由 AbortSignal 保证,整体最坏 probeBudget + probeTimeout。
 // 探活超时也照样跳转,由浏览器给出最终错误。
-const probeTimeout = 2000
-const probeBudget = 30000
-const waitReachable = async (url: string) => {
-  const deadline = Date.now() + probeBudget
-  while (Date.now() < deadline) {
-    try {
-      await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(probeTimeout) })
-      return
-    } catch {
-      await sleep(800)
-    }
-  }
-}
 
 // 证书统一走「手动文件 / acme.sh 申请」，不再提供面板内置自动 ACME 开关
 

@@ -44,7 +44,16 @@ export const FindDiff = {
   
     // Check primitive values
     return obj1 === obj2
-  }
+  },
+
+  // changed returns the entries of current that differ from loaded. A form that
+  // posts only these cannot undo a change made elsewhere since it was loaded
+  // (upstream #1374).
+  changed<T extends OBJ>(current: T, loaded: OBJ): Partial<T> {
+    return Object.fromEntries(
+      Object.entries(current).filter(([key, value]) => !this.deepCompare(value, loaded[key]))
+    ) as Partial<T>
+  },
 }
 
 const ONE_KB = 1024
