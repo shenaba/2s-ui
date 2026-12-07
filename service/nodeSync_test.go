@@ -16,6 +16,7 @@ import (
 	"github.com/shenaba/2s-ui/util"
 
 	"github.com/op/go-logging"
+	"gorm.io/gorm"
 )
 
 // expectedClients is the single place that decides what a node receives, and
@@ -71,7 +72,9 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 		t.Fatalf("client missing from the push payload: %v", expected)
 	}
 
-	for key, value := range map[string]int64{"limitIp": 3, "volume": seed.Volume, "expiry": seed.Expiry} {
+	// The quota stays here: it is judged on the cluster-wide total, and a node
+	// holding it too would switch the client off against its own counters.
+	for key, value := range map[string]int64{"limitIp": 3, "volume": 0, "expiry": seed.Expiry} {
 		if v, _ := util.AsInt64(got[key]); v != value {
 			t.Errorf("%s = %v, want %d", key, got[key], value)
 		}
@@ -97,6 +100,7 @@ func TestExpectedClientsCarriesClientSettings(t *testing.T) {
 	projected := (*rows)[0]
 	projected.MasterId = seed.Id
 	projected.Inbounds = json.RawMessage(`[42]`)
+	projected.Volume = 0
 	raw, err := json.Marshal(projected)
 	if err != nil { t.Fatal(err) }
 	var cur nodeClientState
@@ -500,16 +504,16 @@ func TestMatchReplicas(t *testing.T) {
 		{Id: 8, Tag: "retyped", Type: "trojan"},
 	})
 	replicas := []model.Inbound{
-		{Id: 10, Tag: "a", Type: "vless"},                        // legacy: no automatic match
-		{Id: 11, Tag: "c", Type: "vless", RemoteId: id(2)},       // same stored ID, mutable tag and type
-		{Id: 12, Tag: "d", Type: "vless", RemoteId: id(4)},       // new ID, same tag: no match
+		{Id: 10, Tag: "a", Type: "vless"},                        // legacy: bound once by its exact tag
+		{Id: 11, Tag: "c", Type: "vless", RemoteId: id(2)},       // ID reused by an unrelated inbound
+		{Id: 12, Tag: "d", Type: "vless", RemoteId: id(4)},       // new ID, same tag: not guessed
 		{Id: 13, Tag: "old", Type: "vless", RemoteId: id(7)},     // renamed on the node
 		{Id: 14, Tag: "retyped", Type: "vless", RemoteId: id(8)}, // its type edited on the node
 		{Id: 15, Tag: "gone", Type: "vless", RemoteId: id(9)},    // deleted there
 		{Id: 16, Tag: "gone-legacy", Type: "vless"},              // legacy, deleted or renamed there
 	}
 	got := matchReplicas(replicas, inv)
-	want := map[uint]uint{11: 2, 13: 7, 14: 8}
+	want := map[uint]uint{10: 1, 13: 7, 14: 8}
 	if len(got) != len(want) {
 		t.Errorf("matched %d replicas, want %d: %v", len(got), len(want), got)
 	}
@@ -518,7 +522,7 @@ func TestMatchReplicas(t *testing.T) {
 			t.Errorf("replica %d matched %d, want %d", rid, got[rid].Id, remote)
 		}
 	}
-	// A legacy row never claims a remote inbound by tag.
+	// A legacy row never takes a node inbound a bound replica already claims.
 	clash := matchReplicas([]model.Inbound{
 		{Id: 20, Tag: "a", Type: "vless"},
 		{Id: 21, Tag: "renamed-away", Type: "vless", RemoteId: id(1)},
@@ -597,7 +601,7 @@ func vlessInventory(tagToId map[string]uint) nodeInventory {
 	return newNodeInventory(rows)
 }
 
-func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
+func TestNodeTrafficFoldsCounterMovementByMasterID(t *testing.T) {
 	logger.InitLogger(logging.CRITICAL)
 	path := filepath.Join(t.TempDir(), "traffic.db")
 	if err := database.InitDB(path); err != nil {
@@ -650,37 +654,55 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 			t.Fatalf("traffic = %d/%d, want %d/%d", master.Up, master.Down, up, down)
 		}
 	}
-	for _, counters := range [][2]int64{{100, 200}, {100, 200}, {150, 250}, {10, 20}} {
-		payload.Store(sample(`"up":` + strconv.FormatInt(counters[0], 10) + `,"down":` + strconv.FormatInt(counters[1], 10)))
-		collect(counters[0], counters[1])
+	counters := func(up, down int64) {
+		payload.Store(sample(`"up":` + strconv.FormatInt(up, 10) + `,"down":` + strconv.FormatInt(down, 10)))
 	}
+	// Movement since the migrated baseline (10/20) is added; an unchanged
+	// counter adds nothing.
+	counters(100, 200)
+	collect(100, 200)
+	collect(100, 200)
+	counters(150, 250)
+	collect(150, 250)
+	// A counter that went down -- reset on the node, the client deleted there
+	// and restored at zero, the node rebuilt -- is a node-side reset: its new
+	// value is the movement since. The total never goes back.
+	counters(10, 20)
+	collect(160, 270)
+	// Nothing to read adds nothing, and keeps the baseline.
 	for _, response := range []string{`{"clients":[]}`, sample(`"up":0`)} {
 		payload.Store(response)
-		collect(10, 20)
+		collect(160, 270)
 	}
+	// A second node seen for the first time counts its counters in full.
 	other := model.Node{Name: "second", BaseUrl: srv.URL, Enable: true, Token: "test"}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(sample(`"up":30,"down":40`))
+	counters(30, 40)
 	if err := svc.collectNodeTraffic(&other); err != nil {
 		t.Fatal(err)
 	}
-	// Local counters keep using the ordinary stats update path.
-	if err := db.Model(&master).UpdateColumns(map[string]interface{}{"up": 45, "down": 67}).Error; err != nil {
+	// Local traffic keeps arriving through the ordinary stats path.
+	if err := db.Model(&master).UpdateColumns(map[string]interface{}{"up": gorm.Expr("up + 5"), "down": gorm.Expr("down + 7")}).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload.Store(sample(`"up":20,"down":30`))
-	collect(55, 77)
-	// A failed poll cannot remove the second node's contribution.
+	counters(20, 30)
+	collect(205, 327)
+	// A failed poll changes nothing.
 	payload.Store(`{}`)
 	if err := svc.collectNodeTraffic(&other); err == nil {
 		t.Fatal("accepted missing clients inventory")
 	}
-	payload.Store(sample(`"up":20,"down":30`))
-	collect(55, 77)
-	// Connection edits keep the existing snapshot; only explicit deletion
-	// removes the node's contribution from the sum.
+	collectOther := func() {
+		t.Helper()
+		if err := svc.collectNodeTraffic(&other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counters(30, 40)
+	collectOther()
+	// Deleting a node keeps what it already carried; editing it keeps its baseline.
 	edit, err := json.Marshal(other)
 	if err != nil {
 		t.Fatal(err)
@@ -688,25 +710,42 @@ func TestNodeTrafficUsesLeanClientsAndReplacesSnapshots(t *testing.T) {
 	if err := (&NodeService{}).Save(db, "edit", edit); err != nil {
 		t.Fatal(err)
 	}
+	collectOther()
 	id, _ := json.Marshal(other.Id)
 	if err := (&NodeService{}).Save(db, "del", id); err != nil {
 		t.Fatal(err)
 	}
-	collect(25, 37)
+	counters(20, 30)
+	collect(205, 327)
+	// A master reset zeroes the totals and keeps the baseline: the node's
+	// counter, not yet reset there, is not counted a second time.
 	if _, err := (&ClientService{}).ResetAllClientsTraffic(nil); err != nil {
 		t.Fatal(err)
 	}
-	collect(0, 0) // node has not yet acknowledged the reset
+	collect(0, 0)
 	if master.TrafficResetAt == 0 {
 		t.Fatal("reset stamp missing")
 	}
-	payload.Store(`{"clients":[{"name":"alice","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":1,"down":2,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
-	collect(1, 2)
-	if err := db.Model(&master).UpdateColumn("name", "renamed").Error; err != nil { t.Fatal(err) }
-	// The node has not yet received the new name, but its master ID is unchanged.
-	collect(1, 2)
-	payload.Store(`{"clients":[{"id":91,"name":"renamed","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":3,"down":4,"trafficResetAt":` + strconv.FormatInt(master.TrafficResetAt, 10) + `}]}`)
-	collect(3, 4)
+	counters(25, 33)
+	collect(5, 3)
+	// The node applies the pushed reset: its counter drops and counts from zero.
+	counters(1, 2)
+	collect(6, 5)
+	// The master ID, not the name, carries the identity.
+	if err := db.Model(&master).UpdateColumn("name", "renamed").Error; err != nil {
+		t.Fatal(err)
+	}
+	payload.Store(`{"clients":[{"id":91,"name":"renamed","masterId":` + strconv.FormatUint(uint64(master.Id), 10) + `,"group":"@cluster","up":3,"down":4}]}`)
+	collect(8, 7)
+	// An unreadable baseline restarts from the current counters and adds
+	// nothing for that round, instead of counting them in full.
+	if err := db.Model(&model.Node{}).Where("id = ?", node.Id).UpdateColumn("baselines", json.RawMessage(`{"byId":`)).Error; err != nil {
+		t.Fatal(err)
+	}
+	counters(500, 600)
+	collect(8, 7)
+	counters(510, 605)
+	collect(18, 12)
 }
 
 func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
@@ -774,4 +813,53 @@ func TestReconcileDeletesThenEditsThenCreatesByMasterID(t *testing.T) {
     for _, want := range []string{"del", "edit", "new"} {
         if got := <-calls; got != want { t.Fatalf("action=%s, want %s", got, want) }
     }
+}
+
+// A replica adopted before remote IDs existed is bound by its exact tag the
+// first time it is refreshed, and its clients are pushed again from then on.
+// Before, nothing ever bound one: adopting it again is refused on its tag, so
+// every replica from before the upgrade stopped receiving client changes.
+func TestLegacyReplicaIsBoundOnceByTag(t *testing.T) {
+	logger.InitLogger(logging.CRITICAL)
+	if err := database.InitDB(filepath.Join(t.TempDir(), "legacy.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	db := database.GetDB()
+	nodeID := uint(7)
+	replica := model.Inbound{Type: "vless", Tag: "legacy", NodeId: &nodeID, Enable: true,
+		Options: json.RawMessage(`{"listen_port":443}`), OutJson: json.RawMessage(`{"server":"node.example","server_port":443}`), Addrs: json.RawMessage(`[]`)}
+	if err := db.Create(&replica).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids, _ := json.Marshal([]uint{replica.Id})
+	bob := model.Client{Name: "bob", Enable: false, Config: json.RawMessage(`{"vless":{"uuid":"11111111-2222-3333-4444-555555555555"}}`), Inbounds: ids, Links: json.RawMessage(`[]`)}
+	if err := db.Create(&bob).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"inbounds":[{"id":12,"type":"vless","tag":"legacy","listen_port":443,"out_json":{"server":"node.example","server_port":443},"addrs":[]}]}}`))
+	}))
+	defer srv.Close()
+	node := &model.Node{Id: nodeID, Name: "node", BaseUrl: srv.URL}
+	svc := &NodeSyncService{}
+	inv := vlessInventory(map[string]uint{"legacy": 12})
+
+	// Matched before the refresh writes anything: the same round pushes it.
+	want, retained, err := svc.expectedClients(nodeID, inv)
+	if err != nil || retained[bob.Id] || !jsonEqual(want[bob.Id]["inbounds"], json.RawMessage(`[12]`)) || want[bob.Id]["enable"] != false {
+		t.Fatalf("legacy replica's client not pushed: %v %v %v", want, retained, err)
+	}
+	if changed, err := svc.refreshReplicas(node, srv.Client(), inv); !changed || err != nil {
+		t.Fatalf("legacy replica not bound: %v, %v", changed, err)
+	}
+	var got model.Inbound
+	if err := db.First(&got, replica.Id).Error; err != nil || got.RemoteId == nil || *got.RemoteId != 12 {
+		t.Fatalf("remote id not stored: %+v, %v", got, err)
+	}
+	// Bound now: a later rename on the node follows the ID, not the tag.
+	if m := matchReplicas([]model.Inbound{got}, vlessInventory(map[string]uint{"renamed": 12, "legacy": 99})); m[got.Id].Id != 12 {
+		t.Fatalf("bound replica did not follow its ID: %v", m)
+	}
 }

@@ -91,7 +91,10 @@ func TestFetchNodeInboundsReportsTakesUsers(t *testing.T) {
 	got := map[string]bool{}
 	for _, ib := range list {
 		got[ib.Tag] = ib.TakesUsers
-		if ib.Adopted != (ib.Id == remote) { t.Fatalf("adopted flag did not use only remote ID: %+v", ib) }
+		// Bound by remote ID, or -- adopted before remote IDs existed -- by tag.
+		if ib.Adopted != (ib.Id == remote || ib.Tag == "n-vless") {
+			t.Fatalf("adopted flag: %+v", ib)
+		}
 	}
 	want := map[string]bool{"n-vless": true, "n-ss-managed": false, "n-stls2": false, "n-tun": false, "n-future": false}
 	if !reflect.DeepEqual(got, want) {

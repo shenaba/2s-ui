@@ -571,9 +571,6 @@ func (s *NodeService) Save(tx *gorm.DB, act string, data json.RawMessage) error 
 		if replicas > 0 {
 			return common.NewErrorf("node still has %d adopted inbound(s) — remove them on the Inbounds page first", replicas)
 		}
-		if err = replaceNodeTraffic(tx, id, nil, true); err != nil {
-			return err
-		}
 		err = tx.Where("id = ?", id).Delete(model.Node{}).Error
 		if err != nil {
 			return err

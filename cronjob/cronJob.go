@@ -80,7 +80,7 @@ func (c *CronJob) Start(loc *time.Location, statsBucketSeconds int64) error {
 	nodes := &service.NodeSyncService{}
 	addJob("@every 5s", cron.FuncJob(nodes.Poll), "node probe")
 	addJob("@every 10s", cron.FuncJob(service.EnforceClusterIPLimits), "cluster IP limit job")
-	addJob("@every 10s", cron.FuncJob(nodes.CollectTraffic), "node traffic")
+	addJob("@every 1m", cron.FuncJob(nodes.CollectTraffic), "node traffic")
 	addJob("@every 1h", cron.FuncJob(nodes.ReconcileAllOnline), "node reconcile")
 	// Download the JSON subscription's package lists that are due (no-op
 	// without URLs). Hourly; the interval itself is in days, per URL.

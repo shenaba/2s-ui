@@ -233,9 +233,6 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		if err != nil {
 			return nil, err
 		}
-		if stored != nil && client.TrafficResetAt > stored.TrafficResetAt {
-			if err = clearTrafficSnapshots(tx, []uint{client.Id}); err != nil { return nil, err }
-		}
 		// After the write: on a create the id is assigned by the insert.
 		savedIds = []uint{client.Id}
 	case "addbulk":
@@ -1548,11 +1545,6 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 			inboundIds = common.UnionUintArray(inboundIds, clientInboundIds)
 		}
 	}
-	trafficIDs := make([]uint, 0, len(resetClients))
-	for _, client := range resetClients { trafficIDs = append(trafficIDs, client.Id) }
-	if err = clearTrafficSnapshots(tx, trafficIDs); err != nil {
-		return nil, nil, false, err
-	}
 	allClients = append(allClients, resetClients...)
 
 	// Save clients
@@ -1644,9 +1636,6 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		stamp := time.Now().UnixMilli()
 		if err := tx.Model(model.Client{}).Where("COALESCE(`group`, '') <> ?", clusterGroup).
 			UpdateColumn("traffic_reset_at", gorm.Expr("CASE WHEN traffic_reset_at >= ? THEN traffic_reset_at + 1 ELSE ? END", stamp, stamp)).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(model.Node{}).Where("1 = 1").UpdateColumn("baselines", []byte(`{"byId":{}}`)).Error; err != nil {
 			return err
 		}
 		// Even when nothing needed resetting: the boundary still has to move.

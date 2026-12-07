@@ -126,18 +126,32 @@ type remoteInbound struct {
 // nodeInventory indexes one successful read of a node's inbounds list.
 type nodeInventory struct {
 	byID  map[uint]remoteInbound
+	byTag map[string]remoteInbound
 }
 
 func newNodeInventory(rows []remoteInbound) nodeInventory {
-	inv := nodeInventory{byID: make(map[uint]remoteInbound, len(rows))}
+	inv := nodeInventory{byID: make(map[uint]remoteInbound, len(rows)), byTag: make(map[string]remoteInbound, len(rows))}
 	for _, ib := range rows {
 		inv.byID[ib.Id] = ib
+		inv.byTag[ib.Tag] = ib
 	}
 	return inv
 }
 
-// matchReplicas uses only the stored remote ID within the given node.
-// Missing or unbound rows remain untouched; only explicit import binds an ID.
+// matchReplicas decides which node inbound each of this node's replicas
+// stands for; refreshReplicas, expectedClients and the import list all use it.
+//
+// A bound replica follows its remote ID while the inbound there is still
+// recognisably the same one: same type (a rename) or same tag (a type edit).
+// An ID is only stable within one node database: a node rebuilt from scratch
+// hands the same ID to an unrelated inbound, and following it would move every
+// client of the replica onto that inbound.
+//
+// A replica adopted before remote IDs existed is bound once, by its exact tag,
+// to an inbound no other replica claims -- the identity it had until now.
+// Without that, every replica adopted before the upgrade would stay unbound
+// for good: adopting it again is refused on its tag. Nothing else is guessed:
+// a bound replica whose inbound is gone stays unmatched and untouched.
 func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteInbound {
 	matched := make(map[uint]remoteInbound, len(replicas))
 	claimed := make(map[uint]bool, len(replicas))
@@ -146,7 +160,17 @@ func matchReplicas(replicas []model.Inbound, inv nodeInventory) map[uint]remoteI
 			continue
 		}
 		ib, ok := inv.byID[*r.RemoteId]
-		if !ok || claimed[ib.Id] {
+		if !ok || claimed[ib.Id] || (ib.Type != r.Type && ib.Tag != r.Tag) {
+			continue
+		}
+		matched[r.Id], claimed[ib.Id] = ib, true
+	}
+	for _, r := range replicas {
+		if r.RemoteId != nil {
+			continue
+		}
+		ib, ok := inv.byTag[r.Tag]
+		if !ok || claimed[ib.Id] || ib.replica {
 			continue
 		}
 		matched[r.Id], claimed[ib.Id] = ib, true
@@ -236,14 +260,14 @@ func (s *NodeSyncService) FetchNodeInbounds(nodeId uint) ([]remoteInbound, error
 		}
 	}
 	var replicas []model.Inbound
-	if err := database.GetDB().Select("remote_id").Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
+	if err := database.GetDB().Select("id", "tag", "type", "remote_id").Where("node_id = ?", nodeId).Find(&replicas).Error; err != nil {
 		return nil, err
 	}
+	// The same identity rule as reconcile, so a replica adopted before remote
+	// IDs existed shows as adopted rather than offered a second time.
 	adoptedIDs := map[uint]bool{}
-	for _, r := range replicas {
-		if r.RemoteId != nil {
-			adoptedIDs[*r.RemoteId] = true
-		}
+	for _, ib := range matchReplicas(replicas, newNodeInventory(all)) {
+		adoptedIDs[ib.Id] = true
 	}
 	for i := range out {
 		ib := &out[i]
@@ -623,8 +647,9 @@ func (s *NodeSyncService) runReconcile(nodeId uint, startGen uint64) (syncErr er
 
 // expectedClients builds the desired @cluster client set for a node: every
 // master client that references at least one of the node's replica inbounds,
-// shaped as a node-local client: all master-owned settings copied, Group=@cluster,
-// inbound IDs translated and links generated locally. Counters stay server-local.
+// shaped as a node-local client: the master-owned settings copied except the
+// quota (volume 0, judged here), Group=@cluster, inbound IDs translated and links
+// generated locally. Counters stay server-local.
 func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[uint]map[string]interface{}, map[uint]bool, error) {
 	db := database.GetDB()
 
@@ -682,7 +707,11 @@ func (s *NodeSyncService) expectedClients(nodeId uint, inv nodeInventory) (map[u
 			"enable":   c.Enable,
 			"config":   c.Config,
 			"inbounds": json.RawMessage(inboundsJSON),
-			"volume":          c.Volume,
+			// The quota is judged here, on the cluster-wide total, and
+			// enforced by pushing enable=false. A node holding it as well
+			// would judge it against its own counters, switch the client off
+			// on its own, and fight this panel's push of enable=true.
+			"volume":          0,
 			"expiry":          c.Expiry,
 			"group":           clusterGroup,
 			"desc":            c.Desc,
@@ -844,9 +873,9 @@ func clientDiffers(want map[string]interface{}, cur nodeClientState) bool {
 	return false
 }
 
-// refreshReplicas copies settings for the stored (node_id, remote_id) only.
-// Missing or unbound inbounds keep their row, enable state, assignments and links.
-// A different remote ID is never adopted automatically, even with the same tag.
+// refreshReplicas copies the node's settings onto every replica matchReplicas
+// matched, binding a legacy replica to its remote ID on the way. A replica it
+// did not match keeps its row, enable state, assignments and links.
 // Individual invalid snapshots do not prevent other valid updates.
 func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client, inv nodeInventory) (bool, error) {
 	touched := false
@@ -915,8 +944,15 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			// Preserve the local row ID and all assignments. A tag collision
 			// rolls back this snapshot rather than overwriting another inbound.
-			res := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ? AND remote_id = ?", cur.Id, node.Id, remoteID).Updates(map[string]interface{}{
-				"tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
+			// A legacy replica is bound to its remote ID by this write.
+			q := tx.Model(model.Inbound{}).Where("id = ? AND node_id = ?", cur.Id, node.Id)
+			if cur.RemoteId == nil {
+				q = q.Where("remote_id IS NULL")
+			} else {
+				q = q.Where("remote_id = ?", *cur.RemoteId)
+			}
+			res := q.Updates(map[string]interface{}{
+				"remote_id": remoteID, "tag": fresh.Tag, "type": fresh.Type, "enable": fresh.Enable,
 				"options": fresh.Options, "out_json": fresh.OutJson, "addrs": fresh.Addrs,
 			})
 			if res.Error != nil {
@@ -1009,8 +1045,8 @@ func (s *NodeSyncService) reconcileBackground(id uint) {
 
 // ---------- traffic collection ----------
 
-// CollectTraffic replaces each online node's last successful counters.
-// The existing client up/down columns remain the sum used by quota, API and UI.
+// CollectTraffic folds each online node's per-client counter movement since
+// the last collection into the master's totals.
 func (s *NodeSyncService) CollectTraffic() {
 	var nodes []model.Node
 	if err := database.GetDB().Model(model.Node{}).Where("enable = ?", true).Find(&nodes).Error; err != nil {
@@ -1036,132 +1072,154 @@ func (s *NodeSyncService) collectNodeTraffic(node *model.Node) error {
 	if err != nil {
 		return err
 	}
-
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
-		return replaceNodeTraffic(tx, node.Id, current, false)
+		return foldNodeTraffic(tx, node.Id, current)
 	})
 }
 
-// Read the existing cache, not another statistics store. A damaged snapshot
-// cannot be used to calculate a replacement; other nodes can still be polled.
+// foldNodeTraffic adds what each managed client moved on the node since the
+// last collection to that client's up/down here, and stores the node's
+// counters as the next baseline.
+//
+// The master's totals only ever grow between the master's own resets. A
+// counter that went down on the node -- the node reset it, the client was
+// deleted there and restored at zero, the node was rebuilt -- is taken as a
+// node-side reset: its new value is the movement since. Replacing the totals
+// with the node's counters instead would follow them down, and every one of
+// those events would hand a spent quota back.
+//
+// A baseline that cannot be read is not guessed at: the current counters
+// become the baseline and this round adds nothing. Counting them in full
+// would add everything the node ever carried for each client, which may span
+// many master resets.
+func foldNodeTraffic(tx *gorm.DB, nodeID uint, current map[uint]nodeClientState) error {
+	var node model.Node
+	if err := tx.Select("id", "enable", "baselines").Where("id = ?", nodeID).Limit(1).Find(&node).Error; err != nil {
+		return err
+	}
+	if node.Id == 0 || !node.Enable {
+		// Deleted or switched off while the request was in flight.
+		return nil
+	}
+	baseline, err := readTrafficSnapshot(node.Baselines)
+	seedOnly := err != nil
+	if seedOnly {
+		logger.Warning("nodes: traffic baseline of node ", nodeID, " is unreadable (", err, "); restarting it from the current counters")
+		baseline = map[uint]model.NodeTrafficCounter{}
+	}
+	// A client missing from this read keeps its baseline: were it dropped, the
+	// client's next appearance would count its whole counter again. Only a
+	// client deleted here leaves it (clearTrafficSnapshots).
+	next := make(map[uint]model.NodeTrafficCounter, len(baseline)+len(current))
+	for id, prev := range baseline {
+		next[id] = prev
+	}
+	ids := make([]uint, 0, len(current))
+	for id, cur := range current {
+		if cur.Up == nil || cur.Down == nil || *cur.Up < 0 || *cur.Down < 0 {
+			continue
+		}
+		next[id] = model.NodeTrafficCounter{Up: *cur.Up, Down: *cur.Down}
+		ids = append(ids, id)
+	}
+	if !seedOnly && len(ids) > 0 {
+		// Only clients this panel still has; a stale master id adds nothing.
+		var owned []uint
+		if err := tx.Model(model.Client{}).Where("id IN ?", ids).Pluck("id", &owned).Error; err != nil {
+			return err
+		}
+		for _, id := range owned {
+			prev, seen := baseline[id]
+			up := counterDelta(prev.Up, next[id].Up, seen)
+			down := counterDelta(prev.Down, next[id].Down, seen)
+			if up == 0 && down == 0 {
+				continue
+			}
+			if err := tx.Model(model.Client{}).Where("id = ?", id).UpdateColumns(map[string]interface{}{
+				"up":   gorm.Expr("up + ?", up),
+				"down": gorm.Expr("down + ?", down),
+			}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if !seedOnly && sameCounters(baseline, next) {
+		return nil
+	}
+	return writeTrafficSnapshot(tx, nodeID, next)
+}
+
+// counterDelta is what a node counter moved since the baseline. A counter
+// seen for the first time counts in full: a client starts at zero on the node
+// when it is pushed there.
+func counterDelta(prev, cur int64, seen bool) int64 {
+	if !seen || cur < prev {
+		return cur
+	}
+	return cur - prev
+}
+
+func sameCounters(a, b map[uint]model.NodeTrafficCounter) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, v := range a {
+		if w, ok := b[id]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
 func readTrafficSnapshot(raw json.RawMessage) (map[uint]model.NodeTrafficCounter, error) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) { return map[uint]model.NodeTrafficCounter{}, nil }
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return map[uint]model.NodeTrafficCounter{}, nil
+	}
 	var snapshot model.NodeTrafficSnapshots
-	if err := json.Unmarshal(raw, &snapshot); err != nil { return nil, err }
-	if snapshot.ByID == nil { return nil, common.NewError("unmigrated node traffic cache") }
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	if snapshot.ByID == nil {
+		return nil, common.NewError("unmigrated node traffic cache")
+	}
 	return snapshot.ByID, nil
 }
 
 func writeTrafficSnapshot(tx *gorm.DB, id uint, snapshot map[uint]model.NodeTrafficCounter) error {
 	raw, err := json.Marshal(model.NodeTrafficSnapshots{ByID: snapshot})
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	return tx.Model(model.Node{}).Where("id = ?", id).UpdateColumn("baselines", raw).Error
 }
 
-// Rebuild the public total from the local share and the latest node snapshots.
-// Local stats already add their bytes to up/down. Removing the previous sum of
-// snapshots recovers that local share without another column or counter.
-// For databases produced by the old delta collector, historic attribution may
-// be unknowable after a prior reset; do not derive negative local traffic.
-func replaceNodeTraffic(tx *gorm.DB, id uint, current map[uint]nodeClientState, removing bool) error {
+// clearTrafficSnapshots drops deleted clients from every node's baseline. A
+// reset must not call it: the baseline is what keeps the node's counter from
+// being counted again after the master's totals went back to zero.
+func clearTrafficSnapshots(tx *gorm.DB, ids []uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	var nodes []model.Node
-	if err := tx.Select("id", "enable", "baselines").Find(&nodes).Error; err != nil {
+	if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil {
 		return err
 	}
-	oldSum := map[uint]model.NodeTrafficCounter{}
-	var old map[uint]model.NodeTrafficCounter
 	for _, n := range nodes {
-		if n.Id == id && !removing && !n.Enable {
-			return nil
-		}
 		snapshot, err := readTrafficSnapshot(n.Baselines)
 		if err != nil {
-			if n.Id == id {
-				if removing {
-					// An unreadable historical contribution cannot be reconstructed.
-					// Do not prevent an explicit administrator deletion.
-					return nil
-				}
-				return err
-			}
 			continue
 		}
-		if n.Id == id {
-			old = snapshot
-		}
-		for clientID, v := range snapshot {
-			sum := oldSum[clientID]
-			sum.Up += v.Up
-			sum.Down += v.Down
-			oldSum[clientID] = sum
-		}
-	}
-	if old == nil {
-		// Deleted while the request was in flight: nothing to write.
-		return nil
-	}
-	var clients []model.Client
-	if err := tx.Select("id", "up", "down", "traffic_reset_at").Find(&clients).Error; err != nil {
-		return err
-	}
-	changed := false
-	for _, c := range clients {
-		prev, existed := old[c.Id]
-		var next model.NodeTrafficCounter
-		if removing {
-			if !existed {
-				continue
-			}
-		} else {
-			cur, ok := current[c.Id]
-			if !ok || cur.Up == nil || cur.Down == nil || *cur.Up < 0 || *cur.Down < 0 {
-				continue
-			}
-			// Existing reset synchronization must finish before old counters
-			// can be accepted again. An offline node leaves the zero intact.
-			if c.TrafficResetAt > 0 && (cur.TrafficResetAt == nil || *cur.TrafficResetAt < c.TrafficResetAt) {
-				continue
-			}
-			next = model.NodeTrafficCounter{Up: *cur.Up, Down: *cur.Down}
-			if existed && prev == next {
-				continue
-			}
-		}
-		sum := oldSum[c.Id]
-		localUp := max(int64(0), c.Up-sum.Up)
-		localDown := max(int64(0), c.Down-sum.Down)
-		// Set the absolute sum, including downward changes and zeroes.
-		up := localUp + (sum.Up - prev.Up) + next.Up
-		down := localDown + (sum.Down - prev.Down) + next.Down
-		if c.Up != up || c.Down != down {
-			if err := tx.Model(&c).UpdateColumns(map[string]interface{}{"up": up, "down": down}).Error; err != nil {
-				return err
-			}
-		}
-		old[c.Id] = next
-		changed = true
-	}
-	if removing || !changed {
-		return nil
-	}
-	return writeTrafficSnapshot(tx, id, old)
-}
-
-// Clear counters in the existing reset/delete transaction, keyed by ID.
-// Renaming a client requires no cache rewrite at all.
-func clearTrafficSnapshots(tx *gorm.DB, ids []uint) error {
-	if len(ids) == 0 { return nil }
-	var nodes []model.Node
-	if err := tx.Select("id", "baselines").Find(&nodes).Error; err != nil { return err }
-	for _, n := range nodes {
-		snapshot, err := readTrafficSnapshot(n.Baselines)
-		if err != nil { continue }
 		changed := false
 		for _, id := range ids {
-			if _, ok := snapshot[id]; ok { delete(snapshot, id); changed = true }
+			if _, ok := snapshot[id]; ok {
+				delete(snapshot, id)
+				changed = true
+			}
 		}
 		if changed {
-			if err := writeTrafficSnapshot(tx, n.Id, snapshot); err != nil { return err }
+			if err := writeTrafficSnapshot(tx, n.Id, snapshot); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
