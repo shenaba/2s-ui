@@ -701,6 +701,9 @@ export default {
       idleInterval: "Idle Session Check Interval",
       idleTimeout: "Idle Session Timeout",
       minIdle: "Minimum Idle Session",
+      paddingDefault: "Default",
+      paddingRandom: "Random",
+      paddingCustom: "Custom",
     },
     mieru: {
       transport: "Transport",

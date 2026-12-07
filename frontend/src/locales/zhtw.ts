@@ -700,7 +700,10 @@ export default {
     anytls: {
       idleInterval: "閒置會話檢查間隔",
       idleTimeout: "閒置會話逾時",
-      minIdle: "最小閒置會話數"
+      minIdle: "最小閒置會話數",
+      paddingDefault: "預設",
+      paddingRandom: "隨機",
+      paddingCustom: "自訂"
     },
     mieru: {
       transport: "傳輸協定",
