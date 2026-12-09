@@ -627,6 +627,9 @@ func ss(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		"password":    password,
 	}
 
+	if query.Get("uot") == "1" {
+		ss["udp_over_tcp"] = true
+	}
 	v2ray_type := query.Get("type")
 	if len(v2ray_type) > 0 {
 		pl_arr := []string{}

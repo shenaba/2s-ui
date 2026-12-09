@@ -417,11 +417,13 @@ func shadowsocksLink(
 	userInfo := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + strings.Join(userPass, ":")))
 
 	var plugin, pluginOpts string
+	var udpOverTCP bool
 	if raw, ok := inbound["out_json"].(json.RawMessage); ok {
 		var outJson map[string]interface{}
 		if json.Unmarshal(raw, &outJson) == nil {
 			plugin, _ = outJson["plugin"].(string)
 			pluginOpts, _ = outJson["plugin_opts"].(string)
+			udpOverTCP, _ = outJson["udp_over_tcp"].(bool)
 		}
 	}
 
@@ -429,6 +431,9 @@ func shadowsocksLink(
 	for _, addr := range addrs {
 		port, _ := addr["server_port"].(float64)
 		var params []LinkParam
+		if udpOverTCP {
+			params = append(params, LinkParam{"uot", "1"})
+		}
 		if plugin != "" {
 			pluginVal := plugin
 			if pluginOpts != "" {
