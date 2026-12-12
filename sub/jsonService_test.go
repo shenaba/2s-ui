@@ -167,6 +167,91 @@ func TestGetClash_NodeReplicaEmittedOnce(t *testing.T) {
 	}
 }
 
+// The two clients share both enabled inbounds and the same fallback template.
+// Only their assignment order determines which route the group tries first.
+func TestSubscriptionsRespectClientInboundOrder(t *testing.T) {
+	setupSubDB(t)
+	db := database.GetDB()
+	if err := db.Create(&[]model.Setting{
+		{Key: "subClashSprtAll", Value: "true"},
+		{Key: "subClashNoDefGrp", Value: "true"},
+		{Key: "subClashExt", Value: `proxy-groups:
+  - name: Preferred
+    type: fallback
+    url: https://example.com/ping
+    interval: 30
+    proxies: [all, DIRECT]
+`},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{Name: "remote", Enable: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]uint)
+	for _, tag := range []string{"local", "replica", "disabled", "unassigned"} {
+		inbound := model.Inbound{
+			Type: "vless", Tag: tag, Enable: tag != "disabled", EnableSet: true,
+			Addrs:   json.RawMessage(`[]`),
+			Options: json.RawMessage(`{}`),
+			OutJson: json.RawMessage(fmt.Sprintf(`{"type":"vless","tag":%q,"server":"%s.example.com","server_port":443}`, tag, tag)),
+		}
+		if tag == "replica" {
+			inbound.NodeId = &node.Id
+		}
+		if err := db.Create(&inbound).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids[tag] = inbound.Id
+	}
+
+	for i, tc := range []struct {
+		name  string
+		order []uint
+		want  []string
+	}{
+		{"local-first", []uint{ids["local"], ids["replica"]}, []string{"local", "replica", "outside"}},
+		{"node-first", []uint{ids["replica"], 9999, ids["disabled"], ids["local"], ids["replica"]}, []string{"replica", "local", "outside"}},
+	} {
+		order, err := json.Marshal(tc.order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uuid := fmt.Sprintf("aaaaaaaa-0000-4000-8000-%012d", i+1)
+		if err := db.Create(&model.Client{
+			Enable: true, Name: tc.name, Inbounds: order,
+			Config: json.RawMessage(fmt.Sprintf(`{"vless":{"uuid":%q}}`, uuid)),
+			Links:  json.RawMessage(`[{"type":"external","uri":"vless://bbbbbbbb-0000-4000-8000-000000000001@outside.example.com:443?security=tls#outside"}]`),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		clash, _, err := (&ClashService{}).GetClash(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Groups []struct {
+				Proxies []string `yaml:"proxies"`
+			} `yaml:"proxy-groups"`
+		}
+		if err := yaml.Unmarshal([]byte(*clash), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if want := append(tc.want, "DIRECT"); len(cfg.Groups) != 1 || !reflect.DeepEqual(cfg.Groups[0].Proxies, want) {
+			t.Errorf("%s: Clash groups = %v, want fallback with %v", tc.name, cfg.Groups, want)
+		}
+		if got := clashProxy(t, *clash, tc.want[0])["uuid"]; got != uuid {
+			t.Errorf("%s: first proxy uuid = %v, want %s", tc.name, got, uuid)
+		}
+		_, groups, _ := subJson(t, tc.name)
+		if got := groups["auto"].Members; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: JSON auto = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // A disabled replica can leave a client with no routes at all.
 // The config still has to import: urltest with an empty (or null) outbounds list
 // is rejected outright, which is worse than the duplicate this fix removed.
