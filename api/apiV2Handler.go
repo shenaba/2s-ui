@@ -95,6 +95,8 @@ func (a *APIv2Handler) postHandler(c *gin.Context) {
 		a.ApiService.CloseSessions(c, false)
 	case "clusterBans":
 		a.ApiService.ApplyClusterBans(c)
+	case "applyOutboundPolicy":
+		a.applyOutboundPolicy(c, username)
 	default:
 		jsonMsg(c, "failed", common.NewError("unknown action: ", action))
 	}
