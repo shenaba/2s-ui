@@ -11,6 +11,12 @@
     :outbound-tags="outboundTags"
     @close="bulkVisible = false"
   />
+  <ApplyOutboundModal
+    v-if="applyTarget"
+    :outbound="applyTarget"
+    :nodes="enabledNodes"
+    @close="applyTarget = undefined"
+  />
   <StatsModal
     :visible="stats.visible"
     :resource="stats.resource"
@@ -58,6 +64,14 @@
         <template #actions>
           <CardBtn icon="edit" :title="$t('actions.edit')" @click="openDrawer(item.id)" />
           <CardBtn
+            v-if="enabledNodes.length && (item.type === 'http' || item.type === 'socks')"
+            icon="server"
+            border
+            :title="$t('node.applyOutbound')"
+            :aria-label="$t('node.applyOutbound')"
+            @click="applyTarget = { id: item.id, tag: item.tag }"
+          />
+          <CardBtn
             icon="bolt"
             border
             :title="$t('ui.delay')"
@@ -85,6 +99,7 @@ import Data from '@/store/modules/data'
 import { outColor } from '@/plugins/colors'
 import { useDelayCheck } from '@/plugins/useDelayCheck'
 import { Outbound } from '@/types/outbounds'
+import type { Node } from '@/types/node'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import Chip from '@/components/ui/Chip.vue'
@@ -94,6 +109,7 @@ import EntityCard, { EntityRow } from '@/components/ui/EntityCard.vue'
 import UrlTestTarget from '@/components/UrlTestTarget.vue'
 import OutboundDrawer from '@/layouts/drawers/outbound/OutboundDrawer.vue'
 import BulkDrawer from '@/layouts/drawers/outbound/BulkDrawer.vue'
+import ApplyOutboundModal from '@/layouts/drawers/outbound/ApplyOutboundModal.vue'
 import StatsModal from '@/layouts/drawers/StatsModal.vue'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -136,6 +152,8 @@ const openDrawer = (id: number) => {
 }
 
 const bulkVisible = ref(false)
+const applyTarget = ref<Pick<Outbound, 'id' | 'tag'>>()
+const enabledNodes = computed<Node[]>(() => dataStore.nodes.filter(node => node.enable))
 
 const stats = ref({ visible: false, resource: 'outbound', tag: '' })
 const showStats = (tag: string) => {
