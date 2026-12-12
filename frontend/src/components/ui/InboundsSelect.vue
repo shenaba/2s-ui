@@ -39,6 +39,33 @@
       <div v-if="items.length === 0" class="ib-empty">{{ $t('ui.selectHint') }}</div>
     </div>
   </Pop>
+
+  <details v-if="selected.length > 1" class="ib-order">
+    <summary>{{ $t('ui.subscriptionOrder') }}</summary>
+    <p>{{ $t('ui.subscriptionOrderHint') }}</p>
+    <ol>
+      <li v-for="({ item }, index) in selected" :key="item.id">
+        <div class="ib-order-row">
+          <span class="ib-tag" :title="item.tag">{{ item.tag }}</span>
+          <span v-if="item.off" class="chip ib-off" :title="$t('in.offHint')">{{ $t('ui.off') }}</span>
+          <span v-if="item.node" class="ib-node" :title="item.node">{{ item.node }}</span>
+          <IconBtn
+            class="ib-up"
+            name="chevronDown"
+            :title="$t('ui.moveInboundUp', { tag: item.tag })"
+            :disabled="index === 0"
+            @click="move(index, -1)"
+          />
+          <IconBtn
+            name="chevronDown"
+            :title="$t('ui.moveInboundDown', { tag: item.tag })"
+            :disabled="index === selected.length - 1"
+            @click="move(index, 1)"
+          />
+        </div>
+      </li>
+    </ol>
+  </details>
 </template>
 
 <script lang="ts" setup>
@@ -46,6 +73,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Pop from './Pop.vue'
 import Ico from './Ico.vue'
+import IconBtn from './IconBtn.vue'
 import Check from './Check.vue'
 
 // off: the inbound is switched off -- still assignable, so the client is on it
@@ -72,17 +100,35 @@ const isSel = (id: number) => props.modelValue.includes(id)
 const toggle = (id: number) => {
   emit('update:modelValue', isSel(id)
     ? props.modelValue.filter((x) => x !== id)
-    : [...props.modelValue, id].sort())
+    : [...props.modelValue, id])
 }
 const selectAll = () => {
-  emit('update:modelValue', props.items.map((i) => i.id).sort())
+  emit('update:modelValue', [...new Set([...props.modelValue, ...props.items.map(i => i.id)])])
+}
+
+// Keep the original slots of assignments that aren't visible in this editor.
+const selected = computed(() => {
+  const byId = new Map(props.items.map(item => [item.id, item]))
+  return props.modelValue.flatMap((id, slot) => {
+    const item = byId.get(id)
+    return item ? [{ item, slot }] : []
+  })
+})
+const move = (index: number, step: -1 | 1) => {
+  const from = selected.value[index]
+  const to = selected.value[index + step]
+  if (!from || !to) return
+  const ids = [...props.modelValue]
+  ids[from.slot] = to.item.id
+  ids[to.slot] = from.item.id
+  emit('update:modelValue', ids)
 }
 
 // 触发器摘要：优先显示已选入站的 tag；拿不到 tag（如数据未加载）时回退为「已选 N 项」
 const summary = computed(() => {
   const n = props.modelValue.length
   if (n === 0) return t('ui.selectHint')
-  const tags = props.items.filter((i) => props.modelValue.includes(i.id)).map((i) => i.tag)
+  const tags = selected.value.map(({ item }) => item.tag)
   if (tags.length === 0) return t('ui.selected', { n })
   const extra = n - tags.length
   return extra > 0 ? `${tags.join(', ')} +${extra}` : tags.join(', ')
@@ -162,4 +208,13 @@ const summary = computed(() => {
 }
 .ib-off { flex: none; height: 18px; font-size: 10.5px; padding: 0 6px; }
 .ib-empty { padding: 16px; text-align: center; color: var(--text-3); font-size: 12.5px; }
+.ib-order { font-size: 12px; color: var(--text-2); }
+.ib-order summary { cursor: pointer; color: var(--brand); font-weight: 600; padding-block: 5px; }
+.ib-order p { margin: 4px 0 8px; }
+.ib-order ol { margin: 0; padding-inline-start: 28px; max-height: 260px; overflow: auto; }
+.ib-order-row { display: flex; align-items: center; gap: 6px; padding-block: 2px; }
+.ib-order-row .ib-tag { flex: 1; min-width: 0; color: var(--text); }
+.ib-order-row .ib-node { max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+.ib-order-row button:disabled { opacity: .35; cursor: default; }
+.ib-up { transform: rotate(180deg); }
 </style>
