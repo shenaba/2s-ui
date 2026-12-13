@@ -230,7 +230,6 @@ const saveChanges = async () => {
             c.inbounds.push(tg)
           }
         })
-        c.inbounds = c.inbounds.sort()
       })
       break
     case 'remove_inbounds':

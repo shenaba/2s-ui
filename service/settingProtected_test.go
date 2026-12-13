@@ -10,6 +10,36 @@ import (
 	"github.com/shenaba/2s-ui/database/model"
 )
 
+func TestResetSettingsKeepsClientPriority(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "priority.db")
+	if err := database.InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.CloseDBForTest() })
+	// A fresh install must mark the migration complete even with no clients.
+	const order = `[10,2,1]`
+	c := model.Client{Name: "chosen", Inbounds: []byte(order)}
+	if err := database.GetDB().Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&SettingService{}).ResetSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CloseDBForTest(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	var got model.Client
+	if err := database.GetDB().First(&got, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Inbounds) != order {
+		t.Errorf("settings reset changed priority to %s, want %s", got.Inbounds, order)
+	}
+}
+
 // The settings endpoint is a plain POST api/save with object "settings", open
 // to any authenticated caller and to every apiv2 token holder. It stripped
 // these keys on the way out but accepted them on the way in, so `secret` could

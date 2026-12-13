@@ -190,10 +190,11 @@ const addText = (fk: 'name' | 'desc') => {
 
 const toggleInbound = (id: number) => {
   const list = bulkData.value.clientInbounds
-  bulkData.value.clientInbounds = list.includes(id) ? list.filter((i) => i !== id) : [...list, id].sort()
+  bulkData.value.clientInbounds = list.includes(id) ? list.filter((i) => i !== id) : [...list, id]
 }
 const setAllInbounds = () => {
-  bulkData.value.clientInbounds = props.inboundTags.map((i) => i.value).sort()
+  const ids = props.inboundTags.map((i) => i.value)
+  bulkData.value.clientInbounds = [...new Set([...bulkData.value.clientInbounds, ...ids])]
 }
 
 const resetData = () => {
@@ -251,7 +252,7 @@ const saveChanges = async () => {
       enable: true,
       name: name,
       config: randomConfigs(name),
-      inbounds: bulkData.value.clientInbounds.length > 0 ? bulkData.value.clientInbounds.sort() : [],
+      inbounds: [...bulkData.value.clientInbounds],
       links: [],
       volume: bulkData.value.Volume * (1024 ** 3),
       limitIp: bulkData.value.limitIp > 0 ? Math.floor(bulkData.value.limitIp) : 0,

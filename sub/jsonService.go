@@ -148,7 +148,21 @@ func (j *JsonService) getData(subId string) (*model.Client, []*model.Inbound, er
 	if err != nil {
 		return nil, nil, err
 	}
-	return client, inbounds, nil
+
+	// SQL IN filters by membership only. Both subscription formats need the
+	// client's order, particularly when a Clash fallback group expands "all".
+	byID := make(map[uint]*model.Inbound, len(inbounds))
+	for _, inbound := range inbounds {
+		byID[inbound.Id] = inbound
+	}
+	ordered := inbounds[:0]
+	for _, id := range clientInbounds {
+		if inbound, ok := byID[id]; ok {
+			ordered = append(ordered, inbound)
+			delete(byID, id) // A repeated assignment still emits a single inbound.
+		}
+	}
+	return client, ordered, nil
 }
 
 // detourLink is an outbound that dials through another one of the same
