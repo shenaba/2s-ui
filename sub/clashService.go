@@ -264,7 +264,7 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 			// works on a TCP-only listener -- carrying UDP inside the TCP
 			// stream is the whole point -- so the network check below must not
 			// gate it.
-			if uot, ok := obMap["udp_over_tcp"].(bool); ok && uot {
+			if util.UDPOverTCPEnabled(obMap["udp_over_tcp"]) {
 				proxy["udp"] = true
 				proxy["udp-over-tcp"] = true
 			}

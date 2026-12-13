@@ -423,7 +423,7 @@ func shadowsocksLink(
 		if json.Unmarshal(raw, &outJson) == nil {
 			plugin, _ = outJson["plugin"].(string)
 			pluginOpts, _ = outJson["plugin_opts"].(string)
-			udpOverTCP, _ = outJson["udp_over_tcp"].(bool)
+			udpOverTCP = UDPOverTCPEnabled(outJson["udp_over_tcp"])
 		}
 	}
 

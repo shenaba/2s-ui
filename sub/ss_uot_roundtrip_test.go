@@ -19,6 +19,8 @@ func TestSSUoTRoundTrip(t *testing.T) {
 	}{
 		{"enabled", `{"udp_over_tcp":true}`, true},
 		{"disabled", `{"udp_over_tcp":false}`, false},
+		{"object enabled", `{"udp_over_tcp":{"enabled":true,"version":2}}`, true},
+		{"object disabled", `{"udp_over_tcp":{"enabled":false,"version":2}}`, false},
 		{"unset", `{}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,5 +67,27 @@ func TestSSUoTRoundTrip(t *testing.T) {
 				t.Fatalf("udp-over-tcp = %v, udp = %v", proxy["udp-over-tcp"], proxy["udp"])
 			}
 		})
+	}
+}
+
+func TestClashSSUoTObject(t *testing.T) {
+	openClashTestSettings(t)
+	for _, enabled := range []bool{true, false} {
+		outbounds := []map[string]interface{}{{
+			"type": "shadowsocks", "tag": "test-ss", "server": "node.example", "server_port": 8443,
+			"method": "aes-128-gcm", "password": "test",
+			"udp_over_tcp": map[string]interface{}{"enabled": enabled, "version": 2},
+		}}
+		result, err := (&ClashService{}).ConvertToClashMeta(&outbounds, "mode: rule\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := clashProxy(t, result, "test-ss")
+		for _, key := range []string{"udp", "udp-over-tcp"} {
+			value, present := proxy[key]
+			if present != enabled || (enabled && value != true) {
+				t.Errorf("enabled=%v: %s = %v (present=%v)", enabled, key, value, present)
+			}
+		}
 	}
 }
