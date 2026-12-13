@@ -38,12 +38,21 @@ func (s *NodeSyncService) ApplyOutboundToNode(nodeID, outboundID uint, includeRu
 	if err != nil {
 		// nodePost includes remote error text. Only relay our known errors
 		// since the remote could have echoed back part of the request.
-		for _, known := range []error{errPolicyTarget, errPolicyRules, errPolicyUsers, errPolicyTLS, errPolicyData, errPolicyConfig, errPolicySave} {
-			if strings.TrimSpace(err.Error()) == known.Error() {
+		// Older apiv2 handlers use "failed: unknown action" with variable
+		// whitespace. A 404 can also indicate an incorrect panel path.
+		message := strings.Join(strings.Fields(err.Error()), " ")
+		switch message {
+		case "failed: unknown action: applyOutboundPolicy", "unknown action: applyOutboundPolicy":
+			return false, errors.New("this node does not support outbound policies. Upgrade the node panel to match the master")
+		case "HTTP 404 from node panel":
+			return false, errors.New("outbound policy API not found. Check the node panel path and upgrade both panels")
+		}
+		for _, known := range []error{errPolicyTarget, errPolicyRules, errPolicyUsers, errPolicyTLS, errPolicyData, errPolicyConfig, errPolicySave, errPolicyCredentials} {
+			if message == known.Error() {
 				return false, known
 			}
 		}
-		return false, errors.New("node rejected the policy or could not be reached; check its version, TLS and API token")
+		return false, errors.New("node rejected the policy or could not be reached. Check TLS, the API token and that both panels support outbound policies")
 	}
 	var result struct {
 		Changed *bool `json:"changed"`

@@ -18,13 +18,14 @@ import (
 )
 
 var (
-	errPolicyTarget = errors.New("no matching outbound tag and type")
-	errPolicyTLS    = errors.New("only basic, verified HTTP TLS is supported; active TLS cannot be disabled")
-	errPolicyRules  = errors.New("expected one contiguous block of portable authenticated destination rules for this outbound")
-	errPolicyUsers  = errors.New("source and target routing rules cover different authenticated users")
-	errPolicyData   = errors.New("invalid outbound policy")
-	errPolicyConfig = errors.New("node configuration could not be validated")
-	errPolicySave   = errors.New("node could not save outbound policy")
+	errPolicyTarget      = errors.New("no matching outbound tag and type")
+	errPolicyCredentials = errors.New("supply credentials on the master or edit the node first to avoid clearing or forwarding its credentials to a different endpoint")
+	errPolicyTLS         = errors.New("only basic, verified HTTP TLS is supported; active TLS cannot be disabled")
+	errPolicyRules       = errors.New("expected one contiguous block of portable authenticated destination rules for this outbound")
+	errPolicyUsers       = errors.New("source and target routing rules cover different authenticated users")
+	errPolicyData        = errors.New("invalid outbound policy")
+	errPolicyConfig      = errors.New("node configuration could not be validated")
+	errPolicySave        = errors.New("node could not save outbound policy")
 )
 
 // OutboundPolicy carries only the connection fields shared by HTTP and SOCKS.
@@ -269,7 +270,7 @@ func (s *ConfigService) OutboundPolicyForNode(id uint, includeRules bool) (Outbo
 // potentially containing credentials) out of responses to either caller.
 func policyError(err error) error {
 	switch err {
-	case errPolicyTarget, errPolicyRules, errPolicyUsers, errPolicyConfig, errPolicyData, errPolicyTLS:
+	case errPolicyTarget, errPolicyRules, errPolicyUsers, errPolicyConfig, errPolicyData, errPolicyTLS, errPolicyCredentials:
 		return err
 	default:
 		return errPolicySave
@@ -289,18 +290,34 @@ func (p OutboundPolicy) connectionOptions(old json.RawMessage) ([]byte, bool, er
 	if err != nil || (wasTLS && !enabled) {
 		return nil, false, errPolicyTLS
 	}
+	// Empty credentials are useful for a shared template with per-node auth.
+	// Never move a node's credentials to a different server, mix two pairs
+	// or silently erase a saved field when only half a pair was supplied.
+	var current OutboundPolicy
+	if json.Unmarshal(old, &current) != nil {
+		return nil, false, errPolicyConfig
+	}
+	if p.Username == "" && p.Password == "" {
+		if (current.Username != "" || current.Password != "") &&
+			(p.Server != current.Server || p.ServerPort != current.ServerPort) {
+			return nil, false, errPolicyCredentials
+		}
+	} else {
+		if (p.Username == "" && current.Username != "") || (p.Password == "" && current.Password != "") {
+			return nil, false, errPolicyCredentials
+		}
+		if p.Username != "" {
+			opts["username"] = mustJSON(p.Username)
+		}
+		if p.Password != "" {
+			opts["password"] = mustJSON(p.Password)
+		}
+	}
 	if enabled {
 		opts["tls"] = p.TLS
 	}
 	opts["server"] = mustJSON(p.Server)
 	opts["server_port"] = mustJSON(p.ServerPort)
-	for key, value := range map[string]string{"username": p.Username, "password": p.Password} {
-		if value == "" {
-			delete(opts, key)
-		} else {
-			opts[key] = mustJSON(value)
-		}
-	}
 	if jsonEqual(opts, old) {
 		return old, false, nil
 	}

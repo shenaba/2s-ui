@@ -161,13 +161,45 @@ func TestOutboundPolicyDoesNotMoveRulesAcrossOtherActions(t *testing.T) {
 	}
 }
 
+func TestOutboundPolicyProtectsNodeCredentials(t *testing.T) {
+	svc, out := policyPanel(t)
+	p, err := svc.OutboundPolicyForNode(out.Id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Username, p.Password = "", ""
+	p.Rules = []json.RawMessage{json.RawMessage(`{"outbound":"web","auth_user":"client","domain":"new.example"}`)}
+	for name, edit := range map[string]func(*OutboundPolicy){
+		"new server":    func(q *OutboundPolicy) { q.Server = "other.example" },
+		"new port":      func(q *OutboundPolicy) { q.ServerPort++ },
+		"username only": func(q *OutboundPolicy) { q.Username = "updated" },
+		"password only": func(q *OutboundPolicy) { q.Password = "updated" },
+	} {
+		q := p
+		edit(&q)
+		if changed, err := svc.ApplyOutboundPolicy(q, "operator"); changed || err != errPolicyCredentials {
+			t.Errorf("%s: changed=%v err=%v", name, changed, err)
+		}
+	}
+	if stored, err := svc.SettingService.GetConfig(); err != nil || !jsonEqual([]byte(stored), json.RawMessage(policyConfig)) {
+		t.Fatal("refused credential change updated the rules")
+	}
+	// A routing-only change can keep the credentials for the same upstream.
+	if changed, err := svc.ApplyOutboundPolicy(p, "operator"); !changed || err != nil {
+		t.Fatalf("routing update: changed=%v err=%v", changed, err)
+	}
+	if err := database.GetDB().First(&out, out.Id).Error; err != nil || !jsonEqual(out.Options, json.RawMessage(policyOptions)) {
+		t.Fatal("blank master credentials changed local credentials")
+	}
+}
+
 func TestOutboundPolicyWithoutRules(t *testing.T) {
 	svc, out := policyPanel(t)
 	p := OutboundPolicy{Tag: out.Tag, Type: "socks", Server: "proxy.example", ServerPort: 1080}
 	if changed, err := svc.ApplyOutboundPolicy(p, "operator"); changed || err != errPolicyTarget {
 		t.Fatalf("type mismatch: changed=%v err=%v", changed, err)
 	}
-	socks := model.Outbound{Type: "socks", Tag: "socks", Options: json.RawMessage(`{"server":"old.example","server_port":1080,"version":"5","password":"stale"}`)}
+	socks := model.Outbound{Type: "socks", Tag: "socks", Options: json.RawMessage(`{"server":"old.example","server_port":1080,"version":"5","udp_over_tcp":true}`)}
 	if err := database.GetDB().Create(&socks).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +210,8 @@ func TestOutboundPolicyWithoutRules(t *testing.T) {
 	if err := database.GetDB().First(&socks, socks.Id).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !jsonEqual(socks.Options, json.RawMessage(`{"version":"5","server":"proxy.example","server_port":1080}`)) {
-		t.Fatal("expected local SOCKS version and cleared credentials")
+	if !jsonEqual(socks.Options, json.RawMessage(`{"version":"5","server":"proxy.example","server_port":1080,"udp_over_tcp":true}`)) {
+		t.Fatal("expected local SOCKS version and UDP over TCP settings")
 	}
 	stored, err := svc.SettingService.GetConfig()
 	if err != nil || !jsonEqual([]byte(stored), json.RawMessage(policyConfig)) {

@@ -39,6 +39,11 @@ func TestApplyOutboundToNode(t *testing.T) {
 			fmt.Fprintf(w, `{"success":false,"msg":%q}`, errPolicyTarget.Error())
 		case 4:
 			fmt.Fprint(w, `{"success":true,"obj":{}}`)
+		case 5:
+			// The old apiv2 handler builds this with common.NewError.
+			fmt.Fprint(w, `{"success":false,"msg":"failed: unknown action:  applyOutboundPolicy\n"}`)
+		case 6:
+			http.NotFound(w, r)
 		default:
 			http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
 		}
@@ -56,10 +61,12 @@ func TestApplyOutboundToNode(t *testing.T) {
 	if changed, err := svc.ApplyOutboundToNode(node.Id, out.Id, true); err != nil || !changed {
 		t.Fatalf("apply: changed=%v err=%v", changed, err)
 	}
-	for _, failure := range []string{"echoed secret", "known error", "missing result", "redirect"} {
+	for _, failure := range []string{"echoed secret", "known error", "missing result", "old node", "missing API", "redirect"} {
 		changed, err := svc.ApplyOutboundToNode(node.Id, out.Id, false)
 		if changed || err == nil || strings.Contains(err.Error(), "secret") || (failure == "known error" && err != errPolicyTarget) {
 			t.Errorf("%s: changed=%v err=%v", failure, changed, err)
+		} else if (failure == "old node" || failure == "missing API") && !strings.Contains(strings.ToLower(err.Error()), "upgrade") {
+			t.Errorf("%s: missing upgrade guidance: %v", failure, err)
 		}
 	}
 	for _, update := range []map[string]any{
@@ -76,7 +83,7 @@ func TestApplyOutboundToNode(t *testing.T) {
 			t.Errorf("accepted invalid node settings %v", update)
 		}
 	}
-	if calls.Load() != 5 {
+	if calls.Load() != 7 {
 		t.Errorf("unexpected number of node requests: %d", calls.Load())
 	}
 }
