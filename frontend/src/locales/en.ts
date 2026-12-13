@@ -188,7 +188,12 @@ export default {
   },
   node: {
     applyOutbound: "Apply to nodes",
-    applyOutboundHint: "Copy the server, port, credentials and basic HTTP TLS settings of “{tag}” to existing outbounds with the same tag and type. Running cores restart on changes.",
+    applyOutboundHint: "Copy the server, port and basic HTTP TLS settings of “{tag}” to existing outbounds with the same tag and type.",
+    outboundCredentialsHint: "Leave the username and password blank on the master to keep the node’s credentials for the same server and port. Set both fields to replace them.",
+    outboundLocalHint: "Each node keeps its HTTP path and headers, SOCKS version and UDP over TCP settings.",
+    outboundVersionHint: "Upgrade the master and each target node to a version that supports this operation.",
+    outboundRestartWarning: "When settings change, the node requests a restart of its running core. Active connections may drop.",
+    waitingToApply: "Waiting {seconds} s before applying…",
     includeOutboundRules: "Also replace this outbound’s destination rules for the same authenticated users",
     verifiedHttpsRequired: "Requires HTTPS with certificate verification",
     applyingOutbound: "Applying…",

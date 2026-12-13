@@ -186,7 +186,12 @@ export default {
   },
   node: {
     applyOutbound: "Áp dụng cho các nút",
-    applyOutboundHint: "Sao chép máy chủ, cổng, thông tin đăng nhập và cấu hình TLS cơ bản của HTTP từ “{tag}” sang các kết nối ra có cùng thẻ và loại trên các nút đã chọn. Lõi đang chạy sẽ khởi động lại nếu có thay đổi.",
+    applyOutboundHint: "Sao chép máy chủ, cổng và cấu hình TLS cơ bản của HTTP từ “{tag}” sang các kết nối ra hiện có cùng thẻ và loại.",
+    outboundCredentialsHint: "Nếu máy chủ và cổng không đổi, hãy để trống cả hai trường để giữ thông tin đăng nhập của nút. Để thay thế, hãy nhập cả tên đăng nhập và mật khẩu.",
+    outboundLocalHint: "Mỗi nút giữ đường dẫn và tiêu đề HTTP, phiên bản SOCKS và cấu hình UDP over TCP của mình.",
+    outboundVersionHint: "Hãy nâng cấp bảng điều khiển chính và các nút đích lên phiên bản hỗ trợ tính năng này.",
+    outboundRestartWarning: "Khi lưu thay đổi, hệ thống sẽ yêu cầu khởi động lại lõi đang chạy. Các kết nối hiện tại có thể bị ngắt.",
+    waitingToApply: "Chờ {seconds} giây trước khi áp dụng…",
     includeOutboundRules: "Thay cả các quy tắc định tuyến theo đích của kết nối ra này cho cùng nhóm người dùng đã xác thực",
     verifiedHttpsRequired: "Yêu cầu HTTPS có xác minh chứng chỉ",
     applyingOutbound: "Đang áp dụng…",

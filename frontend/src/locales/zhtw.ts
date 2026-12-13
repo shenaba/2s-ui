@@ -186,7 +186,12 @@ export default {
   },
   node: {
     applyOutbound: "套用至節點",
-    applyOutboundHint: "將「{tag}」的伺服器位址、連接埠、帳號密碼和 HTTP 基本 TLS 設定複製到所選節點上同標籤、同類型的現有出站。設定變更時，節點上執行中的核心將重新啟動。",
+    applyOutboundHint: "將「{tag}」的伺服器位址、連接埠和 HTTP 基本 TLS 設定複製到同標籤、同類型的現有出站。",
+    outboundCredentialsHint: "伺服器位址和連接埠不變時，主控端的帳號和密碼皆留空即可保留節點原有的登入資訊。如需替換，請同時填寫兩項。",
+    outboundLocalHint: "各節點保留自己的 HTTP 路徑、請求標頭、SOCKS 版本和 UDP over TCP 設定。",
+    outboundVersionHint: "主控端和目標節點都需升級至支援此功能的版本。",
+    outboundRestartWarning: "儲存變更後會要求重新啟動執行中的核心，現有連線可能中斷。",
+    waitingToApply: "等待 {seconds} 秒後套用…",
     includeOutboundRules: "同時取代此出站中針對相同驗證使用者的目的地路由規則",
     verifiedHttpsRequired: "需使用已驗證憑證的 HTTPS 連線",
     applyingOutbound: "正在套用…",

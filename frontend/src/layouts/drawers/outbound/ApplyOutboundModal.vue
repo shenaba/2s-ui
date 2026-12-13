@@ -1,7 +1,13 @@
 <template>
-  <Modal :open="true" :title="$t('node.applyOutbound')" :width="480" @close="close">
+  <Modal :open="true" :title="$t('node.applyOutbound')" :width="540" @close="close">
     <div class="apply-body">
       <p>{{ $t('node.applyOutboundHint', { tag: outbound.tag }) }}</p>
+      <ul>
+        <li>{{ $t('node.outboundCredentialsHint') }}</li>
+        <li>{{ $t('node.outboundLocalHint') }}</li>
+        <li>{{ $t('node.outboundVersionHint') }}</li>
+      </ul>
+      <p class="restart-warning">{{ $t('node.outboundRestartWarning') }}</p>
       <label class="choice">
         <input v-model="includeRules" type="checkbox" :disabled="started" />
         {{ $t('node.includeOutboundRules') }}
@@ -36,7 +42,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HttpUtils from '@/plugins/httputil'
 import type { Node } from '@/types/node'
@@ -60,6 +66,10 @@ const canApply = (node: Node) =>
 const pending = computed(() => props.nodes.filter(node =>
   canApply(node) && selected.value.includes(node.id) && (!started.value || results.value[node.id]?.failed)))
 
+const staggerSeconds = 3
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
+
 const close = () => {
   if (!busy.value) emit('close')
 }
@@ -70,11 +80,18 @@ const apply = async () => {
   busy.value = true
   started.value = true
   try {
-    for (const { id } of targets) {
+    for (const [index, { id }] of targets.entries()) {
+      if (index > 0) {
+        // A node can acknowledge its save before its core finishes restarting.
+        results.value[id] = { message: t('node.waitingToApply', { seconds: staggerSeconds }) }
+        await new Promise(resolve => setTimeout(resolve, staggerSeconds * 1000))
+        if (unmounted) break
+      }
       results.value[id] = { message: t('node.applyingOutbound') }
       const msg = await HttpUtils.post('api/applyOutboundToNode', {
         nodeId: id, outboundId: props.outbound.id, includeRules: String(includeRules.value),
       }, { timeout: 30000 })
+      if (unmounted) break
       if (msg.success && typeof msg.obj?.changed === 'boolean') {
         results.value[id] = { message: t(msg.obj.changed ? 'node.appliedOutbound' : 'node.outboundUpToDate') }
       } else {
@@ -88,8 +105,15 @@ const apply = async () => {
 </script>
 
 <style scoped>
-.apply-body { display: grid; gap: 16px; padding: 16px 18px; font-size: 13px; overflow-wrap: anywhere; }
-.apply-body p { margin: 0; color: var(--text-2); }
+.apply-body { display: grid; gap: 12px; padding: 16px 18px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.apply-body p, .apply-body ul { margin: 0; color: var(--text-2); }
+.apply-body ul { padding-inline-start: 18px; }
+.apply-body li + li { margin-top: 4px; }
+.apply-body .restart-warning {
+  padding: 8px 12px; color: var(--text); border-radius: 8px;
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent);
+}
 .apply-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .apply-body legend { font-weight: 600; padding: 0; }
 .choice { display: flex; align-items: baseline; gap: 9px; }
