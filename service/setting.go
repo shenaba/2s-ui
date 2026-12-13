@@ -71,6 +71,8 @@ var protectedSettings = map[string]bool{
 	"globalResetArmed":     true,
 	"migratedReplicaLinks": true,
 	"migratedRealityMLKEM": true,
+	// Honor a client's chosen priority on subsequent starts.
+	database.MigratedClientOrderKey: true,
 	// Not seeded with the others, but GetAllSetting reads the whole table, so
 	// the row reaches the settings form as soon as the switch has been used
 	// once -- and the form posts back what it was given. maintenance has an
@@ -266,7 +268,9 @@ func hasKey(key string) string {
 
 func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
-	return db.Where("1 = 1").Delete(model.Setting{}).Error
+	// Clients survive a settings reset. Re-running their one-time sort on
+	// the next start would discard every priority set since the upgrade.
+	return db.Where("key <> ?", database.MigratedClientOrderKey).Delete(model.Setting{}).Error
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {
