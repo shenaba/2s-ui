@@ -19,3 +19,12 @@ func ShadowsocksClientConfigKey(method string) string {
 	}
 	return "shadowsocks"
 }
+
+// UDPOverTCPEnabled reads sing-box's boolean shorthand or the panel's
+// {enabled, version} options object.
+func UDPOverTCPEnabled(value interface{}) bool {
+	if options, ok := value.(map[string]interface{}); ok {
+		return AsBool(options["enabled"])
+	}
+	return AsBool(value)
+}
