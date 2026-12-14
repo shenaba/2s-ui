@@ -728,6 +728,10 @@ func parseNaiveLink(u *url.URL, i int) (*map[string]interface{}, string, error) 
 	if u.Scheme == "naive+quic" {
 		naive["quic"] = true
 	}
+	// What naiveLink writes for an inbound whose client side has it on.
+	if query.Get("uot") == "1" {
+		naive["udp_over_tcp"] = true
+	}
 
 	return &naive, tag, nil
 }

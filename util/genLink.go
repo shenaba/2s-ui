@@ -463,6 +463,7 @@ func naiveLink(
 
 	password, _ := userConfig["password"].(string)
 	username, _ := userConfig["username"].(string)
+	udpOverTCP := naiveUDPOverTCP(inbound)
 
 	baseUri := "http2://"
 	var links []string
@@ -470,6 +471,12 @@ func naiveLink(
 	for _, addr := range addrs {
 		var params []LinkParam
 		params = append(params, LinkParam{"padding", "1"})
+		// The client side's UDP over TCP lives in out_json, where the inbound
+		// form writes it. Without it in the link an imported node sends UDP
+		// as naive cannot carry it, and the client's DNS and QUIC go nowhere.
+		if udpOverTCP {
+			params = append(params, LinkParam{"uot", "1"})
+		}
 		if tls, ok := addr["tls"].(map[string]interface{}); ok {
 			if sni := TlsServerName(tls); sni != "" {
 				params = append(params, LinkParam{"peer", sni})
@@ -523,6 +530,20 @@ func naiveLink(
 		}
 	}
 	return links
+}
+
+// naiveUDPOverTCP reads the client side's udp_over_tcp from out_json, in either
+// of the shapes sing-box takes (a bool, or an object with enabled).
+func naiveUDPOverTCP(inbound map[string]interface{}) bool {
+	raw, ok := inbound["out_json"].(json.RawMessage)
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	var outJson map[string]interface{}
+	if json.Unmarshal(raw, &outJson) != nil {
+		return false
+	}
+	return UDPOverTCPEnabled(outJson["udp_over_tcp"])
 }
 
 func hysteriaLink(
