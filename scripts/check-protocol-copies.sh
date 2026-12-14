@@ -313,7 +313,7 @@ fi
 quic_sha256() {
   case "$1" in
     quic.go) echo 4fac91cdfc7d5c3b5b460095912f66f9a35e7e5a3d6bf338b911fe3f4f5e06ac ;;
-    hysteria/service.go) echo bcb9fe10d2fb6f4af48432d37e29705d9d7c3d2225c4adccf10311b5b5434498 ;;
+    hysteria/service.go) echo bb8cb21a78be6a0cbae00d32dadca1e0a291e99b1a8e909914daae34bb0bb32c ;;
     hysteria2/service.go) echo 8a8720cd5dbd4c58f6372b6b103d38575150a831c3d724b5a0ff3640d6a98b14 ;;
     tuic/service.go) echo 57854baf634ac006bb1af58571d2d50c30c07ecac0659c86eacfa1da99ed1b5a ;;
   esac
@@ -371,7 +371,7 @@ check_reality_file() {
 }
 echo "checking the Reality server the ML-KEM default relies on"
 check_reality_file "sing-box common/tls/reality_server.go" "$MODDIR/common/tls/reality_server.go" \
-  c0a09a064f2898fb8a796a906bf79cdc4cbb3e4dd8165900ac95cf6f1eb36a47
+  b24a3c4316a8cc367b79a5e10d713e26194ee34af099c2c7a16b099d19b20383
 check_reality_file "metacubex/utls reality.go" "$UTLS_MODDIR/reality.go" \
   2e9aa5d2c384798b06ba72551d7c8b3205edd156141fe31e31166e2b26dcc433
 if [ "$reality_status" -ne 0 ]; then
