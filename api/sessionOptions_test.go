@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"path/filepath"
 	"testing"
 
@@ -81,50 +80,9 @@ func TestRequestIsHTTPSWithoutAForwardedScheme(t *testing.T) {
 	}
 }
 
-func TestForwardedSchemeTrusted(t *testing.T) {
-	named := []netip.Prefix{netip.MustParsePrefix("10.1.2.0/24")}
-	tests := []struct {
-		name       string
-		remoteAddr string
-		trusted    []netip.Prefix
-		want       bool
-	}{
-		// A proxy on the same host is believed without being named.
-		{"loopback proxy", "127.0.0.1:40000", nil, true},
-		{"ipv6 loopback proxy", "[::1]:40000", nil, true},
-		{"v4-mapped loopback", "[::ffff:127.0.0.1]:40000", nil, true},
-
-		// A proxy elsewhere only once it is named, in webTrustedProxies or as
-		// the generated nginx's peer.
-		{"named private proxy", "10.1.2.3:40000", named, true},
-		{"v4-mapped named proxy", "[::ffff:10.1.2.3]:40000", named, true},
-
-		// Any private or link-local peer used to be believed: anyone on the
-		// LAN, the VPC or a container network could then mark the cookie
-		// Secure on an HTTP-only panel.
-		{"unnamed private peer", "10.9.9.9:40000", named, false},
-		{"private peer, nothing named", "192.168.1.5:40000", nil, false},
-		{"link-local peer", "[fe80::1]:40000", nil, false},
-
-		// A client on the internet setting this header on an HTTP-only panel
-		// would otherwise make the browser refuse to send the cookie back,
-		// locking the operator out of their own panel.
-		{"a public peer", "203.0.113.9:40000", named, false},
-		{"unparsable peer", "not-an-address", nil, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := forwardedSchemeTrusted(tt.remoteAddr, tt.trusted); got != tt.want {
-				t.Errorf("forwardedSchemeTrusted(%q) = %v, want %v", tt.remoteAddr, got, tt.want)
-			}
-		})
-	}
-}
-
-// requestIsHTTPS reads the same trust as getRemoteIp: a proxy named in
-// webTrustedProxies counts for the scheme, and the generated nginx's own peer
-// counts while webNginx is set.
-func TestRequestIsHTTPSReadsTheTrustedProxies(t *testing.T) {
+// A loopback, private or link-local peer is believed without being named; a
+// public one only once the panel believes it for X-Forwarded-For.
+func TestRequestIsHTTPSTrustsPrivatePeersAndNamedProxies(t *testing.T) {
 	logger.InitLogger(logging.ERROR)
 	if err := database.InitDB(filepath.Join(t.TempDir(), "proto.db")); err != nil {
 		t.Fatalf("init db: %v", err)
@@ -141,19 +99,45 @@ func TestRequestIsHTTPSReadsTheTrustedProxies(t *testing.T) {
 		}
 	}
 
-	if requestIsHTTPSFor(t, "10.1.2.3:40000", false, "https") {
-		t.Fatal("an unnamed private peer was believed")
+	unnamed := []struct {
+		name       string
+		remoteAddr string
+		want       bool
+	}{
+		{"loopback proxy", "127.0.0.1:40000", true},
+		{"ipv6 loopback proxy", "[::1]:40000", true},
+		{"v4-mapped loopback", "[::ffff:127.0.0.1]:40000", true},
+		// Under the shipped docker-compose a host nginx reaches the container
+		// from the bridge gateway. Dropping it took Secure off the cookie, which
+		// the browser then sends in clear to the published HTTP port.
+		{"docker bridge gateway", "172.17.0.1:40000", true},
+		{"private proxy", "10.1.2.3:40000", true},
+		{"link-local proxy", "[fe80::1]:40000", true},
+		// A client on the internet setting this header on an HTTP-only panel
+		// would otherwise make the browser refuse to send the cookie back.
+		{"a public peer", "203.0.113.9:40000", false},
+		{"unparsable peer", "not-an-address", false},
 	}
-	set("webTrustedProxies", "10.1.2.0/24")
-	if !requestIsHTTPSFor(t, "10.1.2.3:40000", false, "https") {
-		t.Error("a peer named in webTrustedProxies was not believed")
+	for _, tt := range unnamed {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := requestIsHTTPSFor(t, tt.remoteAddr, false, "https"); got != tt.want {
+				t.Errorf("requestIsHTTPS = %v, want %v", got, tt.want)
+			}
+		})
 	}
-	if requestIsHTTPSFor(t, "10.0.0.5:40000", false, "https") {
-		t.Fatal("the generated nginx's peer was believed with webNginx off")
+
+	// A public proxy counts once it is named in webTrustedProxies...
+	set("webTrustedProxies", "198.51.100.0/24")
+	if !requestIsHTTPSFor(t, "198.51.100.7:40000", false, "https") {
+		t.Error("a proxy named in webTrustedProxies was not believed")
 	}
+	if requestIsHTTPSFor(t, "203.0.113.9:40000", false, "https") {
+		t.Error("an unnamed public peer was believed")
+	}
+	// ...or is the address the generated nginx dials the panel from.
 	set("webNginx", "true")
-	set("webListen", "10.0.0.5")
-	if !requestIsHTTPSFor(t, "10.0.0.5:40000", false, "https") {
+	set("webListen", "203.0.113.9")
+	if !requestIsHTTPSFor(t, "203.0.113.9:40000", false, "https") {
 		t.Error("the generated nginx's peer was not believed with webNginx on")
 	}
 }

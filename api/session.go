@@ -71,13 +71,18 @@ func BaseSessionOptions(maxAgeMinutes int) sessions.Options {
 // could set the header and make the browser refuse to send the cookie back,
 // locking the operator out of their own panel.
 //
-// That peer is one getRemoteIp would believe (trustedProxyPeers), or loopback.
-// It used to be any private or link-local address, which believed the header
-// from every host on the LAN, the VPC or a container network while
-// getRemoteIp had long stopped believing their X-Forwarded-For. Loopback stays
-// trusted without being named: a proxy on the same host (Caddy, a hand-written
-// nginx) would otherwise lose the Secure flag until the operator listed
-// 127.0.0.1, and a peer there is already on the panel's own machine.
+// A plausible proxy is any loopback, private or link-local peer, or one the
+// panel believes for X-Forwarded-For (trustedProxyPeers: webTrustedProxies,
+// and the generated nginx's peer), so a proxy on a public address counts once
+// it is named.
+//
+// The private ranges are deliberately not narrowed to the named proxies, as
+// getRemoteIp's are. A forged X-Forwarded-For buys a fresh login-limiter
+// identity; a forged X-Forwarded-Proto only marks the forger's own cookie
+// Secure. Narrowing them would instead drop the flag where a proxy arrives
+// from an address nobody names -- under the shipped docker-compose, a host
+// nginx reaches the container from the bridge gateway (172.x) -- and a cookie
+// without Secure is sent in clear to the same host's published HTTP port.
 func requestIsHTTPS(c *gin.Context) bool {
 	if c.Request.TLS != nil {
 		return true
@@ -85,22 +90,32 @@ func requestIsHTTPS(c *gin.Context) bool {
 	if !strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
 		return false
 	}
-	return forwardedSchemeTrusted(c.Request.RemoteAddr, trustedProxyPeers())
+	peer, ok := remotePeer(c.Request.RemoteAddr)
+	if !ok {
+		return false
+	}
+	if privatePeer(peer) {
+		return true
+	}
+	return addressInPrefixes(peer, trustedProxyPeers())
 }
 
-// forwardedSchemeTrusted is requestIsHTTPS's peer check, apart from the
-// settings it reads.
-func forwardedSchemeTrusted(remoteAddr string, trusted []netip.Prefix) bool {
+// remotePeer is the socket peer's address, v4-mapped addresses unmapped.
+func remotePeer(remoteAddr string) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		host = strings.Trim(remoteAddr, "[]")
 	}
 	peer, err := netip.ParseAddr(host)
 	if err != nil {
-		return false
+		return netip.Addr{}, false
 	}
-	peer = peer.Unmap()
-	return peer.IsLoopback() || addressInPrefixes(peer, trusted)
+	return peer.Unmap(), true
+}
+
+// privatePeer reports a peer requestIsHTTPS believes without it being named.
+func privatePeer(peer netip.Addr) bool {
+	return peer.IsLoopback() || peer.IsPrivate() || peer.IsLinkLocalUnicast()
 }
 
 func sessionOptions(c *gin.Context, maxAgeMinutes int) sessions.Options {
