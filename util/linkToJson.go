@@ -398,6 +398,48 @@ const (
 	Hysteria2ObfsGecko      = "gecko"
 )
 
+// Gecko's padding range as sing-quic bounds it: an unset size takes its
+// default, and the pair must then satisfy 0 < min <= max <= 2048.
+const (
+	geckoDefaultMinPacketSize = 512
+	geckoDefaultMaxPacketSize = 1200
+	geckoMaxOnWireSize        = 2048
+)
+
+// geckoPacketSizes copies a link's gecko padding range into obfs, the way
+// sing-box and mihomo name it. The sizes only shape what this side sends, so
+// a client without them still connects, padding to its core's default range.
+// That is also what a range sing-quic would refuse falls back to: both sizes
+// are left out rather than failing the outbound, which would take the
+// subscriber's whole config with it.
+func geckoPacketSizes(query url.Values, obfs map[string]interface{}) {
+	read := func(key string, fallback int) (size int, set bool, ok bool) {
+		raw := query.Get(key)
+		if raw == "" {
+			return fallback, false, true
+		}
+		size, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, false, false
+		}
+		if size == 0 {
+			return fallback, false, true
+		}
+		return size, true, true
+	}
+	minSize, minSet, minOk := read("obfs-min-packet-size", geckoDefaultMinPacketSize)
+	maxSize, maxSet, maxOk := read("obfs-max-packet-size", geckoDefaultMaxPacketSize)
+	if !minOk || !maxOk || minSize <= 0 || minSize > maxSize || maxSize > geckoMaxOnWireSize {
+		return
+	}
+	if minSet {
+		obfs["min_packet_size"] = minSize
+	}
+	if maxSet {
+		obfs["max_packet_size"] = maxSize
+	}
+}
+
 func hy2(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	query, _ := url.ParseQuery(u.RawQuery)
 	host, portStr, _ := net.SplitHostPort(u.Host)
@@ -434,23 +476,29 @@ func hy2(u *url.URL, i int) (*map[string]interface{}, string, error) {
 	if up > 0 {
 		hy2["up_mbps"] = up
 	}
-	// Both types sing-box knows. The URI scheme carries no packet sizes for
-	// gecko, and none are needed: they only shape what this side sends, and a
-	// client without them pads to its core's own default range.
-	//
-	// Only with a password, though. sing-box and mihomo both refuse an obfs
-	// that has none, and a refused outbound takes the subscriber's whole
-	// config with it, where an outbound with no obfs is one node that does
-	// not connect.
+	// Both types sing-box knows. Only with a password, though: sing-box and
+	// mihomo both refuse an obfs that has none, and a refused outbound takes
+	// the subscriber's whole config with it, where an outbound with no obfs
+	// is one node that does not connect.
 	obfsPassword := query.Get("obfs-password")
 	switch obfs {
 	case Hysteria2ObfsSalamander, Hysteria2ObfsGecko:
 		if obfsPassword != "" {
-			hy2["obfs"] = map[string]interface{}{
+			settings := map[string]interface{}{
 				"type":     obfs,
 				"password": obfsPassword,
 			}
+			if obfs == Hysteria2ObfsGecko {
+				geckoPacketSizes(query, settings)
+			}
+			hy2["obfs"] = settings
 		}
+	}
+	// A provider's link may name its congestion profile. Only the names
+	// sing-box takes: it refuses any other, and with it the whole config.
+	switch profile := query.Get("bbr-profile"); profile {
+	case "standard", "conservative", "aggressive":
+		hy2["bbr_profile"] = profile
 	}
 	if len(mport) > 0 {
 		hy2["server_ports"] = mport

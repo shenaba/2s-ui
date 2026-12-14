@@ -206,6 +206,10 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 				}
 			} else {
 				proxy["password"] = obMap["password"]
+				// mihomo spells it bbr-profile and takes the same three names.
+				if profile, ok := obMap["bbr_profile"].(string); ok && profile != "" {
+					proxy["bbr-profile"] = profile
+				}
 				if obfs, ok := obMap["obfs"].(map[string]interface{}); ok {
 					proxy["obfs"] = obfs["type"]
 					proxy["obfs-password"] = obfs["password"]

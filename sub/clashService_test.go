@@ -384,7 +384,7 @@ func TestClashHysteria2GeckoPacketSizes(t *testing.T) {
 			wantMin: 100, wantMax: 1200,
 		},
 		{
-			// What a decoded link holds: the URI scheme carries no sizes.
+			// What a decoded link without them holds.
 			name: "gecko without sizes",
 			obfs: map[string]interface{}{"type": "gecko", "password": "hunter2"},
 		},
@@ -438,6 +438,50 @@ func TestClashHysteria2GeckoPacketSizes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An external hysteria2 link's gecko range and BBR profile reach a Clash
+// subscriber. The decoder stores the sizes as int, where a stored row's are
+// float64, which is why the export reads them through util.AsInt64.
+func TestClashHysteria2LinkGeckoAndBBR(t *testing.T) {
+	setupSubDB(t)
+
+	out, _, err := util.GetOutbound("hy2://pw@e.com:443?sni=e.com&obfs=gecko&obfs-password=hunter2"+
+		"&obfs-min-packet-size=600&obfs-max-packet-size=1400&bbr-profile=aggressive#node", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbounds := []map[string]interface{}{*out}
+	raw, err := (&ClashService{}).ConvertToClashMeta(&outbounds, basicClashConfig)
+	if err != nil {
+		t.Fatalf("ConvertToClashMeta: %v", err)
+	}
+	proxy := firstProxy(t, raw)
+	for key, want := range map[string]interface{}{
+		"obfs":                 "gecko",
+		"obfs-password":        "hunter2",
+		"obfs-min-packet-size": 600,
+		"obfs-max-packet-size": 1400,
+		"bbr-profile":          "aggressive",
+	} {
+		if got := proxy[key]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v:\n%s", key, got, want, raw)
+		}
+	}
+
+	// No profile, no key: mihomo's own default stays in charge.
+	outbounds = []map[string]interface{}{{
+		"type": "hysteria2", "tag": "hy2", "server": "e.com",
+		"server_port": float64(443), "password": "pw",
+		"tls": map[string]interface{}{"enabled": true, "server_name": "e.com"},
+	}}
+	raw, err = (&ClashService{}).ConvertToClashMeta(&outbounds, basicClashConfig)
+	if err != nil {
+		t.Fatalf("ConvertToClashMeta: %v", err)
+	}
+	if got, ok := firstProxy(t, raw)["bbr-profile"]; ok {
+		t.Errorf("bbr-profile = %#v with none set:\n%s", got, raw)
 	}
 }
 
