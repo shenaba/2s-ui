@@ -1562,7 +1562,7 @@ const platformProxy = computed({
 const rules = computed((): any => subJsonExt.value?.rules ?? undefined)
 
 // Each selector owns a domain rule and an IP rule, the IP rules after every
-// other rule (see plugins/subJsonRules).
+// other rule that can still be reached (see plugins/subJsonRules).
 const setCategory = (category: RuleCategory, v: string[]) => {
   const next = setCategoryRuleSets(rules.value, category, v)
   if (next.length > 0 || rules.value !== undefined) subJsonExt.value.rules = next

@@ -63,11 +63,23 @@ const actionKeys = new Set([
 // matching goes on to the next rule.
 const finalActions = new Set([undefined, 'route', 'reject', 'bypass', 'hijack-dns'])
 
+// What sing-box builds no condition from: an empty value of any matcher
+// (an empty list, an unset or false switch) adds nothing to the rule.
+const isEmptyValue = (v: unknown): boolean =>
+  v == null || v === false || v === '' || v === 0 || (Array.isArray(v) && v.length === 0)
+
 // A catch-all: no condition and a final action, so no rule after it is ever
 // reached -- an operator's own `{"action": "route", "outbound": "proxy"}`.
-const isCatchAll = (r: RouteRule): boolean =>
-  r != null && typeof r == 'object' && !Array.isArray(r) &&
-  finalActions.has(r.action) && Object.keys(r).every((k) => actionKeys.has(k))
+// sing-box matches a rule with no conditions before it looks at `invert`, so
+// an inverted one catches everything too; `type: "default"` is just the
+// default rule spelled out.
+const isCatchAll = (r: RouteRule): boolean => {
+  if (r == null || typeof r != 'object' || Array.isArray(r)) return false
+  if (!finalActions.has(r.action)) return false
+  if (r.type !== undefined && r.type !== '' && r.type !== 'default') return false
+  return Object.entries(r).every(([k, v]) =>
+    actionKeys.has(k) || k === 'invert' || k === 'type' || isEmptyValue(v))
+}
 
 // Every selector IP rule moves after all the others, but ahead of the first
 // catch-all, behind which it would never match. Everything else keeps the
