@@ -9,7 +9,7 @@
 // download host that resolves into China went direct while the rest of the
 // app went through the proxy. Each selector now owns up to two rules -- its
 // domain sets, and its IP sets -- and the IP rules come after every other
-// rule, so a domain decision is always taken first.
+// rule that can still be reached, so a domain decision is always taken first.
 
 export interface RouteRule {
   action?: string
@@ -47,12 +47,38 @@ const isIpOnly = (sets: string[]): boolean => sets.length > 0 && sets.every(isIp
 
 const isIpCategoryRule = (r: RouteRule): boolean => isAnyCategoryRule(r) && isIpOnly(r.rule_set!)
 
-// Every selector IP rule moves after all the others; everything else keeps
-// the order it was in, hand-written rules included.
-export const moveIpRulesLast = (rules: RouteRule[]): RouteRule[] => [
-  ...rules.filter((r) => !isIpCategoryRule(r)),
-  ...rules.filter(isIpCategoryRule),
-]
+// Keys of sing-box's rule actions (option/rule_action.go). A rule holding
+// nothing else has no condition: it matches every connection that reaches it.
+const actionKeys = new Set([
+  'action', 'outbound', 'override_address', 'override_port', 'network_strategy',
+  'network_type', 'fallback_network_type', 'fallback_delay',
+  'udp_disable_domain_unmapping', 'udp_connect', 'udp_timeout',
+  'tls_fragment', 'tls_fragment_fallback_delay', 'tls_record_fragment',
+  'tls_spoof', 'tls_spoof_method', 'method', 'no_drop', 'sniffer', 'timeout',
+  'strategy', 'server', 'disable_cache', 'disable_optimistic_cache',
+  'rewrite_ttl', 'client_subnet', 'remove_client_subnet',
+])
+
+// The actions that end matching. sniff, resolve and route-options do not:
+// matching goes on to the next rule.
+const finalActions = new Set([undefined, 'route', 'reject', 'bypass', 'hijack-dns'])
+
+// A catch-all: no condition and a final action, so no rule after it is ever
+// reached -- an operator's own `{"action": "route", "outbound": "proxy"}`.
+const isCatchAll = (r: RouteRule): boolean =>
+  r != null && typeof r == 'object' && !Array.isArray(r) &&
+  finalActions.has(r.action) && Object.keys(r).every((k) => actionKeys.has(k))
+
+// Every selector IP rule moves after all the others, but ahead of the first
+// catch-all, behind which it would never match. Everything else keeps the
+// order it was in, hand-written rules included.
+export const moveIpRulesDown = (rules: RouteRule[]): RouteRule[] => {
+  const ipRules = rules.filter(isIpCategoryRule)
+  const others = rules.filter((r) => !isIpCategoryRule(r))
+  let at = others.findIndex(isCatchAll)
+  if (at < 0) at = others.length
+  return [...others.slice(0, at), ...ipRules, ...others.slice(at)]
+}
 
 // The sets a selector shows: those of every rule it owns, in order.
 export const categoryRuleSets = (rules: RouteRule[] | undefined, category: RuleCategory): string[] => {
@@ -70,8 +96,8 @@ const categoryRule = (category: RuleCategory, sets: string[]): RouteRule =>
     : { rule_set: sets, action: 'route', outbound: category }
 
 // setCategoryRuleSets gives a selector these sets: its domain rule takes the
-// place of the one it had (or goes at the end), its IP rule goes after every
-// other rule.
+// place of the one it had (or goes at the end, ahead of a catch-all), its IP
+// rule goes after every other rule that can still be reached.
 export const setCategoryRuleSets = (rules: RouteRule[] | undefined, category: RuleCategory, tags: string[]): RouteRule[] => {
   const domainSets = tags.filter((t) => !isIpRuleSet(t))
   const ipSets = tags.filter(isIpRuleSet)
@@ -88,9 +114,15 @@ export const setCategoryRuleSets = (rules: RouteRule[] | undefined, category: Ru
     }
     // Any other rule of this selector is replaced by the two below.
   }
-  if (!domainPlaced && domainSets.length > 0) result.push(categoryRule(category, domainSets))
+  if (!domainPlaced && domainSets.length > 0) {
+    // A selector filled in for the first time goes at the end, but ahead of
+    // a catch-all, behind which it would never match.
+    let at = result.findIndex(isCatchAll)
+    if (at < 0) at = result.length
+    result.splice(at, 0, categoryRule(category, domainSets))
+  }
   if (ipSets.length > 0) result.push(categoryRule(category, ipSets))
-  return moveIpRulesLast(result)
+  return moveIpRulesDown(result)
 }
 
 // normalizeRouteRules brings a template saved before the split into this
@@ -108,5 +140,5 @@ export const normalizeRouteRules = (rules: RouteRule[]): RouteRule[] => {
     }
     result.push(r)
   }
-  return moveIpRulesLast(result)
+  return moveIpRulesDown(result)
 }
