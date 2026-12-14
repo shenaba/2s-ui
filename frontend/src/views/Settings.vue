@@ -449,6 +449,7 @@ import ToggleRow from '@/components/ui/ToggleRow.vue'
 import DomainInput from '@/components/ui/DomainInput.vue'
 import CertsPanel from '@/components/settings/CertsPanel.vue'
 import { loadCerts, certsLoaded, findCert, daysLeft } from '@/plugins/certs'
+import { type RuleCategory, categoryRuleSets, normalizeRouteRules, setCategoryRuleSets } from '@/plugins/subJsonRules'
 
 const tab = ref('interface')
 const loading = ref(false)
@@ -1374,6 +1375,12 @@ const loadSubJsonExt = () => {
   if (s.length > 0) {
     try {
       const parsed = JSON.parse(s)
+      // A template saved before the selectors split their domain and IP sets
+      // is brought into that order here, before the snapshot, so it reaches
+      // the database with the next save of this page.
+      if (parsed != null && typeof parsed == 'object' && Array.isArray(parsed.rules)) {
+        parsed.rules = normalizeRouteRules(parsed.rules)
+      }
       subJsonExt.value = parsed
       settings.value.subJsonExt = Object.keys(parsed).length > 0 ? JSON.stringify(parsed, null, 2) : ''
     } catch (e) {
@@ -1554,46 +1561,22 @@ const platformProxy = computed({
 
 const rules = computed((): any => subJsonExt.value?.rules ?? undefined)
 
+// Each selector owns a domain rule and an IP rule, the IP rules after every
+// other rule (see plugins/subJsonRules).
+const setCategory = (category: RuleCategory, v: string[]) => {
+  const next = setCategoryRuleSets(rules.value, category, v)
+  if (next.length > 0 || rules.value !== undefined) subJsonExt.value.rules = next
+  updateRuleSets()
+}
+
 const ruleToDirect = computed({
-  get: (): string[] => {
-    const ruleIndex = rules.value?.findIndex((r: any) => r.outbound == "direct" && Object.hasOwn(r, 'rule_set')) ?? -1
-    return ruleIndex >= 0 ? rules.value[ruleIndex].rule_set : []
-  },
-  set: (v: string[]) => {
-    const ruleIndex = rules.value?.findIndex((r: any) => r.outbound == "direct" && Object.hasOwn(r, 'rule_set')) ?? -1
-    if (v.length > 0) {
-      if (ruleIndex >= 0) {
-        rules.value[ruleIndex].rule_set = v
-      } else {
-        if (rules.value == undefined) subJsonExt.value.rules = []
-        rules.value.push({ rule_set: v, action: "route", outbound: "direct" })
-      }
-    } else {
-      if (ruleIndex != -1) rules.value.splice(ruleIndex, 1)
-    }
-    updateRuleSets()
-  }
+  get: (): string[] => categoryRuleSets(rules.value, 'direct'),
+  set: (v: string[]) => setCategory('direct', v),
 })
 
 const ruleToBlock = computed({
-  get: (): string[] => {
-    const ruleIndex = rules.value?.findIndex((r: any) => r.action == "reject" && Object.hasOwn(r, 'rule_set')) ?? -1
-    return ruleIndex >= 0 ? rules.value[ruleIndex].rule_set : []
-  },
-  set: (v: string[]) => {
-    const ruleIndex = rules.value?.findIndex((r: any) => r.action == "reject" && Object.hasOwn(r, 'rule_set')) ?? -1
-    if (v.length > 0) {
-      if (ruleIndex >= 0) {
-        rules.value[ruleIndex].rule_set = v
-      } else {
-        if (rules.value == undefined) subJsonExt.value.rules = []
-        rules.value.push({ rule_set: v, action: "reject" })
-      }
-    } else {
-      if (ruleIndex != -1) rules.value.splice(ruleIndex, 1)
-    }
-    updateRuleSets()
-  }
+  get: (): string[] => categoryRuleSets(rules.value, 'block'),
+  set: (v: string[]) => setCategory('block', v),
 })
 
 const updateRuleSets = () => {
