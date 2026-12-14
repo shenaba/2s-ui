@@ -57,6 +57,15 @@ func generatedProxyPeer(listen string) (netip.Prefix, bool) {
 // trusting every peer when that switch was set let direct callers forge a fresh
 // limiter identity.
 func getRemoteIp(c *gin.Context) string {
+	return clientIP(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trustedProxyPeers())
+}
+
+// trustedProxyPeers are the peers whose X-Forwarded-* headers the panel
+// believes: webTrustedProxies, plus the address the generated nginx dials the
+// panel from while webNginx is set. getRemoteIp and requestIsHTTPS both read
+// it, so a proxy the operator names counts for the client address and for the
+// scheme alike.
+func trustedProxyPeers() []netip.Prefix {
 	var settingService service.SettingService
 	trusted, err := settingService.GetWebTrustedProxies()
 	if err != nil {
@@ -73,7 +82,7 @@ func getRemoteIp(c *gin.Context) string {
 			trusted = append(trusted, peer)
 		}
 	}
-	return clientIP(c.Request.RemoteAddr, c.GetHeader("X-Forwarded-For"), trusted)
+	return trusted
 }
 
 // clientIP strips trusted proxies from the right of an X-Forwarded-For chain

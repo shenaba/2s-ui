@@ -4,6 +4,7 @@ import (
 	"encoding/gob"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/shenaba/2s-ui/database/model"
@@ -68,8 +69,15 @@ func BaseSessionOptions(maxAgeMinutes int) sessions.Options {
 // scheme is the only evidence. It is read only from a peer that could plausibly
 // be that proxy -- otherwise anyone able to reach an HTTP-only panel directly
 // could set the header and make the browser refuse to send the cookie back,
-// locking the operator out of their own panel. Which is the same reason
-// getRemoteIp only believes forwarding headers behind nginx.
+// locking the operator out of their own panel.
+//
+// That peer is one getRemoteIp would believe (trustedProxyPeers), or loopback.
+// It used to be any private or link-local address, which believed the header
+// from every host on the LAN, the VPC or a container network while
+// getRemoteIp had long stopped believing their X-Forwarded-For. Loopback stays
+// trusted without being named: a proxy on the same host (Caddy, a hand-written
+// nginx) would otherwise lose the Secure flag until the operator listed
+// 127.0.0.1, and a peer there is already on the panel's own machine.
 func requestIsHTTPS(c *gin.Context) bool {
 	if c.Request.TLS != nil {
 		return true
@@ -77,8 +85,22 @@ func requestIsHTTPS(c *gin.Context) bool {
 	if !strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
 		return false
 	}
-	ip := net.ParseIP(c.RemoteIP())
-	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+	return forwardedSchemeTrusted(c.Request.RemoteAddr, trustedProxyPeers())
+}
+
+// forwardedSchemeTrusted is requestIsHTTPS's peer check, apart from the
+// settings it reads.
+func forwardedSchemeTrusted(remoteAddr string, trusted []netip.Prefix) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = strings.Trim(remoteAddr, "[]")
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	peer = peer.Unmap()
+	return peer.IsLoopback() || addressInPrefixes(peer, trusted)
 }
 
 func sessionOptions(c *gin.Context, maxAgeMinutes int) sessions.Options {
