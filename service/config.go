@@ -118,25 +118,30 @@ func (s *ConfigService) GetConfig(data string) (*[]byte, error) {
 			return nil, err
 		}
 	}
+	return s.configFromDB(database.GetDB(), data)
+}
+
+// configFromDB also assembles an uncommitted candidate for validation.
+func (s *ConfigService) configFromDB(db *gorm.DB, data string) (*[]byte, error) {
 	singboxConfig := SingBoxConfig{}
-	err = json.Unmarshal([]byte(data), &singboxConfig)
+	err := json.Unmarshal([]byte(data), &singboxConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	singboxConfig.Inbounds, err = s.InboundService.GetAllConfig(database.GetDB())
+	singboxConfig.Inbounds, err = s.InboundService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Outbounds, err = s.OutboundService.GetAllConfig(database.GetDB())
+	singboxConfig.Outbounds, err = s.OutboundService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Services, err = s.ServicesService.GetAllConfig(database.GetDB())
+	singboxConfig.Services, err = s.ServicesService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Endpoints, err = s.EndpointService.GetAllConfig(database.GetDB())
+	singboxConfig.Endpoints, err = s.EndpointService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}

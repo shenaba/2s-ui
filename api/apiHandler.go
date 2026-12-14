@@ -57,6 +57,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.AdoptInbounds(c, loginUser)
 	case "reconcileNode":
 		a.ApiService.ReconcileNode(c)
+	case "applyOutboundToNode":
+		a.applyOutboundToNode(c)
 	case "excludePkgRefresh":
 		a.ApiService.RefreshExcludePkgs(c)
 	case "restartApp":
