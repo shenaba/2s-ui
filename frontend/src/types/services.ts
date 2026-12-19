@@ -6,8 +6,6 @@ export const SrvTypes = {
   DERP: 'derp',
   Resolved: 'resolved',
   SSMAPI: 'ssm-api',
-  OCM: 'ocm', 
-  CCM: 'ccm', 
   API: 'api',
   OOMKiller: 'oom-killer',
   HysteriaRealm: 'hysteria-realm',
@@ -41,22 +39,6 @@ export interface SSMAPI extends SrvBasics {
   tls?: iTls
 }
 
-export interface OCM extends SrvBasics {
-  credential_path?: string
-  usages_path?: string
-  users?: { name: string; token: string }[]
-  headers?: { [key: string]: string }
-  detour?: string
-}
-
-export interface CCM extends SrvBasics {
-  credential_path?: string
-  usages_path?: string
-  users?: { name: string; token: string }[]
-  headers?: { [key: string]: string }
-  detour?: string
-}
-
 export interface API extends SrvBasics {
   secret?: string
   access_control_allow_origin?: string[]
@@ -84,8 +66,7 @@ export interface OOMKiller extends SrvBasics {
 // The rendezvous point for Hysteria2 NAT traversal: a hysteria2 server behind
 // NAT registers its STUN-discovered addresses here, and clients ask the realm
 // for them before hole-punching. Its users are the realm's own credentials and
-// have nothing to do with the panel's clients, so they are edited inline the
-// way ocm/ccm users are.
+// have nothing to do with the panel's clients, so they are edited inline.
 export interface HysteriaRealmUser {
   name: string
   token: string
@@ -102,8 +83,6 @@ type InterfaceMap = {
   derp: DERP
   resolved: Resolved
   'ssm-api': SSMAPI
-  ocm: OCM
-  ccm: CCM
   api: API
   'oom-killer': OOMKiller
   'hysteria-realm': HysteriaRealm
@@ -115,8 +94,6 @@ const defaultValues: Record<SrvType, Srv> = {
   derp: <DERP>{ type: 'derp', config_path: '', tls_id:0 },
   resolved: <Resolved>{ type: 'resolved', listen: '::', listen_port: 53 },
   'ssm-api': <SSMAPI>{ type: 'ssm-api', tls_id: 0, servers: {} },
-  ocm: { type: 'ocm', id: 0, tag: '', listen: '::', listen_port: 8080, tls_id: 0, users: [] } as OCM,
-  ccm: { type: 'ccm', id: 0, tag: '', listen: '::', listen_port: 8080, tls_id: 0, users: [] } as CCM,
   api: <API>{ type: 'api', listen: '127.0.0.1', listen_port: 9090, tls_id: 0 },
   'oom-killer': <OOMKiller>{ type: 'oom-killer' },
   'hysteria-realm': { type: 'hysteria-realm', id: 0, tag: '', listen: '::', listen_port: 8443, tls_id: 0, users: [] } as HysteriaRealm,

@@ -25,7 +25,7 @@ Please be respectful and constructive when interacting with maintainers and othe
 
 ### Prerequisites
 
-- **Go**: 1.25 or later (see `go.mod` for the exact version).
+- **Go**: Use the toolchain specified in [go.mod](go.mod).
 - **Git**: For cloning.
 - **C compiler**: Required for CGO (e.g. `gcc`, `musl-dev` on Alpine).
 - **Node.js** (optional): Only if you plan to work on or rebuild the frontend. The repo can be run with pre-built frontend assets.
@@ -75,7 +75,7 @@ The **frontend** lives in `frontend/` in this repo — a plain directory, no sub
    mkdir -p web/html
    rm -rf web/html/*
    cp -R frontend/dist/* web/html/
-   go build -ldflags "-w -s" -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,with_tailscale" -o sui main.go
+   go build -ldflags "-w -s" -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,http2legacy,with_tailscale" -o sui main.go
    ```
 
 3. Run:
@@ -86,11 +86,7 @@ The **frontend** lives in `frontend/` in this repo — a plain directory, no sub
 
 ### Build Tags
 
-The backend is built with these tags for full functionality:
-
-- `with_quic`, `with_grpc`, `with_utls`, `with_acme`, `with_gvisor`, `with_tailscale`
-
-Use the same tags when building locally if you need feature parity with releases.
+Keep `http2legacy` on Go 1.27 and later so sing-box 1.14 can reuse and reset HTTP/2 connections. For the full release tags, see [release.yml](.github/workflows/release.yml).
 
 ### Environment Variables (development)
 
@@ -165,13 +161,13 @@ When adding new features, place code in the appropriate layer (handler → servi
 1. **Build verification**: Before submitting a PR, ensure the project builds:
 
    ```bash
-   go build -ldflags "-w -s" -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,with_tailscale" -o sui main.go
+   go build -ldflags "-w -s" -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,http2legacy,with_tailscale" -o sui main.go
    ```
 
 2. **Run the tests**: Same command CI uses — the tags and `-checklinkname=0` are both required for the test binaries to link:
 
    ```bash
-   go test -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,badlinkname,tfogo_checklinkname0,with_tailscale" -ldflags="-checklinkname=0" ./...
+   go test -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,http2legacy,badlinkname,tfogo_checklinkname0,with_tailscale,with_cloudflared,with_openconnect,with_openvpn,with_usbip" -ldflags="-checklinkname=0" ./...
    ```
 
 3. **Manual testing**: Run with `./runSUI.sh`, test the changed area (panel, API, subscription, etc.).

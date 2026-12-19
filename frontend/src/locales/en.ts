@@ -622,20 +622,6 @@ export default {
       sshDisableForwarding: "Disable Forwarding",
       udpTimeout: "UDP Timeout",
     },
-    ocm: {
-      credentialPath: "Credential Path",
-      usagesPath: "Usages Path",
-      users: "Users",
-      userName: "Name",
-      userToken: "Token",
-    },
-    ccm: {
-      credentialPath: "Credential Path",
-      usagesPath: "Usages Path",
-      users: "Users",
-      userName: "Name",
-      userToken: "Token",
-    },
     derp: {
       configPath: "Config Path",
       verifyClientEndpoint: "Verify Client Endpoint",

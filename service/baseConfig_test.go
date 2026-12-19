@@ -32,6 +32,12 @@ func TestABaseConfigTheCoreCannotParseIsRefused(t *testing.T) {
 		"fractional gc":    `{"log":{"disabled":true},"experimental":{"debug":{"gc_percent":80.5}}}`,
 		"legacy oom":       `{"log":{"disabled":true},"experimental":{"debug":{"oom_killer":true}}}`,
 		"unknown log knob": `{"log":{"disabled":true,"levle":"info"}}`,
+		// Since sing-box 1.14.10 these actions reject fields left behind
+		// when switching from another action.
+		"reject with route options": `{"route":{"rules":[{"action":"reject","fallback_delay":"1s"}]}}`,
+		"route-options with target": `{"route":{"rules":[{"action":"route-options","udp_connect":true,"outbound":"direct"}]}}`,
+		"dns options with server":   `{"dns":{"rules":[{"action":"route-options","disable_cache":true,"server":"dns"}]}}`,
+		"dns reject with server":    `{"dns":{"rules":[{"action":"reject","server":"dns"}]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := save(t, s, "config", "set", config)

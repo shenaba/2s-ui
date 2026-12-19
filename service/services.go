@@ -3,11 +3,13 @@ package service
 import (
 	"encoding/json"
 	"os"
+	"strings"
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/util/common"
 
+	C "github.com/sagernet/sing-box/constant"
 	"gorm.io/gorm"
 )
 
@@ -46,7 +48,7 @@ func (s *ServicesService) GetAll() (*[]map[string]interface{}, error) {
 func (s *ServicesService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 	var servicesJson []json.RawMessage
 	var services []*model.Service
-	err := db.Model(model.Service{}).Preload("Tls").Find(&services).Error
+	err := db.Model(model.Service{}).Preload("Tls").Order("id").Find(&services).Error
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +71,9 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 		err = srv.UnmarshalJSON(data)
 		if err != nil {
 			return err
+		}
+		if srv.Type == C.TypeCCM || srv.Type == C.TypeOCM {
+			return common.NewErrorf("%s service was removed in sing-box 1.14.10", strings.ToUpper(srv.Type))
 		}
 
 		if srv.TlsId > 0 {

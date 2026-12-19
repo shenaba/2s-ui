@@ -616,20 +616,6 @@ export default {
       sshDisableForwarding: "禁用端口转发",
       udpTimeout: "UDP 超时",
     },
-    ocm: {
-      credentialPath: "凭据路径",
-      usagesPath: "用量统计路径",
-      users: "用户",
-      userName: "名称",
-      userToken: "令牌",
-    },
-    ccm: {
-      credentialPath: "凭据路径",
-      usagesPath: "用量统计路径",
-      users: "用户",
-      userName: "名称",
-      userToken: "令牌",
-    },
     derp: {
       configPath: "配置路径",
       verifyClientEndpoint: "验证客户端端点",

@@ -616,20 +616,6 @@ export default {
       sshDisableForwarding: "غیرفعال‌سازی فورواردینگ",
       udpTimeout: "مهلت UDP",
     },
-    ocm: {
-      credentialPath: "مسیر اعتبارنامه",
-      usagesPath: "مسیر آمار استفاده",
-      users: "کاربران",
-      userName: "نام",
-      userToken: "توکن",
-    },
-    ccm: {
-      credentialPath: "مسیر اعتبارنامه",
-      usagesPath: "مسیر آمار استفاده",
-      users: "کاربران",
-      userName: "نام",
-      userToken: "توکن",
-    },
     derp: {
       configPath: "مسیر پیکربندی",
       verifyClientEndpoint: "درگاه تایید کلاینت",

@@ -11,10 +11,10 @@
 # Usage (from the repo root, AFTER building the frontend into web/html):
 #   cd frontend && npm install && npm run build && cd ..
 #   rm -rf web/html && mkdir -p web/html && cp -r frontend/dist/* web/html/
-#   docker run --rm -v "$PWD":/app -w /app golang:1.26-alpine sh buildtest.sh
+#   docker run --rm -v "$PWD":/app -w /app golang:1.27-alpine sh buildtest.sh
 #
 # Other arch (e.g. arm64 server):
-#   docker run --rm -e GOARCH=arm64 -v "$PWD":/app -w /app golang:1.26-alpine sh buildtest.sh
+#   docker run --rm -e GOARCH=arm64 -v "$PWD":/app -w /app golang:1.27-alpine sh buildtest.sh
 set -e
 
 apk add --no-cache gcc musl-dev git >/dev/null
@@ -23,7 +23,7 @@ apk add --no-cache gcc musl-dev git >/dev/null
 export CGO_ENABLED=1 GOOS=linux GOARCH
 
 go build -ldflags="-w -s -checklinkname=0 -linkmode external -extldflags '-static'" \
-  -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,badlinkname,tfogo_checklinkname0,with_tailscale" \
+  -tags "with_quic,with_grpc,with_utls,with_acme,with_gvisor,http2legacy,badlinkname,tfogo_checklinkname0,with_tailscale" \
   -o sui main.go
 
 echo "Built ./sui (GOARCH=$GOARCH). Copy it to /usr/local/s-ui/sui on the server and restart s-ui."

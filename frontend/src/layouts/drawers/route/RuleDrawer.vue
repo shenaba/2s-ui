@@ -194,7 +194,7 @@ import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import MSwitchRow from '@/components/ui/MSwitchRow.vue'
 import MHint from '@/components/ui/MHint.vue'
-import { rule, actionKeys } from '@/types/rules'
+import { rule, actionKeys, routeOptionKeys } from '@/types/rules'
 
 const props = defineProps<{
   open: boolean
@@ -297,14 +297,25 @@ const strategies = [
 const form = ref<any>({ type: 'simple', mode: 'and', rules: [{}], invert: false, action: 'route', outbound: 'direct' })
 const seq = ref(0)
 
+// Other actions can edit the same fields (sniff also uses timeout). Restore
+// hidden options from the original rule only when saving its own action.
+const hiddenKeys: Partial<Record<rule['action'], readonly (keyof rule)[]>> = {
+  route: routeOptionKeys,
+  bypass: ['outbound', ...routeOptionKeys],
+  'route-options': ['network_strategy', 'fallback_delay'],
+  resolve: ['timeout', 'disable_cache', 'disable_optimistic_cache', 'rewrite_ttl', 'client_subnet'],
+}
+let original: Partial<rule> = {}
+
 function init() {
   if (props.index !== -1) {
     const newData = JSON.parse(props.data)
-    if (newData.type) {
+    if (newData.type === 'logical') {
       form.value = newData
     } else {
       const f: any = { type: 'simple', mode: 'and', rules: <rule[]>[{}] }
       Object.keys(newData).forEach((key) => {
+        if (key === 'type') return
         if (actionKeys.includes(key)) {
           f[key] = newData[key]
         } else {
@@ -313,6 +324,7 @@ function init() {
       })
       form.value = f
     }
+    form.value.action ||= 'route'
   } else {
     form.value = {
       type: 'simple',
@@ -323,6 +335,7 @@ function init() {
       outbound: props.outTags[0] ?? 'direct',
     }
   }
+  original = isNew.value ? {} : { ...form.value }
   seq.value++
 }
 watch(() => props.open, (v) => { if (v) init() })
@@ -431,11 +444,16 @@ function csvSet(r: any, k: string, v: string) {
 const rowsFor = (r: any, k: string): number =>
   Math.min(Math.max((Array.isArray(r[k]) ? r[k].length : 0) + 1, 2), 12)
 
-// ---- save (identical payload shaping to the legacy modal) ----
+// ---- save ----
 function saveChanges() {
   let newRule = <any>{
     action: form.value.action,
     invert: form.value.invert ? form.value.invert : undefined,
+  }
+  if (original.action && original.action === newRule.action) {
+    for (const key of hiddenKeys[original.action] ?? []) {
+      if (key in original) newRule[key] = original[key]
+    }
   }
 
   // Filter action data
@@ -446,8 +464,6 @@ function saveChanges() {
     case 'route-options':
       newRule.override_address = form.value.override_address?.length > 0 ? form.value.override_address : undefined
       newRule.override_port = form.value?.override_port > 0 ? form.value.override_port : undefined
-      newRule.network_strategy = form.value.network_strategy?.length > 0 ? form.value.network_strategy : undefined
-      newRule.fallback_delay = form.value.fallback_delay?.length > 0 ? form.value.fallback_delay : undefined
       newRule.udp_disable_domain_unmapping = form.value.udp_disable_domain_unmapping ? true : undefined
       newRule.udp_connect = form.value.udp_connect ? true : undefined
       newRule.udp_timeout = form.value.udp_timeout?.length > 0 ? form.value.udp_timeout : undefined

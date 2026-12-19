@@ -14,11 +14,13 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/json/badjson"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 
 	"github.com/go-chi/chi/v5"
 )
 
-func startDebugHTTPServer(options option.DebugOptions) (*http.Server, error) {
+func startDebugHTTPServer(logger log.Logger, options option.DebugOptions) (*http.Server, error) {
 	if options.Listen == "" {
 		return nil, nil
 	}
@@ -62,14 +64,14 @@ func startDebugHTTPServer(options option.DebugOptions) (*http.Server, error) {
 		Addr:    options.Listen,
 		Handler: r,
 	}
-	listener, err := net.Listen("tcp", options.Listen)
+	listener, err := net.Listen(M.NetworkFromNetAddr(N.NetworkTCP, M.ParseSocksaddr(options.Listen).Addr), options.Listen)
 	if err != nil {
 		return nil, E.Cause(err, "listen debug HTTP server")
 	}
 	go func() {
 		err := server.Serve(listener)
 		if err != nil && !E.IsClosed(err) {
-			log.Error(E.Cause(err, "serve debug HTTP server"))
+			logger.Error(E.Cause(err, "serve debug HTTP server"))
 		}
 	}()
 	return server, nil

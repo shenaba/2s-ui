@@ -71,8 +71,10 @@ var protectedSettings = map[string]bool{
 	"globalResetArmed":     true,
 	"migratedReplicaLinks": true,
 	"migratedRealityMLKEM": true,
-	// Honor a client's chosen priority on subsequent starts.
-	database.MigratedClientOrderKey: true,
+	// Only the corresponding database migrations may set these flags.
+	database.MigratedClientOrderKey:       true,
+	database.MigratedRuleActionOptionsKey: true,
+	database.MigratedRemovedServicesKey:   true,
 	// Not seeded with the others, but GetAllSetting reads the whole table, so
 	// the row reaches the settings form as soon as the switch has been used
 	// once -- and the form posts back what it was given. maintenance has an

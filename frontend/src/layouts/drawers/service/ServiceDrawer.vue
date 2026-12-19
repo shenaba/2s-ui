@@ -26,8 +26,6 @@
     <Listen v-if="!NoListen.includes(srv.type)" :data="srv" :inTags="inTags" />
     <Derp v-if="srv.type == srvTypes.DERP" :data="srv" :tsTags="tsTags" :inTags="inTags" />
     <SSMapi v-if="srv.type == srvTypes.SSMAPI" :data="srv" :ssTags="ssTags" />
-    <Ocm v-if="srv.type == srvTypes.OCM" :data="srv" />
-    <Ccm v-if="srv.type == srvTypes.CCM" :data="srv" />
     <Api v-if="srv.type == srvTypes.API" :data="srv" />
     <OomKiller v-if="srv.type == srvTypes.OOMKiller" :data="srv" />
     <HysteriaRealm v-if="srv.type == srvTypes.HysteriaRealm" :data="srv" />
@@ -47,8 +45,6 @@ import Field from '@/components/ui/Field.vue'
 import MHint from '@/components/ui/MHint.vue'
 import Listen from '@/components/forms/out/Listen.vue'
 import Derp from '@/components/forms/out/services/Derp.vue'
-import Ocm from '@/components/forms/out/services/Ocm.vue'
-import Ccm from '@/components/forms/out/services/Ccm.vue'
 import SSMapi from '@/components/forms/out/services/SSMAPI.vue'
 import Api from '@/components/forms/out/services/Api.vue'
 import OomKiller from '@/components/forms/out/services/OomKiller.vue'
@@ -67,7 +63,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const srvTypes = SrvTypes
-const HasTls = [SrvTypes.DERP, SrvTypes.SSMAPI, SrvTypes.OCM, SrvTypes.CCM, SrvTypes.API, SrvTypes.HysteriaRealm]
+const HasTls = [SrvTypes.DERP, SrvTypes.SSMAPI, SrvTypes.API, SrvTypes.HysteriaRealm]
 const NoListen = [SrvTypes.OOMKiller]
 
 const srv = ref<Srv>(createSrv('derp', { tag: '' }))

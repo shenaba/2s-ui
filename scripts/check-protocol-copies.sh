@@ -191,7 +191,7 @@ fi
 # core/managers.go, carry over whatever matters, then update the sum here.
 pinned_sha256() {
   case "$1" in
-    box.go) echo 0b0fcba568b006f60f50eb4754291a5a58c0540e66d76533cbb4ba9402ca0079 ;;
+    box.go) echo 364538327e790168d549b4d3645ebed1311f776270c3b860882832ff353980f5 ;;
     adapter/lifecycle.go) echo 3229c6760a18010397d04a985bef7da832855e3d5d138498aceab99f3647bfac ;;
     adapter/inbound/manager.go) echo 86a590a31281399a376aef4caf2d59bb1287f3a38c4a561a9982cf8d6f3c2576 ;;
     adapter/outbound/manager.go) echo 86b0678322a1f089f960e20898d051e25ca65ca0632365e5569a9615655d8b7e ;;

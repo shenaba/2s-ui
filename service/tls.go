@@ -70,7 +70,7 @@ func (s *TlsService) Save(tx *gorm.DB, action string, data json.RawMessage, host
 				}
 			}
 			var serviceIds []uint
-			err = tx.Model(model.Service{}).Where("tls_id = ?", tls.Id).Scan(&serviceIds).Error
+			err = tx.Model(model.Service{}).Where("tls_id = ?", tls.Id).Pluck("id", &serviceIds).Error
 			if err != nil {
 				return false, err
 			}

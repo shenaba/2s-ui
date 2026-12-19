@@ -183,7 +183,8 @@ func migrateRemovedServerECH() error {
 			}
 			changed += n
 		}
-		n, err := clearLegacyECHConfig(tx)
+		// DNS servers and HTTP clients in the base config can also carry TLS.
+		n, err := rewriteStoredConfig(tx, stripLegacyECHIn)
 		if err != nil {
 			return err
 		}
@@ -235,9 +236,9 @@ func clearLegacyECHColumn(tx *gorm.DB, table any, column string) (int, error) {
 	return changed, nil
 }
 
-// clearLegacyECHConfig covers the base config: DNS servers and http clients
-// carry TLS blocks of their own.
-func clearLegacyECHConfig(tx *gorm.DB) (int, error) {
+// rewriteStoredConfig writes only when the migration changed a valid JSON
+// document. Leave malformed configs for the operator to diagnose.
+func rewriteStoredConfig(tx *gorm.DB, migrate func(any) bool) (int, error) {
 	var setting model.Setting
 	err := tx.Where("key = ?", "config").First(&setting).Error
 	if err == gorm.ErrRecordNotFound {
@@ -247,7 +248,8 @@ func clearLegacyECHConfig(tx *gorm.DB) (int, error) {
 		return 0, err
 	}
 	var root any
-	if !decodeJSON([]byte(setting.Value), &root) || !stripLegacyECHIn(root) {
+	raw := []byte(setting.Value)
+	if !json.Valid(raw) || !decodeJSON(raw, &root) || !migrate(root) {
 		return 0, nil
 	}
 	encoded, err := json.MarshalIndent(root, "", "  ")

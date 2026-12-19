@@ -617,20 +617,6 @@ export default {
       sshDisableForwarding: "Отключить проброс",
       udpTimeout: "Таймаут UDP",
     },
-    ocm: {
-      credentialPath: "Путь к учетным данным",
-      usagesPath: "Путь к статистике",
-      users: "Пользователи",
-      userName: "Имя",
-      userToken: "Токен",
-    },
-    ccm: {
-      credentialPath: "Путь к учетным данным",
-      usagesPath: "Путь к статистике",
-      users: "Пользователи",
-      userName: "Имя",
-      userToken: "Токен",
-    },
     derp: {
       configPath: "Путь к конфигурации",
       verifyClientEndpoint: "Проверить конечную точку клиента",

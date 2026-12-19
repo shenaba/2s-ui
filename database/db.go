@@ -169,6 +169,12 @@ func InitDB(dbPath string) error {
 		return err
 	}
 
+	// Back up a database with retired services before the other 1.14
+	// migrations rewrite any of its configuration.
+	if err = migrateRemovedServices(dbPath); err != nil {
+		return err
+	}
+
 	// The sing-box 1.14 option migrations. Each is one-shot and marks itself
 	// done with its own settings row, so they cost one indexed lookup per start
 	// after the first. Order matters only for the first two: migrateSingBox114
@@ -201,6 +207,9 @@ func InitDB(dbPath string) error {
 	}
 	err = migrateRemovedServerECH()
 	if err != nil {
+		return err
+	}
+	if err = migrateRuleActionOptions(); err != nil {
 		return err
 	}
 	err = migrateResetSchedule()

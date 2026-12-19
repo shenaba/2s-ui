@@ -6,6 +6,8 @@ interface generalRule {
   outbound?: string
   override_address?: string
   override_port?: number
+  network_strategy?: string
+  fallback_delay?: string | number
   udp_disable_domain_unmapping?: boolean
   udp_connect?: boolean
   udp_timeout?: string
@@ -15,6 +17,10 @@ interface generalRule {
   timeout: string
   strategy: string
   server: string
+  disable_cache?: boolean
+  disable_optimistic_cache?: boolean
+  rewrite_ttl?: number
+  client_subnet?: string
   // Break the TLS handshake across records, and -- new in 1.14 -- send a forged
   // ClientHello carrying tls_spoof's SNI ahead of the real one, so an
   // SNI-filtering middlebox sees a hostname it permits. The spoof needs
@@ -26,26 +32,41 @@ interface generalRule {
   tls_spoof_method?: string
 }
 
+// route and bypass accept these options too, even though the drawer only
+// shows their controls for route-options.
+export const routeOptionKeys = [
+  'override_address',
+  'override_port',
+  'network_strategy',
+  'fallback_delay',
+  'udp_disable_domain_unmapping',
+  'udp_connect',
+  'udp_timeout',
+  'tls_fragment',
+  'tls_fragment_fallback_delay',
+  'tls_record_fragment',
+  'tls_spoof',
+  'tls_spoof_method',
+] as const
+
+// Include options from imported rules even when the drawer has no control for
+// them. Otherwise they survive action changes as match conditions, which
+// sing-box 1.14.10 rejects on reject and route-options.
 export const actionKeys = [
   'invert',
   'action',
   'outbound',
-  'override_address',
-  'override_port',
-  'udp_disable_domain_unmapping',
-  'udp_connect',
-  'udp_timeout',
+  ...routeOptionKeys,
   'method',
   'no_drop',
   'sniffer',
   'timeout',
   'strategy',
   'server',
-  'tls_fragment',
-  'tls_fragment_fallback_delay',
-  'tls_record_fragment',
-  'tls_spoof',
-  'tls_spoof_method'
+  'disable_cache',
+  'disable_optimistic_cache',
+  'rewrite_ttl',
+  'client_subnet',
 ]
 export interface logicalRule extends generalRule {
   type: 'logical' | 'simple'
