@@ -73,6 +73,9 @@
             <div class="m-v mono" dir="ltr">{{ trafficOf(item) }}<span v-if="hasCap(item)" class="m-cap"> / {{ capOf(item) }}</span></div>
             <BarMini v-if="hasCap(item)" :value="capPct(item)" :color="capColor(item)" :height="4" style="margin-top: 5px;" />
           </div>
+          <div v-if="!item.node_id && item.nextReset > 0" class="m-k" style="grid-column: 1 / -1;">
+            {{ $t('ui.nextResetAt', { date: resetDate.format(item.nextReset * 1000) }) }}
+          </div>
         </div>
         <div class="inb-actions">
           <CardBtn
@@ -102,6 +105,7 @@
 <script lang="ts" setup>
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { intlLocale } from '@/locales'
 import Data from '@/store/modules/data'
 import { createInbound, followListenPort } from '@/types/inbounds'
 import RandomUtil from '@/plugins/randomUtil'
@@ -205,6 +209,10 @@ const toggleEnable = async (item: any) => {
 const usedOf = (item: any): number => dataStore.inboundTraffic[item.tag] ?? 0
 const hasCap = (item: any): boolean => !item.node_id && item.volume > 0
 const capOf = (item: any): string => HumanReadable.sizeFormat(item.volume)
+// Midnight on the panel can fall on a different day in the browser.
+const resetDate = computed(() => new Intl.DateTimeFormat(intlLocale(), {
+  year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+}))
 // Same comparison as the server's (up+down > volume).
 const isDepleted = (item: any): boolean => hasCap(item) && usedOf(item) > item.volume
 const capPct = (item: any): number => Math.min(100, Math.round((usedOf(item) * 100) / item.volume))

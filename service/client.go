@@ -188,7 +188,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				}
 			}
 		}
-		if err = validateResetSchedule(&client); err != nil {
+		if err = validateResetSchedule(client.ResetDays, client.ResetDayOfMonth); err != nil {
 			return nil, err
 		}
 		if act == "new" {
@@ -267,7 +267,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			// A create has no stored row, so there is nothing for omitted
 			// fields to fall back on and no key set to pass.
 			normalizeResetSchedule(client, nil, nil)
-			if err = validateResetSchedule(client); err != nil {
+			if err = validateResetSchedule(client.ResetDays, client.ResetDayOfMonth); err != nil {
 				return nil, err
 			}
 			defaultClientJSONFields(client)
@@ -405,9 +405,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			err = common.NewError("no clients selected")
 			return nil, err
 		}
-		if err = validateResetSchedule(&model.Client{
-			ResetDays: policy.ResetDays, ResetDayOfMonth: policy.ResetDayOfMonth,
-		}); err != nil {
+		if err = validateResetSchedule(policy.ResetDays, policy.ResetDayOfMonth); err != nil {
 			return nil, err
 		}
 		// Refused rather than stored, unlike a single client save.
@@ -431,10 +429,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		now := time.Now().Unix()
 		next := int64(0)
 		if policy.AutoReset && (policy.ResetDays > 0 || policy.ResetDayOfMonth > 0) {
-			next = nextResetAt(&model.Client{
-				ResetDays:       policy.ResetDays,
-				ResetDayOfMonth: policy.ResetDayOfMonth,
-			}, now, panelLocation())
+			next = nextResetAt(policy.ResetDays, policy.ResetDayOfMonth, now, panelLocation())
 		}
 		// A delayed start has no boundary until its first bytes arrive, and
 		// ResetClients only scans rows with delay_start = false -- so writing
@@ -891,6 +886,10 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 		if err != nil {
 			return err
 		}
+		// Capture a real link before depletion removes it. The host that
+		// created the inbound can differ from the one that added its users.
+		rememberHost := inbound.DisabledByLimit && !inbound.Enable && !hasAddrs(inbound.Addrs)
+		var linkHost string
 		for _, client := range clients {
 			var clientLinks []map[string]string
 			newClientLinks := []map[string]string{}
@@ -906,6 +905,8 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			for _, clientLink := range clientLinks {
 				if clientLink["type"] != "local" || (clientLink["remark"] != inbound.Tag && clientLink["remark"] != oldTag) {
 					newClientLinks = append(newClientLinks, clientLink)
+				} else if rememberHost && linkHost == "" && clientLink["remark"] == inbound.Tag {
+					linkHost = util.LinkHost(clientLink["uri"])
 				}
 			}
 
@@ -915,6 +916,11 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			}
 			err = tx.Model(&client).Update("links", client.Links).Error
 			if err != nil {
+				return err
+			}
+		}
+		if linkHost != "" && linkHost != inbound.LinkHost {
+			if err := tx.Model(&inbound).UpdateColumn("link_host", linkHost).Error; err != nil {
 				return err
 			}
 		}
@@ -1269,13 +1275,12 @@ func nextMonthlyReset(from time.Time, dom int) time.Time {
 	return from
 }
 
-// nextResetAt is when the client's counters are due to be cleared next, in
-// whichever of the two modes it is configured for.
-func nextResetAt(c *model.Client, dt int64, loc *time.Location) int64 {
-	if c.ResetDayOfMonth > 0 {
-		return nextMonthlyReset(time.Unix(dt, 0).In(loc), c.ResetDayOfMonth).Unix()
+// Clients and inbounds use the same two reset cycles.
+func nextResetAt(days, dayOfMonth int, dt int64, loc *time.Location) int64 {
+	if dayOfMonth > 0 {
+		return nextMonthlyReset(time.Unix(dt, 0).In(loc), dayOfMonth).Unix()
 	}
-	return dt + (int64(c.ResetDays) * 86400)
+	return dt + int64(days)*86400
 }
 
 // normalizeResetSchedule brings an incoming client into the shape ResetClients
@@ -1337,12 +1342,12 @@ const maxScheduleDays = 10_000_000
 // Deliberately narrower than the bulk action's checks: a period of zero with
 // auto reset on stays writable here, because ResetClients leaves such a row
 // alone on purpose and older rows already carry that combination.
-func validateResetSchedule(c *model.Client) error {
-	if c.ResetDayOfMonth < 0 || c.ResetDayOfMonth > 31 {
-		return common.NewErrorf("reset day of month out of range: %d", c.ResetDayOfMonth)
+func validateResetSchedule(days, dayOfMonth int) error {
+	if dayOfMonth < 0 || dayOfMonth > 31 {
+		return common.NewErrorf("reset day of month out of range: %d", dayOfMonth)
 	}
-	if c.ResetDays < 0 || c.ResetDays > maxScheduleDays {
-		return common.NewErrorf("reset days out of range: %d", c.ResetDays)
+	if days < 0 || days > maxScheduleDays {
+		return common.NewErrorf("reset days out of range: %d", days)
 	}
 	return nil
 }
@@ -1410,29 +1415,42 @@ func resolvePanelLocation(name string) *time.Location {
 // change. The settings write and these updates share one transaction.
 func rebaseMonthlyResets(tx *gorm.DB, oldZone, newZone string, now int64) error {
 	oldLoc, newLoc := resolvePanelLocation(oldZone), resolvePanelLocation(newZone)
-	var clients []model.Client
-	if err := tx.Model(model.Client{}).
-		Select("id", "reset_day_of_month", "next_reset").
-		Where("auto_reset = ? AND delay_start = ? AND reset_day_of_month > 0 AND next_reset > ?", true, false, now).
-		Find(&clients).Error; err != nil {
+	if err := rebaseResetRows(tx.Model(model.Client{}).Where("delay_start = ?", false), oldLoc, newLoc, now); err != nil {
 		return err
 	}
-	for _, client := range clients {
-		oldBoundary := nextMonthlyReset(time.Unix(now, 0).In(oldLoc), client.ResetDayOfMonth).Unix()
-		if client.NextReset != oldBoundary {
+	return rebaseResetRows(tx.Model(model.Inbound{}).Where("node_id IS NULL"), oldLoc, newLoc, now)
+}
+
+func rebaseResetRows(rows *gorm.DB, oldLoc, newLoc *time.Location, now int64) error {
+	// Use the same base filters for the scan and each individual update.
+	rows = rows.Session(&gorm.Session{})
+	var schedules []struct {
+		Id              uint
+		ResetDayOfMonth int
+		NextReset       int64
+	}
+	if err := rows.
+		Select("id", "reset_day_of_month", "next_reset").
+		Where("auto_reset = ? AND reset_day_of_month > 0 AND next_reset > ?", true, now).
+		Scan(&schedules).Error; err != nil {
+		return err
+	}
+	for _, schedule := range schedules {
+		oldBoundary := nextMonthlyReset(time.Unix(now, 0).In(oldLoc), schedule.ResetDayOfMonth).Unix()
+		if schedule.NextReset != oldBoundary {
 			continue
 		}
 		// Map the old boundary's calendar month to the new zone. Asking for
 		// the next boundary from now could skip this month when its new-zone
 		// midnight has passed, or reset twice after the old-zone boundary ran.
 		oldDate := time.Unix(oldBoundary, 0).In(oldLoc)
-		day := min(client.ResetDayOfMonth, daysInMonth(oldDate.Year(), oldDate.Month()))
+		day := min(schedule.ResetDayOfMonth, daysInMonth(oldDate.Year(), oldDate.Month()))
 		newBoundary := time.Date(oldDate.Year(), oldDate.Month(), day, 0, 0, 0, 0, newLoc).Unix()
 		if newBoundary <= now {
 			newBoundary = now - 1 // let the next reset tick finish this period
 		}
 		if newBoundary != oldBoundary {
-			if err := tx.Model(model.Client{}).Where("id = ?", client.Id).
+			if err := rows.Where("id = ?", schedule.Id).
 				UpdateColumn("next_reset", newBoundary).Error; err != nil {
 				return err
 			}
@@ -1481,7 +1499,7 @@ func alignNextReset(client, stored *model.Client, dt int64, loc *time.Location) 
 			(!stored.AutoReset && client.NextReset <= dt)
 	}
 	if recompute {
-		client.NextReset = nextResetAt(client, dt, loc)
+		client.NextReset = nextResetAt(client.ResetDays, client.ResetDayOfMonth, dt, loc)
 	}
 }
 
@@ -1515,7 +1533,7 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 	}
 	for _, client := range resetClients {
 		if client.AutoReset && (client.ResetDays > 0 || client.ResetDayOfMonth > 0) {
-			client.NextReset = nextResetAt(client, dt, loc)
+			client.NextReset = nextResetAt(client.ResetDays, client.ResetDayOfMonth, dt, loc)
 		}
 		client.DelayStart = false
 		if client.Group != clusterGroup {
@@ -1547,7 +1565,7 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 		// Record the actual scheduled boundary, not the cron tick time. A node
 		// which already ran this reset will not clear its new bytes a second time.
 		client.TrafficResetAt = max(client.TrafficResetAt, client.NextReset*1000)
-		client.NextReset = nextResetAt(client, dt, loc)
+		client.NextReset = nextResetAt(client.ResetDays, client.ResetDayOfMonth, dt, loc)
 		client.TotalUp += client.Up
 		client.TotalDown += client.Down
 		client.Up = 0

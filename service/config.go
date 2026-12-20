@@ -653,12 +653,22 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	// See HoldCore. Released before the restart below, which needs the write
 	// side, and before StartCore, which only tries it.
 	startMu.RLock()
+	resetInbound := obj == "inbounds" && act == "resetTraffic"
+	if resetInbound {
+		statsFlushMu.Lock()
+	}
+	unlock := func() {
+		if resetInbound {
+			statsFlushMu.Unlock()
+		}
+		startMu.RUnlock()
+	}
 	db := database.GetDB()
 	tx := db.Begin()
 	defer func() {
 		if err != nil {
 			tx.Rollback()
-			startMu.RUnlock()
+			unlock()
 			return
 		}
 		if cerr := tx.Commit().Error; cerr != nil {
@@ -682,7 +692,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		// it for the whole TTL, outliving the push that would repair it
 		// (same entry, same cseq, so the SPA drops it as not newer).
 		SetLastUpdate(dt)
-		startMu.RUnlock()
+		unlock()
 		if obj == "settings" {
 			ApplyProxyProtocol()
 			// A newly added package list URL is downloaded now rather than on

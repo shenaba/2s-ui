@@ -260,6 +260,28 @@ func (c *StatsTracker) RoutedPacketConnection(ctx context.Context, conn network.
 	return countedConn
 }
 
+// DrainInbound cuts one listener's sample at a quota reset without disturbing
+// the user, outbound or other listener counters on the regular sampling clock.
+func (c *StatsTracker) DrainInbound(tag string) []model.Stats {
+	c.access.Lock()
+	defer c.access.Unlock()
+	counter, ok := c.inbounds[tag]
+	if !ok {
+		return nil
+	}
+	return appendTraffic(nil, time.Now().Unix(), "inbound", tag, counter.write.Swap(0), counter.read.Swap(0))
+}
+
+func appendTraffic(rows []model.Stats, dt int64, resource, tag string, down, up int64) []model.Stats {
+	if down > 0 {
+		rows = append(rows, model.Stats{DateTime: dt, Resource: resource, Tag: tag, Direction: false, Traffic: down})
+	}
+	if up > 0 {
+		rows = append(rows, model.Stats{DateTime: dt, Resource: resource, Tag: tag, Direction: true, Traffic: up})
+	}
+	return rows
+}
+
 func (c *StatsTracker) GetStats() *[]model.Stats {
 	c.access.Lock()
 	defer c.access.Unlock()
@@ -269,24 +291,15 @@ func (c *StatsTracker) GetStats() *[]model.Stats {
 	// Emit only directions that actually moved traffic; a zero-traffic row would
 	// just bloat the stats table without changing any chart bucket.
 	s := []model.Stats{}
-	appendStat := func(resource, tag string, down, up int64) {
-		if down > 0 {
-			s = append(s, model.Stats{DateTime: dt, Resource: resource, Tag: tag, Direction: false, Traffic: down})
-		}
-		if up > 0 {
-			s = append(s, model.Stats{DateTime: dt, Resource: resource, Tag: tag, Direction: true, Traffic: up})
-		}
-	}
-
 	for inbound, counter := range c.inbounds {
-		appendStat("inbound", inbound, counter.write.Swap(0), counter.read.Swap(0))
+		s = appendTraffic(s, dt, "inbound", inbound, counter.write.Swap(0), counter.read.Swap(0))
 	}
 	for outbound, counter := range c.outbounds {
-		appendStat("outbound", outbound, counter.write.Swap(0), counter.read.Swap(0))
+		s = appendTraffic(s, dt, "outbound", outbound, counter.write.Swap(0), counter.read.Swap(0))
 	}
 	for user, counter := range c.users {
 		down, up := counter.write.Swap(0), counter.read.Swap(0)
-		appendStat("user", user, down, up)
+		s = appendTraffic(s, dt, "user", user, down, up)
 		if down != 0 || up != 0 {
 			d := c.drained[user]
 			d.Up += up

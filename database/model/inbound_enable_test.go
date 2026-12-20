@@ -96,6 +96,9 @@ func TestInboundEnableColumnDefaultsOn(t *testing.T) {
 	if !row.Enable {
 		t.Error("an inbound from before the column reads as disabled")
 	}
+	if row.AutoReset || row.ResetDays != 0 || row.ResetDayOfMonth != 0 || row.NextReset != 0 || row.DisabledByLimit {
+		t.Error("upgrading an existing inbound armed an automatic reset or restart")
+	}
 }
 
 func TestInboundEnableJSON(t *testing.T) {

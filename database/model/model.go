@@ -152,6 +152,9 @@ type Stats struct {
 	Tag       string `json:"tag" gorm:"uniqueIndex:idx_stats_bucket,priority:2"`
 	Direction bool   `json:"direction" gorm:"uniqueIndex:idx_stats_bucket,priority:4"`
 	Traffic   int64  `json:"traffic"`
+	// Part of an uncommitted inbound sample from before its last quota
+	// reset. It still belongs in the history, but not in the new quota.
+	BeforeReset int64 `json:"-" gorm:"-"`
 }
 
 type TargetStats struct {

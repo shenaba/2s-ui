@@ -482,6 +482,8 @@ func buildReplicaInbound(raw json.RawMessage, nodeId uint) (*model.Inbound, erro
 	inb.NodeId = &nodeId
 	inb.Volume, inb.Up, inb.Down = 0, 0, 0
 	inb.VolumeSet = false
+	inb.AutoReset, inb.ResetSet = false, false
+	inb.ResetDays, inb.ResetDayOfMonth, inb.NextReset = 0, 0, 0
 	// Keep the old nullable snapshot representation for existing rows.
 	if string(inb.Addrs) == "null" {
 		inb.Addrs = nil

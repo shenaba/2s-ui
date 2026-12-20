@@ -173,16 +173,41 @@ func (s *StatsService) GetInboundTraffic() map[string]int64 {
 // nothing else remembers them. One SQLITE_BUSY used to lose the whole ten-second
 // window for every client on the panel.
 //
-// Only the database side is carried: the in-memory per-inbound totals are folded
-// from each drain exactly once, whether or not the write lands, so they stay
-// correct and simply run ahead of the table until the retry commits. The online
-// lists are not carried either -- they answer "who is sending right now", so
+// The online lists are not carried -- they answer "who is sending right now", so
 // replaying a previous window would keep a client listed after it went away.
 var (
+	// A reset must see the previous flush either committed or back in the
+	// pending queue. Acquire before the DB write lock, under HoldCore for
+	// resets so a restart cannot carry another sample across the boundary.
+	statsFlushMu       sync.Mutex
 	pendingMu          sync.Mutex
 	pendingStats       []model.Stats
 	pendingTargetStats []model.TargetStats
 )
+
+// stageInboundReset moves the last partial sample into the normal retry
+// queue. Only a successful commit retires those bytes from the quota. A
+// rollback leaves them due for both quota and history on the next flush.
+// The caller holds statsFlushMu through the returned commit hook.
+func stageInboundReset(tag string) func() {
+	if corePtr != nil {
+		if box := corePtr.GetInstance(); box != nil && box.StatsTracker() != nil {
+			if rows := box.StatsTracker().DrainInbound(tag); len(rows) > 0 {
+				carryPending(rows)
+			}
+		}
+	}
+	return func() {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		for i := range pendingStats {
+			row := &pendingStats[i]
+			if row.Resource == "inbound" && row.Tag == tag {
+				row.BeforeReset = row.Traffic
+			}
+		}
+	}
+}
 
 // maxPendingStats bounds that buffer. A panel whose database has been refusing
 // writes for hours should lose the oldest accounting rather than grow until it
@@ -314,6 +339,9 @@ func (s *StatsService) SaveStatsForCurrentSettings(bucketSeconds int64) error {
 }
 
 func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) error {
+	statsFlushMu.Lock()
+	defer statsFlushMu.Unlock()
+
 	// With the core down there is nothing to drain, but the pending rows still
 	// go in: stopping the core carries its last counts there
 	// (carryOverStats), and a core that will not start again -- or a shutdown
@@ -337,7 +365,7 @@ func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) error 
 	// What the database is owed: anything a previous cycle could not commit,
 	// then this drain, folded per key (mergeStats) -- only when something was
 	// carried over, as a drain alone already has a row per key. The online
-	// lists and the per-inbound deltas below come from the drain alone.
+	// lists below come from the drain alone.
 	batch := *drained
 	if pending := takePending(); len(pending) > 0 {
 		batch = mergeStats(append(pending, batch...))
@@ -424,10 +452,13 @@ func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) error 
 			t = &traffic{}
 			into[stat.Tag] = t
 		}
+		// Keep the full sample for the history upsert below, including
+		// bytes from before a reset that share a key with new traffic.
+		delta := stat.Traffic - stat.BeforeReset
 		if stat.Direction {
-			t.up += stat.Traffic
+			t.up += delta
 		} else {
-			t.down += stat.Traffic
+			t.down += delta
 		}
 	}
 
@@ -553,6 +584,7 @@ func mergeStats(rows []model.Stats) []model.Stats {
 		k := key{row.Resource, row.Tag, row.Direction}
 		if i, ok := index[k]; ok {
 			merged[i].Traffic += row.Traffic
+			merged[i].BeforeReset += row.BeforeReset
 			continue
 		}
 		index[k] = len(merged)

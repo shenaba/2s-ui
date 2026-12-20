@@ -2,12 +2,15 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service/notify"
+	"github.com/shenaba/2s-ui/util"
 	"github.com/shenaba/2s-ui/util/common"
 
 	"gorm.io/gorm"
@@ -19,8 +22,10 @@ import (
 //
 // A spent inbound is switched off with the inbound's own switch (Enable), so
 // it ends up exactly where switching it off by hand leaves it: out of the core,
-// its connections closed, its links out of every subscription. The one
-// difference is the detour checks a save makes. A save refuses to switch off
+// its connections closed, its links out of every subscription. The job also
+// records the reason so an automatic reset can restore it (#327).
+//
+// Unlike the job, a save refuses to switch off
 // an inbound that an enabled listener hands its connections to, or that an
 // enabled client config rides, because that breaks the rider without saying
 // so. The cap cannot be refused -- the traffic is spent -- so it switches the
@@ -52,7 +57,8 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 		// Written first, which takes the write lock: the link rebuild below
 		// reads and rewrites whole client rows, and must not interleave with a
 		// stats flush adding to their counters.
-		if err := tx.Model(model.Inbound{}).Where("id IN ?", ids).Update("enable", false).Error; err != nil {
+		if err := tx.Model(model.Inbound{}).Where("id IN ?", ids).
+			Updates(map[string]interface{}{"enable": false, "disabled_by_limit": true}).Error; err != nil {
 			return err
 		}
 		var spent []model.Inbound
@@ -101,6 +107,128 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 	return tags, nil
 }
 
+// A policy change starts a new cycle without clearing any traffic. Keep even
+// an overdue boundary on an unrelated edit so the next tick can catch up.
+func alignInboundReset(inb, old *model.Inbound, now int64) error {
+	if !inb.ResetSet {
+		inb.AutoReset, inb.ResetDays, inb.ResetDayOfMonth = old.AutoReset, old.ResetDays, old.ResetDayOfMonth
+	}
+	if !inb.AutoReset {
+		inb.ResetDays, inb.ResetDayOfMonth, inb.NextReset = 0, 0, 0
+		return nil
+	}
+	if err := validateResetSchedule(inb.ResetDays, inb.ResetDayOfMonth); err != nil {
+		return err
+	}
+	if (inb.ResetDays > 0) == (inb.ResetDayOfMonth > 0) {
+		return common.NewError("auto reset needs either reset days or a day of the month")
+	}
+	if old.AutoReset && old.ResetDays == inb.ResetDays && old.ResetDayOfMonth == inb.ResetDayOfMonth && old.NextReset > 0 {
+		inb.NextReset = old.NextReset
+	} else {
+		inb.NextReset = nextResetAt(inb.ResetDays, inb.ResetDayOfMonth, now, panelLocation())
+	}
+	return nil
+}
+
+const dueInboundsWhere = "node_id IS NULL AND auto_reset = true AND next_reset > 0 AND next_reset <= ?" +
+	" AND (reset_days > 0 OR reset_day_of_month > 0)"
+
+// ResetDueInbounds runs under HoldCore before checking caps. Each listener
+// gets its own transaction: a failed bind or a disabled detour must leave
+// that reset due for retry without holding up the other listeners.
+func (s *InboundService) ResetDueInbounds(now int64) error {
+	db := database.GetDB()
+	var ids []uint
+	if err := db.Model(model.Inbound{}).Where(dueInboundsWhere, now).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+		return err
+	}
+	loc := panelLocation()
+	statsFlushMu.Lock()
+	defer statsFlushMu.Unlock()
+	var failures []error
+	changed := false
+	for _, id := range ids {
+		var inb model.Inbound
+		var afterCommit func()
+		err := db.Transaction(func(tx *gorm.DB) error {
+			// Recheck after taking the write lock: an edit or another tick
+			// may have changed the policy since the scan.
+			if err := tx.Preload("Tls").Where("id = ?", id).Where(dueInboundsWhere, now).Take(&inb).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return err
+			}
+			// RestartInbounds is a no-op with the core down. Keep a spent
+			// listener due until its port can actually be bound and checked.
+			if inb.DisabledByLimit && (corePtr == nil || !corePtr.IsRunning()) {
+				return nil
+			}
+			afterCommit = stageInboundReset(inb.Tag)
+			return s.scheduledReset(tx, inb, now, loc)
+		})
+		if err != nil {
+			failures = append(failures, fmt.Errorf("inbound %d (%s): %w", id, inb.Tag, err))
+		} else if afterCommit != nil {
+			afterCommit()
+			changed = true
+		}
+	}
+	if changed {
+		SetLastUpdate(now)
+	}
+	return errors.Join(failures...)
+}
+
+func (s *InboundService) scheduledReset(tx *gorm.DB, inb model.Inbound, now int64, loc *time.Location) error {
+	// Advance to the first future boundary. For a fixed interval, count
+	// from the last boundary so late ticks and downtime don't move the hour.
+	from := now
+	if inb.ResetDayOfMonth == 0 {
+		period := int64(inb.ResetDays) * 86400
+		from -= (now - inb.NextReset) % period
+	}
+	next := nextResetAt(inb.ResetDays, inb.ResetDayOfMonth, from, loc)
+
+	var host string
+	if inb.DisabledByLimit && !hasAddrs(inb.Addrs) {
+		var err error
+		host, err = resetLinkHost(tx, &inb)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Create(&model.Changes{
+		DateTime: now, Actor: "ResetJob", Key: "inbounds", Action: "resetTraffic", Obj: changeObjName(inb.Tag),
+	}).Error; err != nil {
+		return err
+	}
+	return s.resetInboundTraffic(tx, inb, host, next)
+}
+
+// Match the API's canonical host. Without a request, fall back to the
+// host in use before depletion, then to the snapshot for older inbounds.
+func resetLinkHost(tx *gorm.DB, inb *model.Inbound) (string, error) {
+	var domain model.Setting
+	if err := tx.Where("key = ?", "webDomain").Limit(1).Find(&domain).Error; err != nil {
+		return "", err
+	}
+	if host := util.BareHost(domain.Value); host != "" {
+		return host, nil
+	}
+	if host := util.BareHost(inb.LinkHost); host != "" {
+		return host, nil
+	}
+	var out struct{ Server string }
+	if len(inb.OutJson) > 0 {
+		if err := json.Unmarshal(inb.OutJson, &out); err != nil {
+			return "", err
+		}
+	}
+	return util.BareHost(out.Server), nil
+}
+
 func publishInboundDepleted(tags []string) {
 	var settingService SettingService
 	if !settingService.NotifyWants(notify.InboundDepleted) {
@@ -121,7 +249,7 @@ func publishInboundDepleted(tags []string) {
 // started in the core, its links back. One the operator switched off with
 // traffic to spare stays off: nothing about a reset says they changed their
 // mind.
-func (s *InboundService) resetTraffic(tx *gorm.DB, data json.RawMessage, hostname string) error {
+func (s *InboundService) resetTraffic(tx *gorm.DB, data json.RawMessage, hostname string, afterCommit *func()) error {
 	var tag string
 	if err := json.Unmarshal(data, &tag); err != nil {
 		return err
@@ -137,33 +265,42 @@ func (s *InboundService) resetTraffic(tx *gorm.DB, data json.RawMessage, hostnam
 	if inbound.NodeId != nil {
 		return common.NewError("inbound belongs to a node: manage it on the node panel")
 	}
-	reenable := !inbound.Enable && inbound.Depleted()
+	*afterCommit = stageInboundReset(inbound.Tag)
+	return s.resetInboundTraffic(tx, inbound, hostname, 0)
+}
+
+// A manual reset leaves the schedule alone. A scheduled reset advances it
+// in the same write as the counters and only undoes a quota job's stop.
+func (s *InboundService) resetInboundTraffic(tx *gorm.DB, inbound model.Inbound, hostname string, next int64) error {
+	reenable := !inbound.Enable && inbound.Depleted() && (next == 0 || inbound.DisabledByLimit)
 	if reenable {
 		// The checks a save switching it on makes: an inbound whose own
 		// detour is off would come back unable to serve.
 		inbound.Enable = true
-		if err = checkListenDetour(tx, &inbound, inbound.Tag); err != nil {
+		if err := checkListenDetour(tx, &inbound, inbound.Tag); err != nil {
 			return err
 		}
-		if err = checkClientDetour(tx, &inbound, inbound.Tag); err != nil {
+		if err := checkClientDetour(tx, &inbound, inbound.Tag); err != nil {
 			return err
 		}
 	}
-	update := map[string]interface{}{"up": 0, "down": 0}
+	update := map[string]interface{}{"up": 0, "down": 0, "disabled_by_limit": false}
+	if next > 0 {
+		update["next_reset"] = next
+	}
 	if reenable {
 		update["enable"] = true
 	}
-	err = tx.Model(model.Inbound{}).Where("id = ?", inbound.Id).Updates(update).Error
-	if err != nil {
+	if err := tx.Model(model.Inbound{}).Where("id = ?", inbound.Id).Updates(update).Error; err != nil {
 		return err
 	}
 	if !reenable {
 		return nil
 	}
-	// Reads the row inside this transaction, where it is on now. Inside, as a
-	// save adds one: a listener that cannot start fails the reset.
-	if err = s.RestartInbounds(tx, []uint{inbound.Id}); err != nil {
+	// Finish all DB work before starting a listener. If the bind fails,
+	// its counters, schedule, links and enabled state roll back together.
+	if err := s.ClientService.UpdateLinksByInboundChange(tx, &[]model.Inbound{inbound}, hostname, inbound.Tag); err != nil {
 		return err
 	}
-	return s.ClientService.UpdateLinksByInboundChange(tx, &[]model.Inbound{inbound}, hostname, inbound.Tag)
+	return s.RestartInbounds(tx, []uint{inbound.Id})
 }

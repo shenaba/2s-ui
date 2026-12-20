@@ -1,6 +1,8 @@
 package cronjob
 
 import (
+	"time"
+
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service"
@@ -23,6 +25,10 @@ func (s *DepleteJob) Run() {
 	// config before the commit would come up with the depleted clients still
 	// enabled, and the hot update below would have skipped the core.
 	service.HoldCore(func() {
+		// Start the new period before judging the old period's usage.
+		if err := s.InboundService.ResetDueInbounds(time.Now().Unix()); err != nil {
+			logger.Warning("Reset inbound traffic failed, retrying next tick: ", err)
+		}
 		// Inbounds over their own cap (#289) first, so the client pass below
 		// does not rebuild one that is about to go.
 		if _, inbErr := s.InboundService.DepleteInbounds(); inbErr != nil {

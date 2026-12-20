@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shenaba/2s-ui/core/usersession"
 	"github.com/shenaba/2s-ui/database"
@@ -60,12 +61,13 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 		var shadowtls_version uint
 		ss_managed := false
 		inbData := map[string]interface{}{
-			"id":     inbound.Id,
-			"type":   inbound.Type,
-			"tag":    inbound.Tag,
-			"enable": inbound.Enable,
-			"volume": inbound.Volume,
-			"tls_id": inbound.TlsId,
+			"id":        inbound.Id,
+			"type":      inbound.Type,
+			"tag":       inbound.Tag,
+			"enable":    inbound.Enable,
+			"volume":    inbound.Volume,
+			"nextReset": inbound.NextReset,
+			"tls_id":    inbound.TlsId,
 			// A master adopting from this panel keys its replicas on it.
 			"panel_uid": inbound.PanelUid,
 		}
@@ -182,12 +184,13 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			}
 		}
 		var oldTag string
+		var old model.Inbound
 		// Whether the core holds the stored inbound: a disabled one is not in
 		// it, so there is nothing to rename, replace or remove.
 		oldRunning := false
 		if act == "edit" {
-			var old model.Inbound
-			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down", "panel_uid").
+			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down", "panel_uid",
+				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
 				return err
@@ -215,6 +218,13 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			if err != nil {
 				return err
 			}
+		}
+		if err := alignInboundReset(&inbound, &old, time.Now().Unix()); err != nil {
+			return err
+		}
+		inbound.LinkHost = old.LinkHost
+		if hostname != "" && (!inbound.DisabledByLimit || inbound.LinkHost == "") {
+			inbound.LinkHost = hostname
 		}
 		err = tagFreeAcross(tx, model.Inbound{}, "inbound", inbound.Tag, inbound.Id)
 		if err != nil {
@@ -349,7 +359,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			return err
 		}
 	case "resetTraffic":
-		return s.resetTraffic(tx, data, hostname)
+		return s.resetTraffic(tx, data, hostname, afterCommit)
 	default:
 		return common.NewErrorf("unknown action: %s", act)
 	}
@@ -738,6 +748,7 @@ func keepInboundCap(inbound, old *model.Inbound) error {
 		inbound.Volume = old.Volume
 	}
 	inbound.Up, inbound.Down = old.Up, old.Down
+	inbound.DisabledByLimit = old.DisabledByLimit && !inbound.Enable && inbound.Depleted()
 	if inbound.Enable && !old.Enable && inbound.Depleted() {
 		return common.NewErrorf("inbound %s has used up its traffic limit: reset its traffic or raise the limit first", inbound.Tag)
 	}

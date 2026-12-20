@@ -98,6 +98,10 @@ interface InboundBasics extends Listen {
   // The traffic cap and the server's counters (#289). Panel-only like the
   // fields above; a save never writes up/down.
   volume?: number
+  autoReset?: boolean
+  resetDays?: number
+  resetDayOfMonth?: number
+  nextReset?: number
   up?: number
   down?: number
   tls_id: number

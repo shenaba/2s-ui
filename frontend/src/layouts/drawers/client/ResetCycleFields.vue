@@ -33,10 +33,8 @@ import { coerceResetDayOfMonth, coerceResetDays } from '@/types/clients'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
 
-// The reset cycle of a client or of a batch: every N days, or a fixed day of the
-// month, whichever of the two fields is set. Shared by the client drawer, bulk
-// add and bulk edit; like the other form parts it edits the fields of `data` in
-// place.
+// Clients and local inbounds share the same cycle: every N days or a fixed
+// day of the month, whichever of the two fields is set.
 const props = defineProps<{ data: { resetDays?: number; resetDayOfMonth?: number } }>()
 
 const mode = computed<'days' | 'monthly'>({

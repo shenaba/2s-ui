@@ -106,6 +106,10 @@
             <div class="input suffix-box">{{ $t('stats.GB') }}</div>
           </div>
         </Field>
+        <div style="margin-bottom: 15px;">
+          <SwitchLabel v-model="autoReset" :label="$t('client.autoReset')" />
+        </div>
+        <ResetCycleFields v-if="autoReset" :data="inbound" />
       </template>
 
       <!-- ===================== Client side ===================== -->
@@ -184,6 +188,7 @@ import OutJson from '@/components/forms/in/OutJson.vue'
 import Dial from '@/components/forms/out/Dial.vue'
 import AddrVue from '@/components/forms/in/Addr.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
+import ResetCycleFields from '@/layouts/drawers/client/ResetCycleFields.vue'
 import BarMini from '@/components/charts/BarMini.vue'
 import { HumanReadable } from '@/plugins/utils'
 
@@ -368,12 +373,15 @@ const changeType = () => {
     : inbound.value.type + '-' + (noListen ? RandomUtil.randomSeq(3) : inbound.value.listen_port)
   // Use previous data. `id` is kept in both branches: dropping it turns the
   // save into a create and leaves the original row behind.
-  // The switch and the cap are the inbound's, not the protocol's.
+  // Keep the inbound's limits and reset cycle across protocol changes.
   const keep = {
     id: inbound.value.id,
     tag: tag,
     enable: inbound.value.enable,
     volume: inbound.value.volume,
+    autoReset: inbound.value.autoReset,
+    resetDays: inbound.value.resetDays,
+    resetDayOfMonth: inbound.value.resetDayOfMonth,
     up: inbound.value.up,
     down: inbound.value.down,
   }
@@ -402,6 +410,15 @@ const changeType = () => {
 const enabled = computed({
   get: () => inbound.value.enable ?? true,
   set: (v: boolean) => { inbound.value.enable = v },
+})
+const autoReset = computed({
+  get: () => inbound.value.autoReset ?? false,
+  set: (v: boolean) => {
+    inbound.value.autoReset = v
+    if (v && !inbound.value.resetDayOfMonth && !inbound.value.resetDays) {
+      inbound.value.resetDayOfMonth = 1
+    }
+  },
 })
 const volumeGiB = computed({
   // Stored in whole bytes, so 0.0001 GB reads back as 0.0000999998...; six
@@ -481,6 +498,14 @@ const saveChanges = async () => {
   // Remapped on the payload, not on the form: a save that fails leaves the
   // rows as shown, still keyed to originalPort for the next attempt.
   const data = { ...inbound.value, addrs: followListenPort(inbound.value.addrs, originalPort.value, inbound.value.listen_port) }
+  // A quota job may have stopped or restored this listener while the drawer
+  // was open. Only an intentional toggle should override its current state.
+  if (!isNew.value && enabled.value === stored.value.enable) delete data.enable
+  delete data.nextReset
+  if (data.autoReset === false) {
+    data.resetDays = 0
+    data.resetDayOfMonth = 0
+  }
   const success = await Data().save('inbounds', props.id == 0 ? 'new' : 'edit', data, clientIds)
   if (success) emit('close')
   loading.value = false

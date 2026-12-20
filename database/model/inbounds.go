@@ -66,6 +66,21 @@ type Inbound struct {
 	// would otherwise lift it with an unrelated edit.
 	VolumeSet bool `json:"-" form:"-" gorm:"-"`
 
+	// Reset policy is panel-only, like volume. NextReset is set by the server
+	// so a stale edit cannot replay a reset. ResetSet distinguishes an older
+	// caller omitting the policy from one explicitly switching it off.
+	AutoReset       bool  `json:"autoReset" gorm:"default:false;not null"`
+	ResetDays       int   `json:"resetDays" gorm:"default:0;not null"`
+	ResetDayOfMonth int   `json:"resetDayOfMonth" gorm:"default:0;not null"`
+	NextReset       int64 `json:"nextReset" gorm:"default:0;not null"`
+	ResetSet        bool  `json:"-" gorm:"-"`
+	// Only a listener stopped by the quota job may be started unattended.
+	// A manual stop can also be over quota, e.g. after lowering the cap.
+	DisabledByLimit bool `json:"-" gorm:"default:false;not null"`
+	// The host to use when a quota reset has no request or configured
+	// domain to take it from. Some protocols have no out_json.server.
+	LinkHost string `json:"-" gorm:"default:'';not null"`
+
 	// Bytes counted on this inbound, maintained by the stats flush alone --
 	// no save writes them (InboundService.Save omits both columns), so an edit
 	// from a form loaded a minute ago cannot write an older count back. A
@@ -156,6 +171,28 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	delete(raw, "up")
 	delete(raw, "down")
 
+	i.AutoReset, i.ResetSet = false, false
+	i.ResetDays, i.ResetDayOfMonth, i.NextReset = 0, 0, 0
+	if raw["autoReset"] != nil || raw["resetDays"] != nil || raw["resetDayOfMonth"] != nil {
+		var policy struct {
+			AutoReset       *bool `json:"autoReset"`
+			ResetDays       int   `json:"resetDays"`
+			ResetDayOfMonth int   `json:"resetDayOfMonth"`
+		}
+		if err := json.Unmarshal(data, &policy); err != nil {
+			return err
+		}
+		if policy.AutoReset == nil {
+			return fmt.Errorf("inbound %q: reset policy requires autoReset", i.Tag)
+		}
+		i.AutoReset, i.ResetSet = *policy.AutoReset, true
+		i.ResetDays, i.ResetDayOfMonth = policy.ResetDays, policy.ResetDayOfMonth
+	}
+	delete(raw, "autoReset")
+	delete(raw, "resetDays")
+	delete(raw, "resetDayOfMonth")
+	delete(raw, "nextReset")
+
 	// Remaining fields
 	i.Options, err = json.MarshalIndent(raw, "", "  ")
 	return err
@@ -197,6 +234,10 @@ func (i Inbound) MarshalFull() (*map[string]interface{}, error) {
 	combined["volume"] = i.Volume
 	combined["up"] = i.Up
 	combined["down"] = i.Down
+	combined["autoReset"] = i.AutoReset
+	combined["resetDays"] = i.ResetDays
+	combined["resetDayOfMonth"] = i.ResetDayOfMonth
+	combined["nextReset"] = i.NextReset
 	combined["panel_uid"] = i.PanelUid
 	// Panel shape only — MarshalJSON (sing-box shape) must never carry this.
 	if i.NodeId != nil {

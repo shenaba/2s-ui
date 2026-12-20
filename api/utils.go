@@ -134,38 +134,8 @@ func getHostname(c *gin.Context) string {
 	return bareHost(c.Request.Host)
 }
 
-// bareHost strips the port and any IPv6 brackets, so the result is the host on
-// its own — the shape a config file wants (sing-box's "server", Clash's
-// "server", the vmess "add"). Whoever builds a URL out of it brackets it back
-// with util.HostForURI; doing that here instead would mean every config-shaped
-// consumer had to undo it, which is how "[2001:db8::1]" ended up in generated
-// configs in the first place (#1220).
-//
-// Anything reaching link generation must pass through here — a configured
-// domain included, since the settings form accepts whatever was pasted in.
 func bareHost(host string) string {
-	host = strings.TrimSpace(host)
-	// A pasted URL is rejected outright rather than trimmed into shape:
-	// SplitHostPort on "https://example.com" splits at the scheme's colon and
-	// hands back "https", which would then be baked into every generated link
-	// as the server name. Returning empty lets the caller fall back to the
-	// request Host, which is at least reachable.
-	if strings.ContainsAny(host, "/\\") {
-		return ""
-	}
-	if strings.Contains(host, ":") {
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		} else {
-			// No port to split off, so this is a bare IPv6 literal — a Host
-			// header always brackets one, but the settings field takes it
-			// either way. Unwrapping here is what makes the result uniform;
-			// discarding the value (what SplitHostPort's zero return used to
-			// do) silently blanked the host instead.
-			host = util.NormalizeHost(host)
-		}
-	}
-	return host
+	return util.BareHost(host)
 }
 
 func jsonMsg(c *gin.Context, msg string, err error) {
