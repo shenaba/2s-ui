@@ -22,9 +22,8 @@ Instead, report privately through one of these channels:
    Go to the **Security** tab of this repository and click
    **"Report a vulnerability"**. This keeps the report private until a fix is
    ready.
-2. If that is unavailable, open a minimal issue asking the maintainer to get in
-   touch — **without** including any vulnerability details — and we will arrange
-   a private channel.
+2. **Security email** (if GitHub reporting is unavailable)
+   Send your report privately to <shenabaa@gmail.com>.
 
 When reporting, please include:
 
