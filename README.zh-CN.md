@@ -93,7 +93,7 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 - `all`（不区分大小写）展开为该订阅者的全部节点。与 Clash 模板不同，这里不需要打开开关，`all` 总会展开；
 - `filter` 是正则，匹配到的节点追加到成员之后。要选单个节点，写 `^节点名$`；
-- 其余成员只能是其他分组或 `proxy`、`auto`、`direct`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
+- 其余成员只能是其他分组或 `proxy`、`auto`、`direct`、`block`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
 - `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`。
 
 ```json
@@ -107,7 +107,7 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 }
 ```
 
-展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。
+展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`block`、`all` 不能用作组名；节点与组同名时，节点会被改名。`block` 作为内置 `type: "block"` 出站注入（不会自动加入默认 `proxy` 选择组）。
 
 </details>
 

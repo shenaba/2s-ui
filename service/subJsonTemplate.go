@@ -161,7 +161,7 @@ const subGroupAll = "all"
 // subInjectedTags are the outbounds the generator always adds
 // (sub.defaultOutboundTags). A group can neither take one nor be unable to
 // name one. Tags are case-sensitive, so "Proxy" is free.
-var subInjectedTags = []string{"proxy", "auto", "direct"}
+var subInjectedTags = []string{"proxy", "auto", "direct", "block"}
 
 // SubOutboundGroup is one entry of the template's outbound_groups: a sing-box
 // selector or urltest whose members the generator resolves per subscriber.
@@ -212,7 +212,7 @@ func ParseSubOutboundGroups(value interface{}) ([]SubOutboundGroup, error) {
 		for _, member := range group.Members {
 			_, isGroup := members[member]
 			if !isGroup && !strings.EqualFold(member, subGroupAll) && !slices.Contains(subInjectedTags, member) {
-				return nil, common.NewErrorf("outbound_groups: group %q: member %q is not a group, proxy, auto, direct or all; pick routes with filter", group.Tag, member)
+				return nil, common.NewErrorf("outbound_groups: group %q: member %q is not a group, proxy, auto, direct, block or all; pick routes with filter", group.Tag, member)
 			}
 		}
 	}

@@ -699,7 +699,7 @@ func groupMembers(tags []string, links []detourLink) []string {
 
 // defaultOutboundTags are the tags addDefaultOutbounds injects. They are taken
 // before any route is named, so uniqueOutboundTags has to reserve them.
-var defaultOutboundTags = []string{"proxy", "auto", "direct"}
+var defaultOutboundTags = []string{"proxy", "auto", "direct", "block"}
 
 // uniqueOutboundTags renames duplicate tags in place, across every source that
 // feeds the outbound list. A collision has to degrade to a renamed route: both
@@ -739,6 +739,10 @@ func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, o
 		"type": "direct",
 		"tag":  "direct",
 	}
+	block := map[string]interface{}{
+		"type": "block",
+		"tag":  "block",
+	}
 
 	// No routes at all — e.g. every assigned inbound is disabled. urltest would
 	// have nothing to probe, and a nil outTags even marshals to `null`, which
@@ -752,6 +756,7 @@ func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, o
 				"type":      "selector",
 			},
 			direct,
+			block,
 		}, *outbounds...)
 		return
 	}
@@ -772,6 +777,7 @@ func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, o
 			"tolerance": 50,
 		},
 		direct,
+		block,
 	}
 	*outbounds = append(outbound, *outbounds...)
 }

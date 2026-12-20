@@ -371,7 +371,7 @@ func TestGetClash_NoRoutesStillImports(t *testing.T) {
 	}
 }
 
-// The default proxy/auto/direct tags are injected after the routes are named, so
+// The default proxy/auto/direct/block tags are injected after the routes are named, so
 // a route carrying one of those names collides with them just as fatally as two
 // routes colliding with each other.
 func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
@@ -384,13 +384,22 @@ func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
 		OutJson: json.RawMessage(`{"type":"vless","tag":"direct","server":"1.2.3.4","server_port":443,"transport":{}}`),
 		Options: json.RawMessage(`{}`),
 	}
+	blockInbound := &model.Inbound{
+		Type: "vless", Tag: "block",
+		Addrs:   json.RawMessage(`[]`),
+		OutJson: json.RawMessage(`{"type":"vless","tag":"block","server":"1.2.3.5","server_port":443,"transport":{}}`),
+		Options: json.RawMessage(`{}`),
+	}
 	if err := db.Create(local).Error; err != nil {
 		t.Fatalf("seed local inbound: %v", err)
+	}
+	if err := db.Create(blockInbound).Error; err != nil {
+		t.Fatalf("seed block inbound: %v", err)
 	}
 	client := &model.Client{
 		Enable: true, Name: "subdefault",
 		Config:   json.RawMessage(clientVlessConfig),
-		Inbounds: json.RawMessage(fmt.Sprintf(`[%d]`, local.Id)),
+		Inbounds: json.RawMessage(fmt.Sprintf(`[%d,%d]`, local.Id, blockInbound.Id)),
 		Links:    json.RawMessage(`[]`),
 	}
 	if err := db.Create(client).Error; err != nil {
@@ -415,6 +424,9 @@ func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
 	// The route yields, the injected default keeps the name.
 	if seen["direct-2"] != 1 {
 		t.Fatalf("colliding route must be renamed to direct-2, got tags %v", seen)
+	}
+	if seen["block-2"] != 1 {
+		t.Fatalf("colliding route must be renamed to block-2, got tags %v", seen)
 	}
 }
 
