@@ -84,6 +84,7 @@ const groupsTemplate = `{
 		{"type":"urltest","tag":"自动","outbounds":["ALL"],"interval":"10m"},
 		{"type":"selector","tag":"日本","filter":"-jp$"},
 		{"type":"selector","tag":"测速","outbounds":["auto","direct"]},
+		{"type":"selector","tag":"屏蔽","outbounds":["proxy","direct","block"]},
 		{"type":"selector","tag":"缺失","outbounds":["all","direct","direct"],"default":"nowhere"}
 	],
 	"rules": [{"action":"route","domain_suffix":["example.org"],"outbound":"日本"}],
@@ -106,6 +107,7 @@ func TestJsonOutboundGroupsExpand(t *testing.T) {
 		"自动": {Type: "urltest", Members: nodes, Interval: "10m"},
 		"日本": {Type: "selector", Members: []string{"multi-in-jp"}},
 		"测速": {Type: "selector", Members: []string{"auto", "direct"}},
+		"屏蔽": {Type: "selector", Members: []string{"proxy", "direct", "block"}},
 		// A default naming a route this subscriber lacks is left out:
 		// sing-box refuses a default outside the group.
 		"缺失": {Type: "selector", Members: append(append([]string{}, nodes...), "direct")},
@@ -139,6 +141,7 @@ func TestJsonOutboundGroupsWithoutRoutes(t *testing.T) {
 		"自动": {Type: "selector", Members: []string{"direct"}},
 		"日本": {Type: "selector", Members: []string{"direct"}},
 		"测速": {Type: "selector", Members: []string{"direct"}},
+		"屏蔽": {Type: "selector", Members: []string{"proxy", "direct", "block"}},
 		"缺失": {Type: "selector", Members: []string{"direct"}},
 	} {
 		got := outbounds[tag]
@@ -187,6 +190,7 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		"group not an object":  `{"outbound_groups":["proxy"]}`,
 		"no tag":               `{"outbound_groups":[{"type":"selector","outbounds":["direct"]}]}`,
 		"reserved tag":         `{"outbound_groups":[{"type":"selector","tag":"auto","outbounds":["direct"]}]}`,
+		"reserved block tag":   `{"outbound_groups":[{"type":"selector","tag":"block","outbounds":["direct"]}]}`,
 		"reserved keyword":     `{"outbound_groups":[{"type":"selector","tag":"All","outbounds":["direct"]}]}`,
 		"member names a route": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["v6-in","direct"]}]}`,
 		"misspelt group":       `{"outbound_groups":[{"type":"selector","tag":"自动","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["自动选泽"]}]}`,

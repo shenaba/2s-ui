@@ -103,7 +103,7 @@ The JSON subscription template (Settings → JSON subscription) takes a top-leve
 
 - `all` (any case) is every route of that subscriber. Unlike in the Clash template, no switch is needed: `all` is always expanded;
 - `filter` is a regex, and the routes it matches are added after the members. To pick one route, write `^its tag$`;
-- any other member must be another group or `proxy`, `auto` or `direct`, and a misspelt one is refused at save. Route tags differ per subscriber, so routes cannot be named as members;
+- any other member must be another group or `proxy`, `auto`, `direct` or `block`, and a misspelt one is refused at save. Route tags differ per subscriber, so routes cannot be named as members;
 - a `default` naming a route the subscriber does not have is left out, and `auto` is skipped for a subscriber with no routes.
 
 ```json
@@ -117,7 +117,7 @@ The JSON subscription template (Settings → JSON subscription) takes a top-leve
 }
 ```
 
-A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be group tags; a route named like a group is renamed.
+A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct`, `block` and `all` cannot be group tags; a route named like a group is renamed. `block` is injected as a `type: "block"` outbound (not included in the default `proxy` selector).
 
 </details>
 
