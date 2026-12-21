@@ -38,7 +38,18 @@ func (o *Endpoint) UnmarshalJSON(data []byte) error {
 		o.TlsId = uint(val)
 	}
 	delete(raw, "tls_id")
-	delete(raw, "tls")
+	// Endpoint types with protocol-specific TLS accept inline material in
+	// sing-box JSON and imported OpenVPN profiles. Keep that object alongside
+	// other options, not in the database association. A chosen panel TLS
+	// template still takes precedence in MarshalJSON.
+	switch o.Type {
+	case "openconnect", "openvpn-client", "openvpn-server":
+		if _, ok := raw["tls"].(map[string]interface{}); !ok {
+			delete(raw, "tls")
+		}
+	default:
+		delete(raw, "tls")
+	}
 	o.Ext, _ = json.MarshalIndent(raw["ext"], "", "  ")
 	delete(raw, "ext")
 

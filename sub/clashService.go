@@ -71,7 +71,7 @@ func (s *ClashService) GetClash(subId string) (*string, []string, error) {
 	}
 
 	// External links, joining below, say for themselves (#346).
-	opts := outboundOpts{realityMLKEM: s.SettingService.SubRealityMLKEM(database.GetDB())}
+	opts := outboundOpts{realityMLKEM: s.SettingService.SubRealityMLKEM(database.GetDB()), clashCertificatePin: true}
 	outbounds, outTags, links, err := s.getOutboundsWith(client.Config, inDatas, nodeRemark(&s.SettingService, client), opts)
 	if err != nil {
 		return nil, nil, err
@@ -385,11 +385,17 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 					proxy["sni"] = sni
 				}
 			}
-			if insecure, ok := tls["insecure"].(bool); ok && insecure {
-				proxy["skip-cert-verify"] = insecure
+			fingerprint := util.NormalizeCertificateFingerprint(util.AsString(tls[util.ClashCertificateFingerprintKey]))
+			if fingerprint == "" {
+				fingerprint = util.CertSha256Hex(util.CertPEMFromTLS(tls))
 			}
-			if fp := util.CertSha256Hex(util.CertPEMFromTLS(tls)); fp != "" {
-				proxy["fingerprint"] = fp
+			if fingerprint != "" {
+				proxy["fingerprint"] = fingerprint
+			}
+			// Never turn a public-key pin that Clash cannot express into
+			// unrestricted acceptance of any certificate.
+			if util.AsBool(tls["insecure"]) && (fingerprint != "" || len(util.AsStringList(tls["certificate_public_key_sha256"])) == 0) {
+				proxy["skip-cert-verify"] = true
 			}
 			// ech outbounds
 			if ech, ok := tls["ech"].(map[string]interface{}); ok && util.AsBool(ech["enabled"]) {
@@ -711,11 +717,91 @@ func buildProxyGroups(output map[string]interface{}, proxyTags []string, noDefGr
 	// noDefGrp leaves defaultGroups nil, so this is the custom groups alone.
 	proxyGroups := mergeProxyGroups(defaultGroups, customGroups)
 
+	known := clashKnownNames(output["proxies"], proxyGroups)
 	if len(proxyGroups) > 0 || !noDefGrp {
-		resolveProxyGroupTags(proxyGroups, proxyTags, sprtAll)
+		resolveProxyGroupTags(proxyGroups, proxyTags, sprtAll, known)
 		output["proxy-groups"] = proxyGroups
 	}
+	pruneUnavailableClashRules(output, known)
 	return nil
+}
+
+func clashKnownNames(proxies interface{}, groups []map[string]interface{}) map[string]bool {
+	known := make(map[string]bool)
+	for _, entries := range [][]map[string]interface{}{proxyGroupList(proxies), groups} {
+		for _, entry := range entries {
+			if name, ok := entry["name"].(string); ok && name != "" {
+				known[name] = true
+			}
+		}
+	}
+	return known
+}
+
+func knownClashName(name string, names map[string]bool) bool {
+	if names[name] {
+		return true
+	}
+	switch strings.ToUpper(name) {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+		return true
+	default:
+		return false
+	}
+}
+
+func clashGroupHasProvider(group map[string]interface{}) bool {
+	return len(proxyNames(group["use"])) > 0 || util.AsBool(group["include-all"]) ||
+		util.AsBool(group["include-all-proxies"]) || util.AsBool(group["include-all-providers"])
+}
+
+func pruneUnavailableClashRules(config map[string]interface{}, names map[string]bool) {
+	filter := func(rules []interface{}) []interface{} {
+		kept := make([]interface{}, 0, len(rules))
+		for _, item := range rules {
+			if rule, ok := item.(string); ok {
+				if name := clashRuleTarget(rule); name != "" && !knownClashName(name, names) {
+					continue
+				}
+			}
+			kept = append(kept, item)
+		}
+		return kept
+	}
+	if rules, ok := config["rules"].([]interface{}); ok {
+		config["rules"] = filter(rules)
+	}
+	if subRules, ok := config["sub-rules"].(map[string]interface{}); ok {
+		for name, body := range subRules {
+			if rules, ok := body.([]interface{}); ok {
+				subRules[name] = filter(rules)
+			}
+		}
+	}
+}
+
+// MATCH is deliberately left alone: removing a catch-all can change the
+// routing of everything that didn't match earlier. SUB-RULE names a list,
+// not a proxy. Ordinary rule targets are followed only by rule modifiers.
+func clashRuleTarget(rule string) string {
+	fields := strings.Split(rule, ",")
+	if len(fields) < 3 {
+		return ""
+	}
+	switch strings.ToUpper(strings.TrimSpace(fields[0])) {
+	case "MATCH", "SUB-RULE":
+		return ""
+	}
+	for index := len(fields) - 1; index >= 2; index-- {
+		field := strings.TrimSpace(fields[index])
+		switch strings.ToLower(field) {
+		case "no-resolve", "src":
+			continue
+		default:
+			return field
+		}
+	}
+	return ""
 }
 
 func proxyGroupList(pg interface{}) []map[string]interface{} {
@@ -772,7 +858,7 @@ func mergeProxyGroup(dst, src map[string]interface{}) {
 	}
 }
 
-func resolveProxyGroupTags(groups []map[string]interface{}, proxyTags []string, sprtAll bool) {
+func resolveProxyGroupTags(groups []map[string]interface{}, proxyTags []string, sprtAll bool, known map[string]bool) {
 	for _, group := range groups {
 		proxies := proxyNames(group["proxies"])
 		if sprtAll {
@@ -781,8 +867,22 @@ func resolveProxyGroupTags(groups []map[string]interface{}, proxyTags []string, 
 		if filter, _ := group["filter"].(string); filter != "" {
 			proxies = appendProxyNames(proxies, filteredProxyTags(proxyTags, filter))
 		}
-		if len(proxies) > 0 {
-			group["proxies"] = proxies
+		members := proxies[:0]
+		for _, name := range proxies {
+			if knownClashName(name, known) || (!sprtAll && strings.EqualFold(name, "all")) {
+				members = append(members, name)
+			}
+		}
+		if len(members) == 0 && !clashGroupHasProvider(group) {
+			members = append([]string(nil), proxyTags...)
+			if len(members) == 0 {
+				members = []string{"REJECT"}
+			}
+		}
+		if len(members) > 0 {
+			group["proxies"] = members
+		} else {
+			delete(group, "proxies")
 		}
 	}
 }

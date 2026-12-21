@@ -1,5 +1,15 @@
 // Generated from design_handoff_2s_ui_console dictionaries (gen-ui-locales.mjs)
 export default {
+  epImportTitle: "导入端点配置",
+  epImportHint: "支持 OpenVPN .ovpn、WireGuard .conf 和 sing-box JSON。只在本地预览，点击创建端点后才会保存。",
+  epImportFile: "选择本地文件",
+  epImportPaste: "或粘贴配置",
+  epImportPreview: "预览",
+  epImportReview: "查看并编辑",
+  epImportReadFailed: "读取配置失败。",
+  epImportTooLarge: "配置不能超过 512 KiB。",
+  epImportMissingTrust: "TLS 客户端需要配置内嵌 CA 或指纹，也可以选择包含其中一项的 TLS 模板。",
+  epImportInlineTLS: "这个端点含有内嵌 TLS 设置；选用兼容的 TLS 模板后，会优先使用模板。",
   ruleNew: "新建路由规则",
   ruleSub: "匹配流量并执行动作",
   ruleEdit: "路由规则",

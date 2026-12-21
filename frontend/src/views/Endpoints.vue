@@ -5,7 +5,13 @@
     :data="drawer.data"
     :tags="endpointTags"
     :tls-configs="tlsConfigs"
-    @close="drawer.visible = false"
+    @close="closeDrawer"
+  />
+  <EndpointImport
+    :open="importOpen"
+    :tags="allImportedTags"
+    @close="importOpen = false"
+    @pick="reviewImportedEndpoint"
   />
   <StatsModal
     :visible="stats.visible"
@@ -15,6 +21,14 @@
   />
   <WgQrModal :visible="qrcode.visible" :data="qrcode.data" @close="qrcode.visible = false" />
 
+  <OvpnProfileModal
+    :visible="ovpnProfile.visible"
+    :endpoint-id="ovpnProfile.id"
+    :endpoint-tag="ovpnProfile.tag"
+    :users="ovpnProfile.users"
+    @close="closeOvpnProfile"
+  />
+
   <!-- delete confirmation -->
   <DeleteConfirm :open="del.visible" :loading="deleting" @close="del.visible = false" @confirm="confirmDelete" />
 
@@ -22,6 +36,9 @@
     <div class="toolbar" style="justify-content: center;">
       <Btn variant="primary" sm @click="openDrawer(0)">
         <Ico name="plus" :size="15" /> {{ $t('actions.add') }}
+      </Btn>
+      <Btn sm @click="importOpen = true">
+        <Ico name="upload" :size="15" /> {{ $t('ui.import') }}
       </Btn>
       <Btn
         sm
@@ -66,6 +83,13 @@
             @click="showQrCode(item.id)"
           />
           <CardBtn
+            v-if="item.type === 'openvpn-server' && item.mode !== 'static_key' && item.users?.length"
+            icon="qr"
+            border
+            :title="$t('types.ovpn.exportTitle')"
+            @click="showOvpnProfile(item)"
+          />
+          <CardBtn
             v-if="dataStore.enableTraffic"
             icon="chart"
             border
@@ -92,7 +116,9 @@ import CardBtn from '@/components/ui/CardBtn.vue'
 import EntityCard, { EntityRow } from '@/components/ui/EntityCard.vue'
 import UrlTestTarget from '@/components/UrlTestTarget.vue'
 import EndpointDrawer from '@/layouts/drawers/endpoint/EndpointDrawer.vue'
+import EndpointImport from '@/layouts/drawers/endpoint/EndpointImport.vue'
 import WgQrModal from '@/layouts/drawers/endpoint/WgQrModal.vue'
+import OvpnProfileModal from '@/layouts/drawers/endpoint/OvpnProfileModal.vue'
 import StatsModal from '@/layouts/drawers/StatsModal.vue'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -145,6 +171,17 @@ const openDrawer = (id: number) => {
   drawer.value.visible = true
 }
 
+const closeDrawer = () => { drawer.value = { visible: false, id: 0, data: '' } }
+const importOpen = ref(false)
+const allImportedTags = computed(() =>
+  [...dataStore.endpoints, ...dataStore.inbounds, ...dataStore.outbounds].map(e => String(e.tag)))
+const reviewImportedEndpoint = (endpoint: Record<string, unknown>) => {
+  importOpen.value = false
+  // id=0 always uses the standard create-endpoint save path. The parser also
+  // removed any persisted ID in the source data.
+  drawer.value = { visible: true, id: 0, data: JSON.stringify(endpoint) }
+}
+
 const stats = ref({ visible: false, resource: 'endpoint', tag: '' })
 const showStats = (tag: string) => {
   stats.value.tag = tag
@@ -156,6 +193,19 @@ const showQrCode = (id: number) => {
   qrcode.value.data = endpoints.value.findLast((o) => o.id == id)
   qrcode.value.visible = true
 }
+
+const ovpnProfile = ref<{ visible: boolean; id: number; tag: string; users: string[] }>({
+  visible: false, id: 0, tag: '', users: [],
+})
+const showOvpnProfile = (item: Endpoint) => {
+  // The modal needs only usernames. Each requested profile is generated from
+  // the latest committed endpoint through the panel-only API.
+  const users = Array.isArray(item.users)
+    ? item.users.flatMap((row: { username?: unknown }) => typeof row?.username === 'string' && row.username ? [row.username] : [])
+    : []
+  ovpnProfile.value = { visible: true, id: item.id, tag: item.tag, users }
+}
+const closeOvpnProfile = () => { ovpnProfile.value = { visible: false, id: 0, tag: '', users: [] } }
 
 // ---------------- delete (with confirm) ----------------
 const del = ref({ visible: false, tag: '' })

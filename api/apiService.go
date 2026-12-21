@@ -360,6 +360,10 @@ func (a *ApiService) CheckChanges(c *gin.Context) {
 	jsonObj(c, changes, nil)
 }
 
+func (a *ApiService) ClearChangeHistory(c *gin.Context) {
+	jsonMsg(c, "clearChanges", a.ConfigService.ClearChangeHistory())
+}
+
 func (a *ApiService) GetKeypairs(c *gin.Context) {
 	kType := c.Query("k")
 	options := c.Query("o")

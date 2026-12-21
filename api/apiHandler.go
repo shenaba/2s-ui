@@ -71,6 +71,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.UpdatePanel(c)
 	case "resetTraffic":
 		a.ApiService.ResetTraffic(c)
+	case "exportOpenVPNProfile":
+		a.ApiService.ExportOpenVPNProfile(c)
 	case "linkConvert":
 		a.ApiService.LinkConvert(c)
 	case "subConvert":
@@ -89,6 +91,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.DeleteCert(c)
 	case "saveManualCert":
 		a.ApiService.SaveManualCert(c)
+	case "clearChanges":
+		a.ApiService.ClearChangeHistory(c)
 	case "importdb":
 		a.ApiService.ImportDb(c)
 	case "addToken":

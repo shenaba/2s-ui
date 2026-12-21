@@ -72,6 +72,11 @@ func (c *CronJob) Start(loc *time.Location, statsBucketSeconds int64) error {
 	// is 0. Registering it only when the panel started with a positive value
 	// left the cleanup dead after turning history on at runtime.
 	addJob("@daily", NewDelStatsJob(), "old stats cleanup")
+	addJob("@daily", cron.FuncJob(func() {
+		if err := (&service.ConfigService{}).PruneChangeHistory(time.Now()); err != nil {
+			logger.Warning("unable to prune change history: ", err)
+		}
+	}), "retention cleanup for change history")
 	// Start core if it is not running
 	addJob("@every 5s", NewCheckCoreJob(), "core watchdog")
 	// One existing node controller, with independent cron slots: a slow

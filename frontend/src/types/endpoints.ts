@@ -1,5 +1,5 @@
-import { Dial } from "./dial"
-import { UdpNatFields } from "./inbounds"
+import type { Dial } from "./dial"
+import type { UdpNatFields } from "./inbounds"
 
 export const EpTypes = {
   Wireguard: 'wireguard',

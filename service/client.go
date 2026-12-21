@@ -1061,7 +1061,7 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		err = tx.Model(model.Changes{}).Create(&changes).Error
+		err = writeChanges(tx, changes...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1626,7 +1626,7 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 
 	// Save changes
 	if len(changes) > 0 {
-		err = tx.Model(model.Changes{}).Create(&changes).Error
+		err = writeChanges(tx, changes...)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -1690,13 +1690,13 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 			return result.Error
 		}
 		if result.RowsAffected > 0 {
-			if err := tx.Create(&model.Changes{
+			if err := writeChanges(tx, model.Changes{
 				DateTime: dt,
 				Actor:    "ResetTrafficJob",
 				Key:      "clients",
 				Action:   "reset",
 				Obj:      json.RawMessage("\"all\""),
-			}).Error; err != nil {
+			}); err != nil {
 				return err
 			}
 			marked = true

@@ -100,6 +100,18 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
+		if endpoint.Type == "openvpn-server" {
+			var previous model.Endpoint
+			if act == "edit" {
+				if err := tx.Preload("Tls").Where("id = ?", endpoint.Id).First(&previous).Error; err != nil {
+					return false, err
+				}
+			}
+			if err := allowOpenVPNPasswordUsersChange(endpoint, previous); err != nil {
+				return false, err
+			}
+		}
+
 		if endpoint.Type == "warp" {
 			if act == "new" {
 				err = s.WarpService.RegisterWarp(&endpoint)

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/shenaba/2s-ui/util/common"
@@ -11,6 +12,7 @@ import (
 	_ "github.com/sagernet/sing-box/experimental/v2rayapi"
 	"github.com/sagernet/sing-box/option"
 	_ "github.com/sagernet/sing-box/transport/v2rayquic"
+	"github.com/sagernet/sing/service"
 )
 
 type Core struct {
@@ -20,9 +22,11 @@ type Core struct {
 	// and stats cron jobs, and the websocket read pump. cron.Stop does not wait
 	// for in-flight jobs, so a shutdown reliably overlaps a checkCore run; the
 	// race detector flags it on every restart.
-	mu        sync.RWMutex
-	isRunning bool
-	instance  *Box
+	mu          sync.RWMutex
+	isRunning   bool
+	instance    *Box
+	starting    *startAttempt
+	stopContext context.CancelCauseFunc
 
 	// ctx carries the protocol registries. Built once in NewCore and never
 	// reassigned, so it needs no lock -- unlike the managers this type used to
@@ -33,6 +37,15 @@ type Core struct {
 	// off the live Box now; see running.
 	ctx context.Context
 }
+
+type startAttempt struct {
+	cancel context.CancelCauseFunc
+	box    *Box // protected by Core.mu
+}
+
+// ErrStartCancelled marks an intentionally superseded or stopped startup, not
+// a broken configuration. The watchdog should not apply its failure cooldown.
+var ErrStartCancelled = errors.New("core start cancelled")
 
 // running returns the live box, or an error naming why there is none.
 //
@@ -109,6 +122,38 @@ func (c *Core) parseConfig(sbConfig []byte) (option.Options, error) {
 }
 
 func (c *Core) Start(sbConfig []byte) error {
+	return c.StartIf(sbConfig, nil)
+}
+
+// StartIf lets the panel check whether its assembled configuration is still
+// wanted. The predicate must not call back into Core; it runs under Core.mu
+// after a cancellation target has been installed.
+func (c *Core) StartIf(sbConfig []byte, allowed func() bool) error {
+	ctx, cancel := context.WithCancelCause(service.ExtendContext(c.ctx))
+	attempt := &startAttempt{cancel: cancel}
+	c.mu.Lock()
+	if c.starting != nil || c.isRunning {
+		c.mu.Unlock()
+		cancel(nil)
+		return common.NewError("core is already running or starting")
+	}
+	c.starting = attempt
+	if allowed != nil && !allowed() {
+		cancel(ErrStartCancelled)
+	}
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.starting == attempt {
+			c.starting = nil
+			cancel(nil)
+		}
+	}()
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+
 	// Returned, not just logged. A config sing-box cannot parse left opt at
 	// its zero value and carried on: NewBox happily builds a box with no
 	// inbounds at all, Start succeeds and IsRunning reports true -- so the
@@ -132,7 +177,7 @@ func (c *Core) Start(sbConfig []byte) error {
 	// exposed a box that had not started yet, and the write itself raced every
 	// GetInstance reader.
 	instance, err := NewBox(Options{
-		Context: c.ctx,
+		Context: ctx,
 		Options: opt,
 	})
 	if err != nil {
@@ -142,31 +187,65 @@ func (c *Core) Start(sbConfig []byte) error {
 		return err
 	}
 
-	err = instance.Start()
-	if err != nil {
+	c.mu.Lock()
+	attempt.box = instance
+	cause := context.Cause(ctx)
+	c.mu.Unlock()
+	if cause != nil {
 		_ = instance.Close()
-		c.mu.Lock()
-		c.instance = nil
-		c.isRunning = false
-		c.mu.Unlock()
-		return err
+		return cause
 	}
 
+	err = instance.Start()
 	c.mu.Lock()
-	c.instance = instance
-	c.isRunning = true
+	cause = context.Cause(ctx)
+	if err == nil && cause == nil {
+		c.instance = instance
+		c.isRunning = true
+		c.starting = nil
+		c.stopContext = cancel
+		c.mu.Unlock()
+		return nil
+	}
 	c.mu.Unlock()
-	return nil
+	_ = instance.Close()
+	return errors.Join(cause, err)
+}
+
+// CancelStart interrupts network work on a box not yet published. CloseAll
+// also interrupts startup work whose connection has already been tracked.
+// Lifecycle scope cleanup still belongs to the startup goroutine.
+func (c *Core) CancelStart() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	attempt := c.starting
+	var box *Box
+	if attempt != nil {
+		attempt.cancel(ErrStartCancelled)
+		box = attempt.box
+	}
+	c.mu.Unlock()
+	if box != nil {
+		box.connection.CloseAll()
+	}
 }
 
 func (c *Core) Stop() error {
+	c.CancelStart()
 	// Publish "stopped" first, then close outside the lock: readers see the
 	// core as down immediately instead of blocking behind a slow teardown.
 	c.mu.Lock()
-	instance := c.instance
+	instance, cancel := c.instance, c.stopContext
 	c.isRunning = false
-	c.instance = nil
+	c.instance, c.stopContext = nil, nil
 	c.mu.Unlock()
+	if cancel != nil {
+		// Keep the context live during teardown so QUIC and other protocols
+		// can still send their normal graceful close notifications.
+		defer cancel(nil)
+	}
 	if instance == nil {
 		return nil
 	}

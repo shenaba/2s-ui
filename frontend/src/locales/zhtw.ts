@@ -138,6 +138,7 @@ export default {
     value: "價值",
   },
   actions: {
+    clearChanges: "清除變更日誌",
     action: "操作",
     add: "添加",
     addbulk: "批量添加",
@@ -236,6 +237,7 @@ export default {
     noRemoteInbounds: "該節點沒有入站",
   },
   admin: {
+    clearChangesConfirm: "要永久清除所有變更記錄（包含目前篩選範圍以外的記錄）嗎？不會影響設定、用戶端或流量統計。",
     changeCred: "更改憑據",
     oldPass: "當前密碼",
     newUname: "新用戶名",
@@ -266,6 +268,10 @@ export default {
     },
   },
   setting: {
+    changesLog: "記錄設定變更",
+    changesLogHint: "關閉後不再新增記錄，現有的記錄仍會保留。",
+    changesAge: "變更日誌保留天數",
+    changesAgeHint: "填 0 代表永久保留；其他數值會每天清除到期記錄。",
     interface: "界面",
     sub: "訂閱",
     addr: "地址",

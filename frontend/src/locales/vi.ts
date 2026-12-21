@@ -138,6 +138,7 @@ export default {
     value: "Giá trị",
   },
   actions: {
+    clearChanges: "Xóa nhật ký thay đổi",
     action: "Hành động",
     add: "Thêm",
     addbulk: "Thêm Hàng loạt",
@@ -236,6 +237,7 @@ export default {
     noRemoteInbounds: "Node này không có inbound",
   },
   admin: {
+    clearChangesConfirm: "Xóa vĩnh viễn toàn bộ nhật ký, kể cả các mục ngoài bộ lọc hiện tại? Cấu hình, ứng dụng khách và thống kê lưu lượng không bị ảnh hưởng.",
     changeCred: "Thay đổi thông tin đăng nhập",
     oldPass: "Mật khẩu hiện tại",
     newUname: "Tên người dùng mới",
@@ -266,6 +268,10 @@ export default {
     },
   },
   setting: {
+    changesLog: "Ghi lại thay đổi cấu hình",
+    changesLogHint: "Tắt tùy chọn sẽ ngừng ghi mới và giữ nguyên nhật ký hiện có.",
+    changesAge: "Số ngày giữ nhật ký thay đổi",
+    changesAgeHint: "0 giữ toàn bộ nhật ký. Nếu đặt số ngày, các mục cũ sẽ được dọn hằng ngày.",
     interface: "Giao diện",
     sub: "Đăng ký",
     addr: "Địa chỉ",

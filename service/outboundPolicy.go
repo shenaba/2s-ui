@@ -383,7 +383,7 @@ func (s *ConfigService) ApplyOutboundPolicy(p OutboundPolicy, actor string) (boo
 			return errPolicyConfig
 		}
 		audit, _ := json.Marshal(map[string]string{"tag": p.Tag})
-		return tx.Create(&model.Changes{DateTime: time.Now().Unix(), Actor: actor, Key: "outbounds", Action: "edit", Obj: audit}).Error
+		return writeChanges(tx, model.Changes{DateTime: time.Now().Unix(), Actor: actor, Key: "outbounds", Action: "edit", Obj: audit})
 	})
 	if err != nil {
 		return false, policyError(err)

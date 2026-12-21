@@ -315,26 +315,13 @@ func (s *Server) Start() (err error) {
 }
 
 func (s *Server) Stop() error {
-	var err error
+	defer s.cancel()
 	if s.httpServer != nil {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
-		err = s.httpServer.Shutdown(shutdownCtx)
-		cancelShutdown()
-		if err != nil {
-			s.cancel()
-			if s.listener != nil {
-				_ = s.listener.Close()
-			}
-			return err
-		}
-	} else if s.listener != nil {
-		err = s.listener.Close()
-		if err != nil {
-			s.cancel()
-			return err
-		}
+		return network.ShutdownHTTPServer(s.httpServer, 30*time.Second)
 	}
-	s.cancel()
+	if s.listener != nil {
+		return s.listener.Close()
+	}
 	return nil
 }
 

@@ -22,6 +22,9 @@
           </Select>
         </Field>
         <div style="flex: 1;" />
+        <Btn v-if="!actor" :disabled="clearing" style="color: var(--rose);" @click="confirmClear = true">
+          {{ $t('actions.clearChanges') }}
+        </Btn>
         <Btn :loading="loading" @click="loadData"><Ico name="refresh" :size="15" /> {{ $t('actions.update') }}</Btn>
       </div>
 
@@ -71,6 +74,13 @@
       </div>
     </div>
   </Modal>
+  <Modal :open="open && confirmClear" :title="$t('actions.clearChanges')" :width="420" @close="confirmClear = false">
+    <div style="padding: 18px; font-size: 13.5px;">{{ $t('admin.clearChangesConfirm') }}</div>
+    <template #footer>
+      <Btn @click="confirmClear = false">{{ $t('no') }}</Btn>
+      <Btn :loading="clearing" style="color: var(--rose);" @click="clearHistory">{{ $t('yes') }}</Btn>
+    </template>
+  </Modal>
 </template>
 
 <script lang="ts" setup>
@@ -94,6 +104,9 @@ defineEmits<{ close: [] }>()
 const keys = ['inbounds', 'outbounds', 'clients', 'route', 'tls', 'experimental']
 
 const loading = ref(false)
+const clearing = ref(false)
+const confirmClear = ref(false)
+let loadVersion = 0
 const changes = ref<any[]>([])
 const user = ref('')
 const key = ref('')
@@ -101,12 +114,27 @@ const chngCount = ref(10)
 const expanded = ref<number[]>([])
 
 const loadData = async () => {
+  const version = ++loadVersion
   loading.value = true
   const data = await HttpUtils.get('api/changes', { a: user.value, k: key.value, c: chngCount.value })
+  if (version !== loadVersion) return
   if (data.success) {
     changes.value = data.obj ?? []
   }
   loading.value = false
+}
+
+const clearHistory = async () => {
+  if (clearing.value) return
+  clearing.value = true
+  const response = await HttpUtils.post('api/clearChanges', {})
+  if (response.success) {
+    confirmClear.value = false
+    changes.value = []
+    expanded.value = []
+    if (props.open) await loadData()
+  }
+  clearing.value = false
 }
 
 const toggleExpand = (id: number) => {
@@ -121,6 +149,9 @@ const dateFormatted = (dt: number): string => {
 }
 
 watch(() => props.open, (v) => {
+  loadVersion++
+  confirmClear.value = false
+  loading.value = false
   changes.value = []
   expanded.value = []
   user.value = props.actor

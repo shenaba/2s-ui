@@ -125,6 +125,10 @@ func InitDB(dbPath string) error {
 		return err
 	}
 
+	if err := seedRoutingDefaultsProfile(db); err != nil {
+		return err
+	}
+
 	// Default Outbounds
 	if !db.Migrator().HasTable(&model.Outbound{}) {
 		db.Migrator().CreateTable(&model.Outbound{})

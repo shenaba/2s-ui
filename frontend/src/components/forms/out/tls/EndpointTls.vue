@@ -7,6 +7,7 @@
         <option v-for="c in (tlsConfigs ?? [])" :key="c.id" :value="c.id">{{ c.name }}</option>
       </Select>
     </Field>
+    <MHint v-if="endpoint.tls">{{ $t('ui.epImportInlineTLS') }}</MHint>
     <!-- OpenConnect and OpenVPN define their own TLS options rather than using
          sing-box's, so only the overlapping fields are carried over. The ones
          that would silently not apply are called out instead of dropped in

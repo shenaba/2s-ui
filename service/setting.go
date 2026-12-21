@@ -30,7 +30,8 @@ var CronParser = cron.NewParser(
 	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
 )
 
-var defaultConfig = `{
+// Legacy fallback for an existing or restored database without a saved config.
+const defaultConfig = `{
   "log": {
     "level": "info"
   },
@@ -75,6 +76,7 @@ var protectedSettings = map[string]bool{
 	database.MigratedClientOrderKey:       true,
 	database.MigratedRuleActionOptionsKey: true,
 	database.MigratedRemovedServicesKey:   true,
+	database.RoutingDefaultsProfileKey:    true,
 	// Not seeded with the others, but GetAllSetting reads the whole table, so
 	// the row reaches the settings form as soon as the switch has been used
 	// once -- and the form posts back what it was given. maintenance has an
@@ -109,6 +111,8 @@ var defaultValueMap = map[string]string{
 	"loginFailWindow":    "5",
 	"loginBanDuration":   "15",
 	"trafficAge":         "30",
+	changesLogKey:        "true",
+	changesAgeKey:        "0",
 	"statsBucketSeconds": "60",
 	"timeLocation":       "Asia/Tehran",
 	"subListen":          "",
@@ -212,6 +216,16 @@ func (s *SettingService) GetAllSetting() (*map[string]string, error) {
 
 	for key, defaultValue := range defaultValueMap {
 		if _, exists := allSetting[key]; !exists {
+			// These controls have read-time defaults and a transactional
+			// insert-on-write. A settings GET must not race a first save by
+			// seeding the old default over the new operator choice.
+			if key == changesLogKey || key == changesAgeKey {
+				allSetting[key] = defaultValue
+				continue
+			}
+			if key == "config" {
+				defaultValue = routingConfigDefault(allSetting[database.RoutingDefaultsProfileKey])
+			}
 			err = s.saveSetting(key, defaultValue)
 			if err != nil {
 				return nil, err
@@ -272,7 +286,9 @@ func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
 	// Clients survive a settings reset. Re-running their one-time sort on
 	// the next start would discard every priority set since the upgrade.
-	return db.Where("key <> ?", database.MigratedClientOrderKey).Delete(model.Setting{}).Error
+	return db.Where("key NOT IN ?", []string{
+		database.MigratedClientOrderKey, database.RoutingDefaultsProfileKey,
+	}).Delete(model.Setting{}).Error
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {
@@ -832,7 +848,21 @@ func (s *SettingService) GetFinalSubURI(host string) (string, error) {
 }
 
 func (s *SettingService) GetConfig() (string, error) {
-	return s.getString("config")
+	setting, err := s.getSetting("config")
+	if err == nil {
+		return setting.Value, nil
+	}
+	if !database.IsNotFound(err) {
+		return "", err
+	}
+	profile, err := s.getSetting(database.RoutingDefaultsProfileKey)
+	if database.IsNotFound(err) {
+		return routingConfigDefault(""), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return routingConfigDefault(profile.Value), nil
 }
 
 func (s *SettingService) SetConfig(config string) error {
@@ -1032,9 +1062,27 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
-		err = tx.Model(model.Setting{}).Where("key = ?", key).Update("value", obj).Error
-		if err != nil {
-			return err
+		if key == changesLogKey && obj != "true" && obj != "false" {
+			return common.NewError("invalid changesLog: enter true or false")
+		}
+		if key == changesAgeKey {
+			days, err := changeRetentionDays(obj)
+			if err != nil {
+				return err
+			}
+			obj = strconv.FormatInt(days, 10)
+		}
+		write := tx.Model(model.Setting{}).Where("key = ?", key).Update("value", obj)
+		if write.Error != nil {
+			return write.Error
+		}
+		// These two policies are not seeded by the settings GET. Insert
+		// a missing policy in this same transaction; other settings retain
+		// their existing write behavior.
+		if write.RowsAffected == 0 && (key == changesLogKey || key == changesAgeKey) {
+			if err := tx.Create(&model.Setting{Key: key, Value: obj}).Error; err != nil {
+				return err
+			}
 		}
 	}
 	if err = checkCertPairs(tx, settings); err != nil {

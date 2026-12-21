@@ -432,10 +432,10 @@ func (s *NodeSyncService) AdoptInbounds(nodeId uint, inboundIDs []uint, initUser
 			// The ids actually bound, not the ones asked for.
 			obj["initUsers"] = bound
 		}
-		if err := tx.Create(&model.Changes{
+		if err := writeChanges(tx, model.Changes{
 			DateTime: dt, Actor: actor, Key: "inbounds", Action: "adopt",
 			Obj: json.RawMessage(mustJSON(obj)),
-		}).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 		// Mark for sync inside the tx: if the caller's immediate push is
@@ -1042,10 +1042,10 @@ func (s *NodeSyncService) refreshReplicas(node *model.Node, client *http.Client,
 			if err := (&ClientService{}).UpdateLinksByInboundChange(tx, &[]model.Inbound{*fresh}, "", cur.Tag); err != nil {
 				return err
 			}
-			return tx.Create(&model.Changes{
+			return writeChanges(tx, model.Changes{
 				DateTime: time.Now().Unix(), Actor: "NodeSync", Key: "inbounds", Action: "edit",
 				Obj: json.RawMessage(mustJSON(map[string]interface{}{"tag": fresh.Tag, "node": node.Name})),
-			}).Error
+			})
 		}); err != nil {
 			logger.Warning("reconcile: node ", node.Name, ": refresh replica ", cur.Tag, " as ", fresh.Tag, ": ", err)
 			continue

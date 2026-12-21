@@ -1,7 +1,9 @@
 package util
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +16,10 @@ import (
 )
 
 func GetOutbound(uri string, i int) (*map[string]interface{}, string, error) {
+	return getOutbound(uri, i, false)
+}
+
+func getOutbound(uri string, i int, forClash bool) (*map[string]interface{}, string, error) {
 	u, err := url.Parse(uri)
 	if isShadowsocksLink(uri) && (err != nil || u.User == nil) {
 		if rebuilt, ok := rebuildShadowsocksLink(uri); ok {
@@ -23,7 +29,7 @@ func GetOutbound(uri string, i int) (*map[string]interface{}, string, error) {
 	if err == nil {
 		switch u.Scheme {
 		case "vmess":
-			return vmess(vmessPayload(uri), i)
+			return vmess(vmessPayload(uri), i, forClash)
 		case "vless":
 			return vless(u, i)
 		case "trojan":
@@ -129,11 +135,10 @@ func httpProxy(u *url.URL, i int) (*map[string]interface{}, string, error) {
 		"server_port": port,
 	}
 	if u.Scheme == "https" {
-		// httpLink picks its scheme from each address's own tls.enabled, so
-		// the scheme is the only thing in the link that says the listener
-		// speaks TLS. server_name is left to sing-box, which defaults it to
-		// the server address -- which is what the link carries.
-		http["tls"] = map[string]interface{}{"enabled": true}
+		// HTTPS itself enables TLS. Optional SNI and trust settings use the
+		// same fields as other URI forms; without SNI, use the server name.
+		query := u.Query()
+		http["tls"] = getTls("tls", &query)
 	}
 	proxyCredentials(http, u)
 	return &http, tag, nil
@@ -154,7 +159,7 @@ func vmessPayload(uri string) string {
 	return payload
 }
 
-func vmess(data string, i int) (*map[string]interface{}, string, error) {
+func vmess(data string, i int, forClash bool) (*map[string]interface{}, string, error) {
 	dataByte, err := B64StrToByte(data)
 	if err != nil {
 		return nil, "", err
@@ -211,7 +216,11 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 		tls["enabled"] = true
 		tls_sni, _ := dataJson["sni"].(string)
 		tls_alpn, _ := dataJson["alpn"].(string)
-		_, tls_insecure := dataJson["allowInsecure"]
+		tlsInsecure := linkInsecure(dataJson["allowInsecure"])
+		pin := AsString(dataJson["pcs"])
+		if pin == "" {
+			pin = AsString(dataJson["pinSHA256"])
+		}
 		tls_fp, _ := dataJson["fp"].(string)
 		if len(tls_sni) > 0 {
 			tls["server_name"] = tls_sni
@@ -219,8 +228,13 @@ func vmess(data string, i int) (*map[string]interface{}, string, error) {
 		if len(tls_alpn) > 0 {
 			tls["alpn"] = strings.Split(tls_alpn, ",")
 		}
-		if tls_insecure {
+		if tlsInsecure && pin == "" {
 			tls["insecure"] = true
+		}
+		if forClash {
+			if fingerprint := NormalizeCertificateFingerprint(pin); fingerprint != "" {
+				tls[ClashCertificateFingerprintKey] = fingerprint
+			}
 		}
 		if len(tls_fp) > 0 {
 			tls["utls"] = map[string]interface{}{
@@ -306,16 +320,27 @@ func vless(u *url.URL, i int) (*map[string]interface{}, string, error) {
 }
 
 func trojan(u *url.URL, i int) (*map[string]interface{}, string, error) {
-	query, _ := url.ParseQuery(u.RawQuery)
+	query := u.Query()
+	// A Trojan URI with no explicit security field denotes TLS. Cleartext
+	// behind a TLS terminator remains available with security=none.
 	security := query.Get("security")
-	host, portStr, _ := net.SplitHostPort(u.Host)
-	port := 80
-	if len(portStr) > 0 {
-		port, _ = strconv.Atoi(portStr)
-	} else {
-		if security == "tls" || security == "reality" {
-			port = 443
+	if security == "" {
+		security = "tls"
+	}
+	host := u.Hostname()
+	port := 443
+	if security != "tls" && security != "reality" {
+		port = 80
+	}
+	if portStr := u.Port(); portStr != "" {
+		var err error
+		port, err = strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, "", common.NewError("invalid Trojan port")
 		}
+	}
+	if host == "" {
+		return nil, "", common.NewError("invalid Trojan host")
 	}
 	tp_type := query.Get("type")
 	tag := u.Fragment
@@ -840,15 +865,28 @@ const RealityMLKEMKey = "support-x25519mlkem768"
 // such a link is still served as a plain-TCP vless -- a node that cannot
 // connect, as it was before the Clash export learned this.
 func GetOutboundForClash(uri string, i int) (*map[string]interface{}, string, error) {
-	outbound, tag, err := GetOutbound(uri, i)
+	outbound, tag, err := getOutbound(uri, i, true)
 	if err != nil || outbound == nil {
 		return outbound, tag, err
 	}
 	u, parseErr := url.Parse(uri)
-	if parseErr != nil || u.Scheme != "vless" {
+	if parseErr != nil {
 		return outbound, tag, err
 	}
 	q := u.Query()
+	if tls, ok := (*outbound)["tls"].(map[string]interface{}); ok && AsBool(tls["enabled"]) && tls["reality"] == nil {
+		if supplied := linkCertificatePin(&q); supplied != "" {
+			if _, exists := tls[ClashCertificateFingerprintKey]; !exists {
+				if pin := NormalizeCertificateFingerprint(supplied); pin != "" {
+					tls[ClashCertificateFingerprintKey] = pin
+				}
+			}
+			delete(tls, "insecure")
+		}
+	}
+	if u.Scheme != "vless" {
+		return outbound, tag, err
+	}
 	// Xray's VLESS Encryption (the mlkem768x25519plus... string). mihomo
 	// speaks it, sing-box has no such field and rejects an outbound carrying
 	// one, so like XHTTP it rides only this path. "none" is the default and
@@ -935,7 +973,10 @@ func getTls(security string, q *url.Values) map[string]interface{} {
 	if len(tls_alpn) > 0 {
 		tls["alpn"] = strings.Split(tls_alpn, ",")
 	}
-	if tls_insecure == "1" || tls_insecure == "true" || tls_allow_insecure == "1" || tls_allow_insecure == "true" {
+	// A certificate hash is not the public-key hash accepted by sing-box.
+	// When a link specifies a pin, never replace it with trusting any cert
+	// just because the target format cannot carry this pin.
+	if linkCertificatePin(q) == "" && (linkInsecure(tls_insecure) || linkInsecure(tls_allow_insecure)) {
 		tls["insecure"] = true
 	}
 	if len(tls_fp) > 0 {
@@ -951,4 +992,41 @@ func getTls(security string, q *url.Values) map[string]interface{} {
 		tls["disable_sni"] = true
 	}
 	return tls
+}
+
+// ClashCertificateFingerprintKey is internal to Clash conversion. sing-box
+// JSON accepts an SPKI pin instead and must never receive this field.
+const ClashCertificateFingerprintKey = "pinSHA256"
+
+func linkCertificatePin(q *url.Values) string {
+	if pin := q.Get("pinSHA256"); pin != "" {
+		return pin
+	}
+	return q.Get("pcs")
+}
+
+// NormalizeCertificateFingerprint accepts a hex-encoded SHA-256 leaf
+// fingerprint, optionally written with the separators output by TLS tools.
+func NormalizeCertificateFingerprint(pin string) string {
+	pin = strings.ToLower(strings.NewReplacer(":", "", "-", "").Replace(strings.TrimSpace(pin)))
+	if len(pin) != sha256.Size*2 {
+		return ""
+	}
+	if _, err := hex.DecodeString(pin); err != nil {
+		return ""
+	}
+	return pin
+}
+
+func linkInsecure(value interface{}) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case float64:
+		return v == 1
+	case string:
+		return v == "1" || strings.EqualFold(v, "true")
+	default:
+		return false
+	}
 }
