@@ -50,9 +50,12 @@ func MigrateDbQuietly() error {
 	return migrateDb(io.Discard)
 }
 
-func migrateDb(out io.Writer) (err error) {
-	// void running on first install
-	path := config.GetDBPath()
+func migrateDb(out io.Writer) error { return migrateFile(config.GetDBPath(), out) }
+
+// MigrateImport runs the same repairs on a staged backup without publishing it.
+func MigrateImport(path string) error { return migrateFile(path, io.Discard) }
+
+func migrateFile(path string, out io.Writer) (err error) {
 	if _, statErr := os.Stat(path); statErr != nil {
 		fmt.Fprintln(out, "Database not found")
 		return nil

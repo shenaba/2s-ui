@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -139,4 +140,36 @@ func dialExternalSub(ctx context.Context, network, address string) (net.Conn, er
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// Trusted LAN sources are an operator opt-in outside the imported database.
+// Match only a private IP literal, scheme and port. DNS and redirects never
+// receive this exception. The private transport owns no shared idle pool.
+func allowedLANSubscription(u *url.URL) bool {
+	addr, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !addr.IsPrivate() || addr.Zone() != "" || u.Port() == "" {
+		return false
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || u.User != nil) {
+		return false
+	}
+	origin := u.Scheme + "://" + u.Host
+	for _, entry := range strings.Split(os.Getenv("SUI_EXTERNAL_SUB_LAN_ORIGINS"), ",") {
+		if strings.EqualFold(origin, strings.TrimSpace(entry)) {
+			return true
+		}
+	}
+	return false
+}
+
+func lanSubscriptionClient(u *url.URL) *http.Client {
+	transport := externalSubClient.Transport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != u.Host {
+			return nil, errExternalSubAddress
+		}
+		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
+	}
+	return &http.Client{Transport: transport, Timeout: externalSubClient.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errExternalSubAddress }}
 }

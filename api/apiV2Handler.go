@@ -45,10 +45,17 @@ func (a *APIv2Handler) initRouter(g *gin.RouterGroup) {
 }
 
 func (a *APIv2Handler) postHandler(c *gin.Context) {
-	// Set by checkToken. A second findUsername could disagree with the one
-	// that passed auth (ReloadTokens swap or an expiry tick in between) and
-	// attribute the write to an empty actor.
-	username := c.GetString("username")
+	// FormValue normally blocks only after the initial auth middleware.
+	// Authenticate again after that read, including a streamed DB upload.
+	if err := parsePanelForm(c, 32<<20); err != nil {
+		jsonMsg(c, "", common.NewError("invalid form"))
+		return
+	}
+	username := a.findUsername(c)
+	if username == "" || username != c.GetString("username") {
+		jsonMsg(c, "", common.NewError("invalid token"))
+		return
+	}
 	action := c.Param("postAction")
 
 	switch action {

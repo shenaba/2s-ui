@@ -24,7 +24,7 @@ func TestInboundUserRekeyed(t *testing.T) {
 		{"new uuid", []option.TUICUser{{Name: "first", UUID: "updated", Password: "credential-1"}, current[1]}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := inboundUserRekeyed(current, tc.next, func(u option.TUICUser) string { return u.Name }); got != tc.want {
+			if got := len(rekeyedUsers(current, tc.next, func(u option.TUICUser) string { return u.Name })) > 0; got != tc.want {
 				t.Errorf("credential rotation=%v, want %v", got, tc.want)
 			}
 		})

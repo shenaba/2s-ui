@@ -18,6 +18,7 @@ export interface PanelAddress {
 export interface ImportResult {
   // Cert/key settings the import emptied because this server cannot load them.
   clearedTls: string[]
+  removedHostOptions?: string[] | null
   panel?: PanelAddress
   panelMoved?: boolean
 }

@@ -2,7 +2,6 @@ package database
 
 import (
 	"bytes"
-	"crypto/tls"
 	"io"
 	"os"
 	"runtime"
@@ -11,6 +10,7 @@ import (
 	"github.com/shenaba/2s-ui/config"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
+	"github.com/shenaba/2s-ui/util"
 	"github.com/shenaba/2s-ui/util/common"
 
 	"gorm.io/driver/sqlite"
@@ -318,7 +318,7 @@ func clearUnusableTLS(path string) ([]string, error) {
 			continue
 		}
 		if cert != "" && key != "" {
-			_, loadErr := tls.LoadX509KeyPair(cert, key)
+			_, loadErr := util.LoadX509KeyPair(cert, key)
 			if loadErr == nil {
 				continue
 			}

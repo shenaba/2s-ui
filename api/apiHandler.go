@@ -1,7 +1,7 @@
 package api
 
 import (
-	"strings"
+	"net/http"
 
 	"github.com/shenaba/2s-ui/util/common"
 
@@ -22,8 +22,9 @@ func NewAPIHandler(g *gin.RouterGroup, a2 *APIv2Handler) {
 
 func (a *APIHandler) initRouter(g *gin.RouterGroup) {
 	g.Use(func(c *gin.Context) {
-		path := c.Request.URL.Path
-		if !strings.HasSuffix(path, "login") && !strings.HasSuffix(path, "logout") {
+		login := c.Request.Method == http.MethodPost && c.Param("postAction") == "login"
+		logout := c.Request.Method == http.MethodGet && c.Param("getAction") == "logout"
+		if !login && !logout {
 			checkLogin(c)
 		}
 	})
@@ -40,6 +41,9 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.Login(c)
 	case "changePass":
 		a.ApiService.ChangePass(c)
+		if a.apiv2 != nil {
+			a.apiv2.ReloadTokens()
+		}
 	case "twoFaSetup":
 		a.ApiService.TwoFaSetup(c)
 	case "twoFaEnable":

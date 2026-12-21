@@ -124,6 +124,17 @@ func (c *CronJob) Start(loc *time.Location, statsBucketSeconds int64) error {
 	return nil
 }
 
+func (c *CronJob) Drain() {
+	if c.cron != nil {
+		ctx := c.cron.Stop()
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+			logger.Warning("timed out waiting for cron jobs before database restore")
+		}
+	}
+}
+
 func (c *CronJob) Stop() {
 	if c.cron != nil {
 		c.cron.Stop()

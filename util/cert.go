@@ -2,18 +2,19 @@ package util
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/shenaba/2s-ui/util/common"
-
 	utls "github.com/refraction-networking/utls"
+	"github.com/shenaba/2s-ui/util/common"
 )
 
 func CertPEMFromTLS(tlsConfig map[string]interface{}) string {
@@ -37,14 +38,59 @@ func CertPEMFromTLS(tlsConfig map[string]interface{}) string {
 		}
 	}
 	if path, ok := tlsConfig["certificate_path"].(string); ok && path != "" {
-		if data, err := os.ReadFile(path); err == nil {
+		if data, err := ReadPEMFile(path); err == nil {
 			return string(data)
 		}
 	}
 	return ""
 }
 
-func parseLeafCert(pemData string) *x509.Certificate {
+// maxPEMFileSize is the most a certificate or key file may hold. A whole chain
+// together with its key comes to a few kilobytes.
+const maxPEMFileSize = 1 << 20 // 1 MiB
+
+// ReadPEMFile reads a certificate or key file whose path is nothing more than
+// a stored string: an external subscription, an imported database or a TLS
+// template supplies it just as an admin's typing does. os.ReadFile follows
+// such a path to the end of whatever it names, and /dev/zero never ends, so a
+// single subscription refresh or restored backup used to grow the process
+// until it died. The path is checked before it is opened (opening a FIFO
+// blocks): it has to be a regular file, not an empty one (procfs reports its
+// streams that way) and no larger than the cap. The read is capped as well,
+// since the size is only what stat claimed.
+func ReadPEMFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxPEMFileSize {
+		return nil, common.NewErrorf("%s is not a certificate or key file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, maxPEMFileSize))
+}
+
+// LoadX509KeyPair does what tls.LoadX509KeyPair does, with both files read
+// through ReadPEMFile.
+func LoadX509KeyPair(certFile, keyFile string) (tls.Certificate, error) {
+	certPEM, err := ReadPEMFile(certFile)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPEM, err := ReadPEMFile(keyFile)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+// leafCertDER returns the DER bytes of the first certificate found in pemData,
+// exactly as encoded and without parsing them.
+func leafCertDER(pemData string) []byte {
 	rest := []byte(pemData)
 	for {
 		var block *pem.Block
@@ -53,13 +99,17 @@ func parseLeafCert(pemData string) *x509.Certificate {
 			return nil
 		}
 		if block.Type == "CERTIFICATE" {
-			cert, err := x509.ParseCertificate(block.Bytes)
-			if err != nil {
-				return nil
-			}
-			return cert
+			return block.Bytes
 		}
 	}
+}
+
+func parseLeafCert(pemData string) *x509.Certificate {
+	cert, err := x509.ParseCertificate(leafCertDER(pemData))
+	if err != nil {
+		return nil
+	}
+	return cert
 }
 
 // CertIsSelfSigned reports whether the leaf certificate in pemData is
@@ -87,12 +137,18 @@ func CertPublicKeySha256(pemData string) string {
 
 // CertSha256Hex returns the lowercase hex SHA256 of the whole certificate (DER),
 // matching `openssl x509 -fingerprint -sha256` and Clash/mihomo's `fingerprint`.
+//
+// The encoded bytes are hashed as they are and never parsed here. A node of an
+// external subscription carries whatever certificate its provider chose, and
+// parsing one stuffed with megabytes of empty subjectAltName URIs (two bytes
+// of DER each, a url.URL each once parsed) used to cost hundreds of megabytes
+// per Clash subscription request; a few at once took the whole process down.
 func CertSha256Hex(pemData string) string {
-	cert := parseLeafCert(pemData)
-	if cert == nil {
+	der := leafCertDER(pemData)
+	if len(der) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256(cert.Raw)
+	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:])
 }
 
@@ -113,6 +169,7 @@ func GetTlsPing(domain string, port string) (any, error) {
 		return "", common.NewErrorf("Failed to dial tcp: %s", err)
 	}
 	defer tcpConn.Close()
+	_ = tcpConn.SetDeadline(time.Now().Add(10 * time.Second))
 	tlsConn := utls.UClient(tcpConn, &utls.Config{
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"h2", "http/1.1"},

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -313,10 +314,18 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		}
 		savedIds = clientIds(clients)
 	case "editbulk":
-		var clients []*model.Client
-		err = json.Unmarshal(data, &clients)
-		if err != nil {
+		// New drawers include their starting expiry. Old clients send the
+		// list projection alone, where a zero may predate first use.
+		var edits []struct {
+			model.Client
+			ExpiryBase *int64 `json:"expiryBase"`
+		}
+		if err = json.Unmarshal(data, &edits); err != nil {
 			return nil, err
+		}
+		clients := make([]*model.Client, len(edits))
+		for i := range edits {
+			clients[i] = &edits[i].Client
 		}
 		// Renames are validated as a batch — one query for the stored names,
 		// then a conflict check only for the ones actually changing. The SPA
@@ -362,8 +371,8 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				return nil, err
 			}
 		}
-		for _, client := range clients {
-			changedInboundIds, err := s.findInboundsChanges(tx, client, true)
+		for i, client := range clients {
+			changedInboundIds, err := s.findInboundsChanges(tx, client, true, edits[i].ExpiryBase)
 			if err != nil {
 				return nil, err
 			}
@@ -997,21 +1006,10 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 	// on that same entry and is dropped by the SPA as not newer.
 	var marked bool
 	tx := db.Begin()
-	defer func() {
-		if err == nil {
-			tx.Commit()
-			// Only now is the write visible on the hub's own connection.
-			if marked {
-				SetLastUpdate(dt)
-			}
-			if err1 := db.Exec("PRAGMA wal_checkpoint(FULL)").Error; err1 != nil {
-				logger.Error("Error checkpointing WAL: ", err1.Error())
-			}
-			publishClientEvents(depleted, expiring)
-		} else {
-			tx.Rollback()
-		}
-	}()
+	if tx.Error != nil {
+		return nil, nil, tx.Error
+	}
+	defer tx.Rollback()
 
 	// Reset clients
 	inboundIds, enableChanged, marked, err = s.ResetClients(tx, dt, loc)
@@ -1068,6 +1066,16 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 		marked = true
 	}
 
+	if err := tx.Commit().Error; err != nil {
+		return nil, nil, fmt.Errorf("commit client quota changes: %w", err)
+	}
+	if marked {
+		SetLastUpdate(dt)
+	}
+	if err := db.Exec("PRAGMA wal_checkpoint(FULL)").Error; err != nil {
+		logger.Error("Error checkpointing WAL: ", err.Error())
+	}
+	publishClientEvents(depleted, expiring)
 	return inboundIds, enableChanged, nil
 }
 
@@ -1751,7 +1759,7 @@ func setConfigIdentity(client *model.Client) error {
 	return nil
 }
 
-func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, fillOmitted bool) ([]uint, error) {
+func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, fillOmitted bool, base ...*int64) ([]uint, error) {
 	var err error
 	var oldClient model.Client
 	var oldInboundIds, newInboundIds []uint
@@ -1773,6 +1781,15 @@ func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, f
 		client.ResetDayOfMonth = oldClient.ResetDayOfMonth
 		client.NextReset = oldClient.NextReset
 		client.DelayStart = oldClient.DelayStart
+		if len(base) > 0 && base[0] != nil {
+			if client.Expiry == *base[0] {
+				client.Expiry = oldClient.Expiry
+			} else if oldClient.Expiry != *base[0] {
+				return nil, common.NewError("client expiry changed, reload before renewing")
+			}
+		} else if client.Expiry == 0 {
+			client.Expiry = oldClient.Expiry
+		}
 	}
 	err = json.Unmarshal(oldClient.Inbounds, &oldInboundIds)
 	if err != nil {

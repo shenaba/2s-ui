@@ -32,6 +32,10 @@ func (s *TlsService) GetAll() ([]model.Tls, error) {
 // one a group depends on, which cannot be swapped in a running core: the
 // caller restarts the core after the commit (EndpointService.RestartEndpoints).
 func (s *TlsService) Save(tx *gorm.DB, action string, data json.RawMessage, hostname string) (restartCore bool, err error) {
+	var applied bool
+	return s.save(tx, action, data, hostname, &applied)
+}
+func (s *TlsService) save(tx *gorm.DB, action string, data json.RawMessage, hostname string, applied *bool) (restartCore bool, err error) {
 	switch action {
 	case "new", "edit":
 		var tls model.Tls
@@ -64,6 +68,7 @@ func (s *TlsService) Save(tx *gorm.DB, action string, data json.RawMessage, host
 				if err != nil {
 					return false, common.NewError("unable to update out_json of inbounds: ", err.Error())
 				}
+				*applied = true
 				err = s.InboundService.RestartInbounds(tx, inboundIds)
 				if err != nil {
 					return false, err
@@ -75,6 +80,7 @@ func (s *TlsService) Save(tx *gorm.DB, action string, data json.RawMessage, host
 				return false, err
 			}
 			if len(serviceIds) > 0 {
+				*applied = true
 				err = s.ServicesService.RestartServices(tx, serviceIds)
 				if err != nil {
 					return false, err
@@ -88,6 +94,7 @@ func (s *TlsService) Save(tx *gorm.DB, action string, data json.RawMessage, host
 				return false, err
 			}
 			if len(endpointIds) > 0 {
+				*applied = true
 				restartCore, err = s.EndpointService.RestartEndpoints(tx, endpointIds)
 				if err != nil {
 					return false, err

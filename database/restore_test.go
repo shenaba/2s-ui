@@ -77,31 +77,44 @@ func TestRestoreKeepsOriginalUntilAppStarts(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := restoreFixture(t, "candidate", nil)
-			if _, err := importDB(f); err != nil {
+			if _, err := ImportDB(f); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.Seek(0, 0); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := importDB(f); err == nil || !strings.Contains(err.Error(), "awaiting restart") {
+			if _, err := ImportDB(f); err == nil || !strings.Contains(err.Error(), "awaiting restart") {
 				t.Fatalf("second restore = %v", err)
 			}
+			assertRestoreMarker(t, "original")
+			<-RestoreReady()
 			_, fallback, _ := restorePaths()
-			if _, err := os.Stat(fallback); err != nil || !PendingImport() {
-				t.Fatalf("original not preserved until activation: %v", err)
+			if PendingImport() {
+				t.Fatal("upload replaced the active database")
 			}
-			assertRestoreMarker(t, "candidate")
+			if err := installImport(stagedPath); err != nil {
+				t.Fatal(err)
+			}
+			stagedPath = ""
+			if _, err := os.Stat(fallback); err != nil || !PendingImport() {
+				t.Fatal("old database not preserved")
+			}
 			startedOriginal := false
-			err := RestartWithImportRecovery(func() error {
-				if activated {
-					return nil
+			err := StartWithImportRecovery(func() error {
+				if err := InitDB(config.GetDBPath()); err != nil {
+					return err
 				}
-				panic("test start failure")
-			}, func() error {
-				startedOriginal = true
-				assertRestoreMarker(t, "original")
+				if PendingImport() {
+					assertRestoreMarker(t, "candidate")
+					if !activated {
+						panic("test start failure")
+					}
+				} else {
+					startedOriginal = true
+					assertRestoreMarker(t, "original")
+				}
 				return nil
-			}, func() {})
+			}, func() {}, func() {})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,7 +140,7 @@ func TestRestoreRejectsInvalidPanelSettingBeforeSwap(t *testing.T) {
 		}
 	})
 	live := GetDB()
-	if _, err := importDB(f); err == nil || !strings.Contains(err.Error(), "webPort") {
+	if _, err := ImportDB(f); err == nil || !strings.Contains(err.Error(), "webPort") {
 		t.Fatalf("expected preflight rejection for webPort, got %v", err)
 	}
 	if PendingImport() || GetDB() != live {
@@ -160,4 +173,53 @@ func TestRestoreRecoversWhenInterruptedBetweenRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRestoreMarker(t, "original")
+}
+
+func TestStagedRestoreCleansOnlyCandidateAndDrainsBeforeSwap(t *testing.T) {
+	f := restoreFixture(t, "candidate", func(candidate *gorm.DB) {
+		if err := candidate.Exec(`INSERT INTO settings(key,value) VALUES ('config','{"log":{"output":"fixture","level":"warn"},"ntp":{"write_to_system":true}}'), ('webPort','8484')`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := candidate.Exec(`INSERT INTO endpoints (type,tag,options) VALUES ('tailscale','fixture',CAST('{"ssh_server":true,"hostname":"keep"}' AS BLOB))`).Error; err != nil {
+			t.Fatal(err)
+		}
+	})
+	preview, err := ImportDB(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-RestoreReady()
+	if len(preview.Removed) != 2 || preview.WebSettings["webPort"] != "8484" {
+		t.Fatalf("wrong preview: %+v", preview)
+	}
+	assertRestoreMarker(t, "original")
+	drained := false
+	err = ActivateImport(func() {
+		assertRestoreMarker(t, "original")
+		if err := GetDB().Exec("UPDATE settings SET value='flushed' WHERE key='test_restore_marker'").Error; err != nil {
+			t.Fatal(err)
+		}
+		drained = true
+	}, func() error {
+		if !drained {
+			t.Fatal("swapped before drain")
+		}
+		candidate, err := gorm.Open(sqlite.Open(config.GetDBPath()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, _ := candidate.DB()
+		defer pool.Close()
+		var base, ep string
+		candidate.Raw("SELECT value FROM settings WHERE key='config'").Scan(&base)
+		candidate.Raw("SELECT options FROM endpoints WHERE tag='fixture'").Scan(&ep)
+		if strings.Contains(base, "output") || strings.Contains(base, "write_to_system") || !strings.Contains(base, "warn") || strings.Contains(ep, "ssh_server") || !strings.Contains(ep, "keep") {
+			t.Fatalf("incorrect sanitization: %s %s", base, ep)
+		}
+		return os.ErrInvalid
+	})
+	if err == nil || PendingImport() {
+		t.Fatal("failed restart did not roll back")
+	}
+	assertRestoreMarker(t, "flushed")
 }

@@ -162,3 +162,34 @@ func TestExternalSubFiltersLocalOptionsWithoutChangingOrdinaryNodes(t *testing.T
 		t.Fatalf("valid provider settings should survive filtering: %v %v", got, err)
 	}
 }
+
+func TestLANSubscriptionRequiresExactOperatorOrigin(t *testing.T) {
+	t.Setenv("SUI_EXTERNAL_SUB_LAN_ORIGINS", "https://192.168.1.8:8443, http://[fd00::1]:8000")
+	for raw, want := range map[string]bool{
+		"https://192.168.1.8:8443/list": true, "http://[fd00::1]:8000/list": true,
+		"https://192.168.1.8:443/list": false, "http://192.168.1.8:8443/": false, "http://user:password@[fd00::1]:8000": false,
+		"https://example.com:8443/list": false, "http://169.254.169.254:80": false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := allowedLANSubscription(u); got != want {
+			t.Errorf("allow %s: %t", raw, got)
+		}
+		if want {
+			if err := checkExternalSubRedirect(&http.Request{URL: u}, nil); err == nil {
+				t.Error("private destination accepted on redirect")
+			}
+			if err := lanSubscriptionClient(u).CheckRedirect(nil, nil); err == nil {
+				t.Error("private transport followed a redirect")
+			}
+		}
+	}
+}
+
+func TestBoundNestedSubscription(t *testing.T) {
+	if !shallowSubscriptionJSON([]byte(`{"tag":"[[[","list":[1]}`)) || shallowSubscriptionJSON([]byte(strings.Repeat("[", 33)+strings.Repeat("]", 33))) {
+		t.Fatal("depth guard")
+	}
+}
