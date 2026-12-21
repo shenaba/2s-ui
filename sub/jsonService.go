@@ -81,19 +81,18 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	groups, err := templateOutboundGroups(template)
+	parsed, err := service.ParseSubOutbounds(template)
 	if err != nil {
 		return nil, nil, err
 	}
-	reserved := append(append([]string{}, defaultOutboundTags...), groupTags(groups)...)
-	uniqueOutboundTags(*outbounds, *outTags, reserved...)
+	uniqueOutboundTags(*outbounds, *outTags, parsed.ReservedTags...)
 	resolveDetours(*outbounds, links)
 
 	members := groupMembers(*outTags, links)
-	j.addDefaultOutbounds(outbounds, &members)
+	j.addDefaultOutbounds(outbounds, &members, parsed.InjectBlock)
 	// Before addOthers: addHTTPClients looks route.final up among the
 	// outbounds, and a template's final may well be one of these groups.
-	*outbounds = appendOutboundGroups(*outbounds, groups, members)
+	*outbounds = appendOutboundGroups(*outbounds, parsed.Groups, members)
 
 	err = json.Unmarshal([]byte(defaultJson), &jsonConfig)
 	if err != nil {
@@ -697,10 +696,6 @@ func groupMembers(tags []string, links []detourLink) []string {
 	return members
 }
 
-// defaultOutboundTags are the tags addDefaultOutbounds injects. They are taken
-// before any route is named, so uniqueOutboundTags has to reserve them.
-var defaultOutboundTags = []string{"proxy", "auto", "direct", "block"}
-
 // uniqueOutboundTags renames duplicate tags in place, across every source that
 // feeds the outbound list. A collision has to degrade to a renamed route: both
 // sing-box and mihomo reject the *whole* config on a duplicate tag, so leaving
@@ -734,52 +729,40 @@ func uniqueOutboundTags(outbounds []map[string]interface{}, tags []string, reser
 	}
 }
 
-func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, outTags *[]string) {
+func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, outTags *[]string, injectBlock bool) {
 	direct := map[string]interface{}{
 		"type": "direct",
 		"tag":  "direct",
 	}
-	block := map[string]interface{}{
-		"type": "block",
-		"tag":  "block",
+	proxy := map[string]interface{}{
+		"type": "selector",
+		"tag":  "proxy",
 	}
 
 	// No routes at all — e.g. every assigned inbound is disabled. urltest would
-	// have nothing to probe, and a nil outTags even marshals to `null`, which
-	// makes sing-box reject the whole config. Ship a selector over direct so the
-	// profile still imports.
+	// have nothing to probe. Ship a selector over direct so the profile imports.
+	defaults := []map[string]interface{}{proxy}
 	if len(*outTags) == 0 {
-		*outbounds = append([]map[string]interface{}{
-			{
-				"outbounds": []string{"direct"},
-				"tag":       "proxy",
-				"type":      "selector",
-			},
-			direct,
-			block,
-		}, *outbounds...)
-		return
-	}
-
-	outbound := []map[string]interface{}{
-		{
-			"outbounds": append([]string{"auto", "direct"}, *outTags...),
-			"tag":       "proxy",
-			"type":      "selector",
-		},
-		{
-			"tag":  "auto",
-			"type": "urltest",
-			// Deref: a *[]string would marshal to null when the slice is nil.
+		proxy["outbounds"] = []string{"direct"}
+	} else {
+		proxy["outbounds"] = append([]string{"auto", "direct"}, *outTags...)
+		defaults = append(defaults, map[string]interface{}{
+			"tag":       "auto",
+			"type":      "urltest",
 			"outbounds": *outTags,
 			"url":       "http://www.gstatic.com/generate_204",
 			"interval":  "10m",
 			"tolerance": 50,
-		},
-		direct,
-		block,
+		})
 	}
-	*outbounds = append(outbound, *outbounds...)
+	defaults = append(defaults, direct)
+	if injectBlock {
+		defaults = append(defaults, map[string]interface{}{
+			"type": "block",
+			"tag":  service.SubBlockOutboundTag,
+		})
+	}
+	*outbounds = append(defaults, *outbounds...)
 }
 
 // template is the operator's subJsonExt, parsed; nil when there is none.

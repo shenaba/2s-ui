@@ -25,28 +25,6 @@ import (
 // ships: rules and route.final may name it, and a missing tag there would fail
 // the config just the same.
 
-// templateOutboundGroups reads outbound_groups off the parsed template. Save
-// refuses a bad one (service.ValidateSubJsonExt), so an error here means the
-// row was written some other way; there is no partial answer -- rules name the
-// groups -- so the fetch fails and says why.
-func templateOutboundGroups(template map[string]interface{}) ([]service.SubOutboundGroup, error) {
-	value, ok := template["outbound_groups"]
-	if !ok {
-		return nil, nil
-	}
-	return service.ParseSubOutboundGroups(value)
-}
-
-// groupTags are the tags the groups will take, for uniqueOutboundTags to
-// reserve: a route named like a group is renamed, as one named like "proxy" is.
-func groupTags(groups []service.SubOutboundGroup) []string {
-	tags := make([]string, len(groups))
-	for i, group := range groups {
-		tags[i] = group.Tag
-	}
-	return tags
-}
-
 // appendOutboundGroups adds the template's groups after every other outbound.
 // routes are the subscriber's selectable tags (groupMembers), which is what
 // "all" and filter choose from.
@@ -69,7 +47,7 @@ func appendOutboundGroups(outbounds []map[string]interface{}, groups []service.S
 			if known[member] {
 				members = append(members, member)
 			} else {
-				// Only "auto" can be missing (ParseSubOutboundGroups refuses
+				// Only "auto" can be missing (ParseSubOutbounds refuses
 				// any other unknown name): addDefaultOutbounds only builds it
 				// when there is something to test.
 				logger.Debug("sub: outbound group ", group.Tag, ": skipping ", member, ", not in this subscription")

@@ -107,7 +107,7 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 }
 ```
 
-展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`block`、`all` 不能用作组名；节点与组同名时，节点会被改名。`block` 作为内置 `type: "block"` 出站注入（不会自动加入默认 `proxy` 选择组）。
+展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。自定义分组 `block` 保留原名并优先匹配。没有同名分组时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
 
 </details>
 

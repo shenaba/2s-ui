@@ -371,9 +371,8 @@ func TestGetClash_NoRoutesStillImports(t *testing.T) {
 	}
 }
 
-// The default proxy/auto/direct/block tags are injected after the routes are named, so
-// a route carrying one of those names collides with them just as fatally as two
-// routes colliding with each other.
+// A route with a built-in name has to yield, but block is only reserved
+// when the template opts into the built-in outbound.
 func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
 	setupSubDB(t)
 	db := database.GetDB()
@@ -406,28 +405,38 @@ func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
 		t.Fatalf("seed client: %v", err)
 	}
 
-	raw, _, err := (&JsonService{}).GetJson("subdefault", "json")
-	if err != nil {
-		t.Fatalf("GetJson: %v", err)
-	}
-	seen := map[string]int{}
-	for _, ob := range outboundsOf(t, *raw) {
-		if tag, ok := ob["tag"].(string); ok {
-			seen[tag]++
+	t.Run("without built-in block", func(t *testing.T) {
+		setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"pick","filter":"^block$","default":"block"}]}`)
+		raw, outbounds, _ := subJson(t, "subdefault")
+		if outbounds["direct-2"].Type != "vless" || outbounds["block"].Type != "vless" || outbounds["block-2"].Tag != "" {
+			t.Fatalf("only direct must be renamed, got %s", raw)
 		}
-	}
-	for tag, n := range seen {
-		if n > 1 {
-			t.Fatalf("tag %q emitted %d times:\n%s", tag, n, *raw)
+		if got := outbounds["pick"]; got.Default != "block" || !reflect.DeepEqual(got.Members, []string{"block"}) {
+			t.Fatalf("the old filter must still select the block route, got %+v", got)
 		}
+		buildSingBox(t, raw)
+	})
+	for name, template := range map[string]string{
+		"block in rule":  `{"rules":[{"domain_suffix":["example.org"],"outbound":"block"}]}`,
+		"block in final": `{"final":"block"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setSubJsonExt(t, template)
+			raw, outbounds, _ := subJson(t, "subdefault")
+			if outbounds["block"].Type != "block" || outbounds["block-2"].Type != "vless" {
+				t.Fatalf("routing target must not resolve to the VLESS node, got %s", raw)
+			}
+			buildSingBox(t, raw)
+		})
 	}
-	// The route yields, the injected default keeps the name.
-	if seen["direct-2"] != 1 {
-		t.Fatalf("colliding route must be renamed to direct-2, got tags %v", seen)
-	}
-	if seen["block-2"] != 1 {
-		t.Fatalf("colliding route must be renamed to block-2, got tags %v", seen)
-	}
+	t.Run("with built-in block", func(t *testing.T) {
+		setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"pick","outbounds":["direct","block"]}]}`)
+		raw, outbounds, _ := subJson(t, "subdefault")
+		if outbounds["direct-2"].Type != "vless" || outbounds["block-2"].Type != "vless" || outbounds["block"].Type != "block" {
+			t.Fatalf("both colliding routes must yield to the built-ins, got %s", raw)
+		}
+		buildSingBox(t, raw)
+	})
 }
 
 // Backstop: a tag can still collide from sources the replica filter does not
