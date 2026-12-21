@@ -848,21 +848,7 @@ func (s *SettingService) GetFinalSubURI(host string) (string, error) {
 }
 
 func (s *SettingService) GetConfig() (string, error) {
-	setting, err := s.getSetting("config")
-	if err == nil {
-		return setting.Value, nil
-	}
-	if !database.IsNotFound(err) {
-		return "", err
-	}
-	profile, err := s.getSetting(database.RoutingDefaultsProfileKey)
-	if database.IsNotFound(err) {
-		return routingConfigDefault(""), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return routingConfigDefault(profile.Value), nil
+	return readBaseConfig(database.GetDB())
 }
 
 func (s *SettingService) SetConfig(config string) error {
@@ -904,7 +890,7 @@ func (s *SettingService) SaveConfig(tx *gorm.DB, config json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	return tx.Model(model.Setting{}).Where("key = ?", "config").Update("value", string(configs)).Error
+	return upsertSetting(tx, "config", string(configs))
 }
 
 func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {

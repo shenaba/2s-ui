@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 
+	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 
 	"gorm.io/gorm"
@@ -34,18 +35,34 @@ func (s *SettingService) checkConfigBase(tx *gorm.DB, base string) error {
 	if base == "" {
 		return nil
 	}
-	var stored model.Setting
-	if err := tx.Where("key = ?", "config").Limit(1).Find(&stored).Error; err != nil {
+	current, err := readBaseConfig(tx)
+	if err != nil {
 		return err
-	}
-	// The same fallback getString gives the read side: a panel that never
-	// saved its config serves the default, and stamps that.
-	current := stored.Value
-	if stored.Id == 0 {
-		current = defaultValueMap["config"]
 	}
 	if ConfigStamp(current) != base {
 		return ErrConfigChanged
 	}
 	return nil
+}
+
+// readBaseConfig is shared by the page load and the transactional stale-page
+// check. Missing config rows use the same installation profile in both paths.
+func readBaseConfig(db *gorm.DB) (string, error) {
+	var setting model.Setting
+	err := db.Where("key = ?", "config").First(&setting).Error
+	if err == nil {
+		return setting.Value, nil
+	}
+	if !database.IsNotFound(err) {
+		return "", err
+	}
+	var profile model.Setting
+	err = db.Where("key = ?", database.RoutingDefaultsProfileKey).First(&profile).Error
+	if database.IsNotFound(err) {
+		return routingConfigDefault(""), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return routingConfigDefault(profile.Value), nil
 }

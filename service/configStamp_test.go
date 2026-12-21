@@ -69,16 +69,40 @@ func TestAConfigSaveFromAStalePageIsRefused(t *testing.T) {
 // Before anything saved it, the read side serves the default config; the
 // check has to stamp the same thing or the first save is always refused.
 func TestTheFirstConfigSaveIsJudgedAgainstTheDefault(t *testing.T) {
-	s := stampEnv(t)
-	if err := database.GetDB().Where("key = ?", "config").Delete(&model.Setting{}).Error; err != nil {
-		t.Fatal(err)
-	}
-	served, err := s.SettingService.GetConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Save("config", "set", []byte(`{"log":{"level":"warn"}}`), "", "test", "localhost", ConfigStamp(served)); err != nil {
-		t.Fatalf("first save: %v", err)
+	for _, tc := range []struct {
+		name, want string
+		legacy     bool
+	}{
+		{"fresh", hardenedRoutingConfig, false},
+		{"legacy", defaultConfig, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := stampEnv(t)
+			db := database.GetDB()
+			if err := db.Where("key = ?", "config").Delete(&model.Setting{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				if err := db.Where("key = ?", database.RoutingDefaultsProfileKey).Delete(&model.Setting{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			served, err := s.SettingService.GetConfig()
+			if err != nil || served != tc.want {
+				t.Fatalf("served config differs from expected default: %v", err)
+			}
+			original := ConfigStamp(served)
+			if _, err := s.Save("config", "set", []byte(`{"log":{"level":"warn"}}`), "", "test", "localhost", original); err != nil {
+				t.Fatalf("first save: %v", err)
+			}
+			var stored model.Setting
+			if err := db.Where("key = ?", "config").First(&stored).Error; err != nil || !strings.Contains(stored.Value, `"warn"`) {
+				t.Fatalf("first save did not persist the new config: %v", err)
+			}
+			if _, err := s.Save("config", "set", []byte(`{"log":{"level":"error"}}`), "", "test", "localhost", original); !errors.Is(err, ErrConfigChanged) {
+				t.Fatalf("save from before the first write = %v, want ErrConfigChanged", err)
+			}
+		})
 	}
 }
 
