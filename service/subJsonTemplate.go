@@ -161,7 +161,22 @@ const subGroupAll = "all"
 // subInjectedTags are the outbounds the generator always adds
 // (sub.defaultOutboundTags). A group can neither take one nor be unable to
 // name one. Tags are case-sensitive, so "Proxy" is free.
-var subInjectedTags = []string{"proxy", "auto", "direct", "block"}
+var subInjectedTags = []string{"proxy", "auto", "direct"}
+
+const SubBlockOutboundTag = "block"
+
+// UsesSubBlockOutbound reports whether a template explicitly asks for the
+// built-in reject outbound. An older custom group with this tag takes precedence.
+func UsesSubBlockOutbound(groups []SubOutboundGroup) bool {
+	used := false
+	for _, group := range groups {
+		if group.Tag == SubBlockOutboundTag {
+			return false
+		}
+		used = used || slices.Contains(group.Members, SubBlockOutboundTag)
+	}
+	return used
+}
 
 // SubOutboundGroup is one entry of the template's outbound_groups: a sing-box
 // selector or urltest whose members the generator resolves per subscriber.
@@ -211,13 +226,14 @@ func ParseSubOutboundGroups(value interface{}) ([]SubOutboundGroup, error) {
 	for _, group := range groups {
 		for _, member := range group.Members {
 			_, isGroup := members[member]
-			if !isGroup && !strings.EqualFold(member, subGroupAll) && !slices.Contains(subInjectedTags, member) {
+			if !isGroup && !strings.EqualFold(member, subGroupAll) && member != SubBlockOutboundTag && !slices.Contains(subInjectedTags, member) {
 				return nil, common.NewErrorf("outbound_groups: group %q: member %q is not a group, proxy, auto, direct, block or all; pick routes with filter", group.Tag, member)
 			}
 		}
 	}
+	injectBlock := UsesSubBlockOutbound(groups)
 	for _, group := range groups {
-		if err := checkSubGroupDefault(group, members); err != nil {
+		if err := checkSubGroupDefault(group, members, injectBlock); err != nil {
 			return nil, err
 		}
 	}
@@ -295,7 +311,7 @@ func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, err
 // a member as written can only be a route, picked through all or filter:
 // a group or an injected tag would have to be listed, a near miss of one is a
 // typo, and with a filter alone the route has to match it.
-func checkSubGroupDefault(group SubOutboundGroup, groups map[string][]string) error {
+func checkSubGroupDefault(group SubOutboundGroup, groups map[string][]string, injectBlock bool) error {
 	def := group.Default
 	if def == "" || slices.Contains(group.Members, def) {
 		return nil
@@ -303,6 +319,9 @@ func checkSubGroupDefault(group SubOutboundGroup, groups map[string][]string) er
 	notMember := common.NewErrorf("outbound_groups: group %q: default %q is not a member", group.Tag, def)
 	hasAll := slices.ContainsFunc(group.Members, func(m string) bool { return strings.EqualFold(m, subGroupAll) })
 	if !hasAll && group.Filter == "" {
+		return notMember
+	}
+	if injectBlock && strings.EqualFold(def, SubBlockOutboundTag) {
 		return notMember
 	}
 	names := slices.Collect(maps.Keys(groups))

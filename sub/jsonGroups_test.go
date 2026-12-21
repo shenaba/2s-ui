@@ -124,6 +124,9 @@ func TestJsonOutboundGroupsExpand(t *testing.T) {
 	if route["final"] != "手动" {
 		t.Errorf("route.final: want the group, got %v", route["final"])
 	}
+	if got := outbounds["block"]; got.Type != "block" {
+		t.Fatalf("explicit member must emit the built-in block outbound, got %+v", got)
+	}
 	buildSingBox(t, raw)
 }
 
@@ -149,6 +152,35 @@ func TestJsonOutboundGroupsWithoutRoutes(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: want %+v, got %+v", tag, want, got)
 		}
+	}
+	if got := outbounds["block"]; got.Type != "block" {
+		t.Fatalf("explicit member must emit the built-in block outbound, got %+v", got)
+	}
+	buildSingBox(t, raw)
+}
+
+// This template was valid before block became a built-in member. Seed the
+// persisted settings directly: an upgrade must work without saving them again.
+func TestJsonOutboundGroupsKeepsStoredBlockSelector(t *testing.T) {
+	setupSubDB(t)
+	seedEmptyClient(t, "legacy")
+	setSubJsonExt(t, `{
+		"outbound_groups":[
+			{"type":"selector","tag":"choice","outbounds":["block","direct"],"default":"block"},
+			{"type":"selector","tag":"block","outbounds":["direct"]}
+		],
+		"final":"choice"
+	}`)
+
+	raw, outbounds, route := subJson(t, "legacy")
+	if got := outbounds["block"]; got.Type != "selector" || !reflect.DeepEqual(got.Members, []string{"direct"}) {
+		t.Fatalf("stored block group must keep its original behavior, got %+v", got)
+	}
+	if got := outbounds["choice"]; got.Default != "block" || !reflect.DeepEqual(got.Members, []string{"block", "direct"}) {
+		t.Fatalf("references must still resolve to the stored block group, got %+v", got)
+	}
+	if route["final"] != "choice" {
+		t.Fatalf("route.final: got %v", route["final"])
 	}
 	buildSingBox(t, raw)
 }
@@ -190,7 +222,6 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		"group not an object":  `{"outbound_groups":["proxy"]}`,
 		"no tag":               `{"outbound_groups":[{"type":"selector","outbounds":["direct"]}]}`,
 		"reserved tag":         `{"outbound_groups":[{"type":"selector","tag":"auto","outbounds":["direct"]}]}`,
-		"reserved block tag":   `{"outbound_groups":[{"type":"selector","tag":"block","outbounds":["direct"]}]}`,
 		"reserved keyword":     `{"outbound_groups":[{"type":"selector","tag":"All","outbounds":["direct"]}]}`,
 		"member names a route": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["v6-in","direct"]}]}`,
 		"misspelt group":       `{"outbound_groups":[{"type":"selector","tag":"自动","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["自动选泽"]}]}`,
@@ -198,6 +229,7 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		// With all or a filter a default may be a route, but not a group or an
 		// injected tag left out of the members, nor a near miss of one.
 		"default unlisted group":       `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["all"],"default":"a"}]}`,
+		"default unlisted block":       `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["block"]},{"type":"selector","tag":"g","outbounds":["all"],"default":"block"}]}`,
 		"default in other case":        `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"Direct"}]}`,
 		"default outside filter":       `{"outbound_groups":[{"type":"selector","tag":"g","filter":"-jp$","default":"multi-in-us"}]}`,
 		"resolver names nothing":       `{"default_domain_resolver":"dns"}`,
@@ -225,11 +257,13 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		})
 	}
 	for name, template := range map[string]string{
-		"empty":           ``,
-		"groups":          groupsTemplate,
-		"resolver tag":    `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":"dns"}`,
-		"resolver object": `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":{"server":"dns","strategy":"ipv4_only","timeout":"5s"}}`,
-		"default a route": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"some-route"}]}`,
+		"empty":               ``,
+		"groups":              groupsTemplate,
+		"resolver tag":        `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":"dns"}`,
+		"resolver object":     `{"dns":{"servers":[{"type":"local","tag":"dns"}]},"default_domain_resolver":{"server":"dns","strategy":"ipv4_only","timeout":"5s"}}`,
+		"custom block group":  `{"outbound_groups":[{"type":"selector","tag":"block","outbounds":["direct"]}]}`,
+		"default block route": `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^block$","default":"block"}]}`,
+		"default a route":     `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"some-route"}]}`,
 		// Tags are case-sensitive: only "all" is matched in any case.
 		"tag in other case": `{"outbound_groups":[{"type":"selector","tag":"Direct","outbounds":["direct","proxy"]}]}`,
 		"route by filter":   `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^v6-in$","default":"v6-in"}]}`,
