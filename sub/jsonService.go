@@ -81,23 +81,18 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	groups, err := templateOutboundGroups(template)
+	parsed, err := service.ParseSubOutbounds(template)
 	if err != nil {
 		return nil, nil, err
 	}
-	injectBlock := service.UsesSubBlockOutbound(groups)
-	reserved := append(append([]string{}, defaultOutboundTags...), groupTags(groups)...)
-	if injectBlock {
-		reserved = append(reserved, service.SubBlockOutboundTag)
-	}
-	uniqueOutboundTags(*outbounds, *outTags, reserved...)
+	uniqueOutboundTags(*outbounds, *outTags, parsed.ReservedTags...)
 	resolveDetours(*outbounds, links)
 
 	members := groupMembers(*outTags, links)
-	j.addDefaultOutbounds(outbounds, &members, injectBlock)
+	j.addDefaultOutbounds(outbounds, &members, parsed.InjectBlock)
 	// Before addOthers: addHTTPClients looks route.final up among the
 	// outbounds, and a template's final may well be one of these groups.
-	*outbounds = appendOutboundGroups(*outbounds, groups, members)
+	*outbounds = appendOutboundGroups(*outbounds, parsed.Groups, members)
 
 	err = json.Unmarshal([]byte(defaultJson), &jsonConfig)
 	if err != nil {
@@ -700,10 +695,6 @@ func groupMembers(tags []string, links []detourLink) []string {
 	}
 	return members
 }
-
-// defaultOutboundTags are the tags addDefaultOutbounds injects. They are taken
-// before any route is named, so uniqueOutboundTags has to reserve them.
-var defaultOutboundTags = []string{"proxy", "auto", "direct"}
 
 // uniqueOutboundTags renames duplicate tags in place, across every source that
 // feeds the outbound list. A collision has to degrade to a renamed route: both

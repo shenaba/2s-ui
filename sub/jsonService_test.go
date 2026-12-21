@@ -416,6 +416,19 @@ func TestGetJson_TagCollidingWithDefaultIsRenamed(t *testing.T) {
 		}
 		buildSingBox(t, raw)
 	})
+	for name, template := range map[string]string{
+		"block in rule":  `{"rules":[{"domain_suffix":["example.org"],"outbound":"block"}]}`,
+		"block in final": `{"final":"block"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setSubJsonExt(t, template)
+			raw, outbounds, _ := subJson(t, "subdefault")
+			if outbounds["block"].Type != "block" || outbounds["block-2"].Type != "vless" {
+				t.Fatalf("routing target must not resolve to the VLESS node, got %s", raw)
+			}
+			buildSingBox(t, raw)
+		})
+	}
 	t.Run("with built-in block", func(t *testing.T) {
 		setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"pick","outbounds":["direct","block"]}]}`)
 		raw, outbounds, _ := subJson(t, "subdefault")

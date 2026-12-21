@@ -117,7 +117,7 @@ The JSON subscription template (Settings → JSON subscription) takes a top-leve
 }
 ```
 
-A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be group tags; a route named like a group is renamed. A custom group named `block` keeps its name and takes precedence. Otherwise, listing `block` as a group member adds a built-in `type: "block"` outbound, without adding it to the default `proxy` selector.
+A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be group tags; a route named like a group is renamed. A custom group named `block` keeps its name and takes precedence. Otherwise, referencing `block` as a group member, in `rules[].outbound` or in `final` adds a built-in `type: "block"` outbound. A route with the same name is then renamed. The default `proxy` selector does not include the built-in outbound.
 
 </details>
 

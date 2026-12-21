@@ -13,7 +13,6 @@ package service
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -56,12 +55,8 @@ func ValidateSubJsonExt(raw string) error {
 	if _, err := ParseSubDomainResolver(template); err != nil {
 		return err
 	}
-	if value, ok := template["outbound_groups"]; ok {
-		if _, err := ParseSubOutboundGroups(value); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := ParseSubOutbounds(template)
+	return err
 }
 
 // ParseSubDomainResolver returns the template's default_domain_resolver in the
@@ -158,24 +153,34 @@ func jsonFieldNames(t reflect.Type) []string {
 // before it, and this template has none.
 const subGroupAll = "all"
 
-// subInjectedTags are the outbounds the generator always adds
-// (sub.defaultOutboundTags). A group can neither take one nor be unable to
-// name one. Tags are case-sensitive, so "Proxy" is free.
+// These built-ins always reserve their names, even when a subscriber has
+// no routes and the generator omits "auto". Tags are case-sensitive.
 var subInjectedTags = []string{"proxy", "auto", "direct"}
 
 const SubBlockOutboundTag = "block"
 
-// UsesSubBlockOutbound reports whether a template explicitly asks for the
-// built-in reject outbound. An older custom group with this tag takes precedence.
-func UsesSubBlockOutbound(groups []SubOutboundGroup) bool {
-	used := false
-	for _, group := range groups {
-		if group.Tag == SubBlockOutboundTag {
-			return false
-		}
-		used = used || slices.Contains(group.Members, SubBlockOutboundTag)
+// A custom group owns the name even when referenced before its declaration.
+// A rule or final can also name the built-in without any groups at all.
+func usesSubBlockOutbound(template map[string]interface{}, members map[string][]string) bool {
+	if _, custom := members[SubBlockOutboundTag]; custom {
+		return false
 	}
-	return used
+	if template["final"] == SubBlockOutboundTag {
+		return true
+	}
+	for _, names := range members {
+		if slices.Contains(names, SubBlockOutboundTag) {
+			return true
+		}
+	}
+	rules, _ := template["rules"].([]interface{})
+	for _, entry := range rules {
+		rule, _ := entry.(map[string]interface{})
+		if rule["outbound"] == SubBlockOutboundTag {
+			return true
+		}
+	}
+	return false
 }
 
 // SubOutboundGroup is one entry of the template's outbound_groups: a sing-box
@@ -196,18 +201,38 @@ type SubOutboundGroup struct {
 	Config map[string]interface{}
 }
 
-// ParseSubOutboundGroups checks outbound_groups: types, tags, options, the
-// filter, that every member is something the template can name, and cycles
-// between groups. What it cannot know is which routes a subscriber has; the
-// generator skips "auto" for one with none, and a default naming a route the
-// subscriber lacks.
+// ParseSubOutboundGroups checks a standalone outbound_groups value.
 func ParseSubOutboundGroups(value interface{}) ([]SubOutboundGroup, error) {
-	entries, ok := value.([]interface{})
-	if !ok {
-		return nil, common.NewError("outbound_groups must be an array")
+	out, err := ParseSubOutbounds(map[string]interface{}{"outbound_groups": value})
+	if err != nil {
+		return nil, err
+	}
+	return out.Groups, nil
+}
+
+// SubOutbounds keeps the names used to validate selector defaults in sync
+// with those the generator reserves before naming a subscriber's routes.
+type SubOutbounds struct {
+	Groups       []SubOutboundGroup
+	ReservedTags []string
+	InjectBlock  bool
+}
+
+// ParseSubOutbounds resolves the template's groups and built-ins at save
+// and on every fetch. Only the generator knows which routes a subscriber has.
+func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
+	var entries []interface{}
+	if value, exists := template["outbound_groups"]; exists {
+		var ok bool
+		entries, ok = value.([]interface{})
+		if !ok {
+			return nil, common.NewError("outbound_groups must be an array")
+		}
 	}
 	groups := make([]SubOutboundGroup, 0, len(entries))
 	members := make(map[string][]string, len(entries))
+	reserved := make([]string, 0, len(subInjectedTags)+len(entries)+1)
+	reserved = append(reserved, subInjectedTags...)
 	for i, entry := range entries {
 		config, ok := entry.(map[string]interface{})
 		if !ok {
@@ -221,6 +246,7 @@ func ParseSubOutboundGroups(value interface{}) ([]SubOutboundGroup, error) {
 			return nil, common.NewErrorf("outbound_groups: duplicate tag %q", group.Tag)
 		}
 		members[group.Tag] = group.Members
+		reserved = append(reserved, group.Tag)
 		groups = append(groups, group)
 	}
 	for _, group := range groups {
@@ -231,16 +257,19 @@ func ParseSubOutboundGroups(value interface{}) ([]SubOutboundGroup, error) {
 			}
 		}
 	}
-	injectBlock := UsesSubBlockOutbound(groups)
+	injectBlock := usesSubBlockOutbound(template, members)
+	if injectBlock {
+		reserved = append(reserved, SubBlockOutboundTag)
+	}
 	for _, group := range groups {
-		if err := checkSubGroupDefault(group, members, injectBlock); err != nil {
+		if err := checkSubGroupDefault(group, reserved); err != nil {
 			return nil, err
 		}
 	}
 	if err := checkSubGroupCycles(groups, members); err != nil {
 		return nil, err
 	}
-	return groups, nil
+	return &SubOutbounds{Groups: groups, ReservedTags: reserved, InjectBlock: injectBlock}, nil
 }
 
 func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, error) {
@@ -311,7 +340,7 @@ func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, err
 // a member as written can only be a route, picked through all or filter:
 // a group or an injected tag would have to be listed, a near miss of one is a
 // typo, and with a filter alone the route has to match it.
-func checkSubGroupDefault(group SubOutboundGroup, groups map[string][]string, injectBlock bool) error {
+func checkSubGroupDefault(group SubOutboundGroup, reserved []string) error {
 	def := group.Default
 	if def == "" || slices.Contains(group.Members, def) {
 		return nil
@@ -321,11 +350,7 @@ func checkSubGroupDefault(group SubOutboundGroup, groups map[string][]string, in
 	if !hasAll && group.Filter == "" {
 		return notMember
 	}
-	if injectBlock && strings.EqualFold(def, SubBlockOutboundTag) {
-		return notMember
-	}
-	names := slices.Collect(maps.Keys(groups))
-	for _, name := range append(names, subInjectedTags...) {
+	for _, name := range reserved {
 		if strings.EqualFold(def, name) {
 			return notMember
 		}

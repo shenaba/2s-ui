@@ -185,6 +185,50 @@ func TestJsonOutboundGroupsKeepsStoredBlockSelector(t *testing.T) {
 	buildSingBox(t, raw)
 }
 
+// A routing target can name block without a selector referencing it.
+// Keep the target and resolve it to the custom group or the built-in.
+func TestJsonBlockRoutingTargets(t *testing.T) {
+	for _, tt := range []struct {
+		name, template, want string
+	}{
+		{"rule", `{"rules":[{"action":"route","domain_suffix":["example.org"],"outbound":"block"}]}`, "block"},
+		{"final", `{"final":"block"}`, "block"},
+		{"rule with unrelated group", `{"outbound_groups":[{"type":"selector","tag":"pick","outbounds":["all"]}],"rules":[{"outbound":"block"}]}`, "block"},
+		{"group owns final", `{"final":"block","outbound_groups":[{"type":"selector","tag":"block","outbounds":["direct"]}]}`, "selector"},
+		{"group owns rule target", `{"rules":[{"outbound":"block"}],"outbound_groups":[{"type":"selector","tag":"block","outbounds":["direct"]}]}`, "selector"},
+		{"reject needs no outbound", `{"rules":[{"action":"reject","domain_suffix":["example.org"]}]}`, ""},
+		{"unused", `{}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupSubDB(t)
+			setSubJsonExt(t, `{}`)
+			seedEmptyClient(t, "empty")
+			seedLocalIPv6Client(t, "local", "")
+			if err := saveSubJsonExt(t, tt.template); err != nil {
+				t.Fatal(err)
+			}
+			var template map[string]interface{}
+			if err := json.Unmarshal([]byte(tt.template), &template); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"empty", "local"} {
+				t.Run(id, func(t *testing.T) {
+					raw, outbounds, route := subJson(t, id)
+					for _, key := range []string{"rules", "final"} {
+						if want, ok := template[key]; ok && !reflect.DeepEqual(route[key], want) {
+							t.Errorf("route.%s = %v, want %v", key, route[key], want)
+						}
+					}
+					if got := outbounds["block"].Type; got != tt.want {
+						t.Errorf("block type = %q, want %q", got, tt.want)
+					}
+					buildSingBox(t, raw)
+				})
+			}
+		})
+	}
+}
+
 // A route named like a group is renamed, as one named like "proxy" is: two
 // outbounds on one tag would cost the subscriber the whole config.
 func TestJsonOutboundGroupTagRenamesRoute(t *testing.T) {
@@ -230,6 +274,7 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		// injected tag left out of the members, nor a near miss of one.
 		"default unlisted group":       `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["all"],"default":"a"}]}`,
 		"default unlisted block":       `{"outbound_groups":[{"type":"selector","tag":"a","outbounds":["block"]},{"type":"selector","tag":"g","outbounds":["all"],"default":"block"}]}`,
+		"default block used by final":  `{"final":"block","outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"block"}]}`,
 		"default in other case":        `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"Direct"}]}`,
 		"default outside filter":       `{"outbound_groups":[{"type":"selector","tag":"g","filter":"-jp$","default":"multi-in-us"}]}`,
 		"resolver names nothing":       `{"default_domain_resolver":"dns"}`,
