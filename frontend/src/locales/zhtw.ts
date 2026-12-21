@@ -103,6 +103,7 @@ export default {
       uploading: "正在上傳並檢查備份…",
       restarting: "備份已還原，正在等待面板重新啟動…",
       restored: "面板已恢復運作。請使用備份中的管理員帳號登入。",
+      removedHostOptions: "已移除以下涉及主機的設定，請確認後視需要重新設定。",
       tlsClearedWeb: "備份中的面板憑證檔案無法在本機載入，面板已改用 HTTP。請在設定中填寫新的憑證路徑。",
       tlsClearedSub: "備份中的訂閱憑證檔案無法在本機載入，訂閱已改用 HTTP。請在設定中填寫新的憑證路徑。",
       moved: "備份中的設定將面板位址改為 {url}",

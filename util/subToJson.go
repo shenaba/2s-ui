@@ -12,13 +12,14 @@ import (
 
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/util/common"
+	"golang.org/x/sync/singleflight"
 )
 
 // maxExternalSubBytes bounds one external subscription body.
 const maxExternalSubBytes = 8 << 20
 
 // MaxExternalSubNodes bounds entries from one untrusted external source.
-const MaxExternalSubNodes = 1000
+const MaxExternalSubNodes = 2000
 
 // One client for the process, not one per call: a custom Transport holds its
 // idle connections forever (zero IdleConnTimeout) and is never collected, so
@@ -47,8 +48,14 @@ var externalSubClient = &http.Client{
 	},
 }
 
+var subscriptionFetches singleflight.Group
+
 func GetExternalLink(source string) string {
-	return fetchExternalSub(externalSubClient, source)
+	// Share only simultaneous reads of the same full URL, never cache tokens.
+	body, _, _ := subscriptionFetches.Do(source, func() (any, error) {
+		return fetchExternalSub(externalSubClient, source), nil
+	})
+	return body.(string)
 }
 
 func fetchExternalSub(client *http.Client, source string) string {
@@ -57,7 +64,9 @@ func fetchExternalSub(client *http.Client, source string) string {
 		logger.Warning("sub: invalid external subscription URL")
 		return ""
 	}
-	if err := validateExternalSubURL(u); err != nil {
+	if allowedLANSubscription(u) {
+		client = lanSubscriptionClient(u)
+	} else if err := validateExternalSubURL(u); err != nil {
 		logger.Warning("sub: ", err)
 		return ""
 	}
@@ -158,6 +167,9 @@ func parseExternalSub(data string, parseLink func(string, int) (*map[string]inte
 				return nil, common.NewError("invalid external subscription JSON")
 			}
 			var node map[string]interface{}
+			if !shallowSubscriptionJSON(raw) {
+				continue
+			}
 			if err := json.Unmarshal(raw, &node); err != nil || !acceptableExternalOutbound(node) {
 				continue
 			}
@@ -298,6 +310,37 @@ func acceptableExternalOutbound(node map[string]interface{}) bool {
 					return false
 				}
 			}
+		}
+	}
+	return true
+}
+
+// RawMessage has already validated JSON syntax. Bound container depth
+// before allocating nested maps and slices for an external node.
+func shallowSubscriptionJSON(raw []byte) bool {
+	depth := 0
+	quoted := false
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if quoted && b == '\\' {
+			i++
+			continue
+		}
+		if b == '"' {
+			quoted = !quoted
+			continue
+		}
+		if quoted {
+			continue
+		}
+		switch b {
+		case '{', '[':
+			depth++
+			if depth > 32 {
+				return false
+			}
+		case '}', ']':
+			depth--
 		}
 	}
 	return true

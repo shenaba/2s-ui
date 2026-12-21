@@ -103,6 +103,7 @@ export default {
       uploading: "Đang tải lên và kiểm tra bản sao lưu…",
       restarting: "Đã khôi phục bản sao lưu. Đang chờ bảng điều khiển khởi động lại…",
       restored: "Bảng điều khiển đã hoạt động trở lại. Hãy đăng nhập bằng tài khoản quản trị trong bản sao lưu.",
+      removedHostOptions: "Đã xóa các thiết lập máy chủ sau. Hãy kiểm tra trước khi thêm lại.",
       tlsClearedWeb: "Không thể tải tệp chứng chỉ bảng điều khiển trong bản sao lưu trên máy chủ này, nên bảng điều khiển đã chuyển về HTTP. Hãy đặt đường dẫn chứng chỉ mới trong Cài đặt.",
       tlsClearedSub: "Không thể tải tệp chứng chỉ đăng ký trong bản sao lưu trên máy chủ này, nên đăng ký được phục vụ qua HTTP. Hãy đặt đường dẫn chứng chỉ mới trong Cài đặt.",
       moved: "Cài đặt trong bản sao lưu chuyển bảng điều khiển sang {url}",

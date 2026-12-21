@@ -232,7 +232,7 @@ func migrateTls(db *gorm.DB) error {
 	if !db.Migrator().HasColumn(&model.Tls{}, "inbounds") {
 		return nil
 	}
-	err := db.Migrator().DropColumn(&model.Tls{}, "inbounds")
+	err := db.Exec("ALTER TABLE tls DROP COLUMN inbounds").Error
 	if err != nil {
 		return err
 	}
@@ -299,7 +299,10 @@ func migrateClients(db *gorm.DB) error {
 }
 
 func migrateChanges(db *gorm.DB) error {
-	return db.Migrator().DropColumn(&model.Changes{}, "index")
+	if !db.Migrator().HasColumn(&model.Changes{}, "index") {
+		return nil
+	}
+	return db.Exec("ALTER TABLE changes DROP COLUMN `index`").Error
 }
 
 func to1_2(db *gorm.DB) error {

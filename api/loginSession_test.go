@@ -115,3 +115,11 @@ func TestLoginRefusesAWrongPassword(t *testing.T) {
 		t.Errorf("a wrong password was reported as a session problem: %q", msg.Msg)
 	}
 }
+
+func TestLoginRejectsOversizedFormBeforeCheckingPassword(t *testing.T) {
+	seedUser(t, "admin", "correct-password")
+	msg := loginThrough(t, "admin", strings.Repeat("x", 65<<10))
+	if msg.Success || !strings.Contains(msg.Msg, "oversized") {
+		t.Fatalf("unexpected reply: %+v", msg)
+	}
+}

@@ -7,11 +7,9 @@ import (
 	"mime/multipart"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/shenaba/2s-ui/cmd/migration"
@@ -38,55 +36,62 @@ func PendingImport() bool {
 	return err == nil
 }
 
-// ImportDB validates and installs an uploaded database, then requests a restart.
-// The original is kept until the app acknowledges successful activation.
-func ImportDB(file multipart.File) ([]string, error) {
+// Only a successful, fully closed candidate reaches the main loop. The
+// active pool, credentials, sockets and statistics remain on the original
+// database until the old application has shut down.
+var restoreReady = make(chan struct{}, 1)
+var stagedPath string // guarded by restoreMu
+
+func RestoreReady() <-chan struct{} { return restoreReady }
+
+type RestorePreview struct {
+	ClearedTLS  []string
+	Removed     []string
+	WebSettings map[string]string
+}
+
+func ImportDB(file multipart.File) (*RestorePreview, error) {
 	if !restoreMu.TryLock() {
 		return nil, fmt.Errorf("the app is restarting or restoring a database")
 	}
 	defer restoreMu.Unlock()
+	if stagedPath != "" {
+		return nil, fmt.Errorf("a database restore is already awaiting restart")
+	}
+	preview, err := stageImport(file)
+	if err != nil {
+		return nil, err
+	}
+	restoreReady <- struct{}{}
+	return preview, nil
+}
 
-	p, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		return nil, err
+// ActivateImport must run outside the HTTP handler. Shutdown drains the
+// response and flushes counters before the old pool closes. Never open
+// the new file in a process that still owns old workers and token caches.
+func ActivateImport(stop func(), restart func() error) error {
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+	if stagedPath == "" {
+		return fmt.Errorf("missing staged database")
 	}
-	cleared, err := importDB(file)
-	if err != nil {
-		return nil, err
+	defer func() { cleanupStage(stagedPath); stagedPath = "" }()
+	stop()
+	if err := installImport(stagedPath); err != nil {
+		return err
 	}
-	_, _, marker := restorePaths()
-	job, err := os.ReadFile(marker)
-	if err != nil {
-		if rollbackErr := resolvePendingImport(false, true); rollbackErr != nil {
-			return nil, fmt.Errorf("reading restore marker: %w; rollback: %v", err, rollbackErr)
-		}
-		return nil, err
+	err := restart()
+	// A successful process replacement never returns.
+	if rollbackErr := resolvePendingImport(false, true); rollbackErr != nil {
+		return fmt.Errorf("restore restart: %v; rollback failed: %w", err, rollbackErr)
 	}
-	go func() {
-		// Give the import response time to reach the browser before stopping
-		// the web server. On Windows the service supervisor restarts us.
-		time.Sleep(3 * time.Second)
-		restoreMu.Lock()
-		defer restoreMu.Unlock()
-		// Another SIGHUP may have already processed this restore. A later
-		// import has a different token and its own timer.
-		pending, err := os.ReadFile(marker)
-		if err != nil || string(pending) != string(job) {
-			return
-		}
-		if runtime.GOOS == "windows" {
-			err = p.Kill()
-		} else {
-			err = p.Signal(syscall.SIGHUP)
-		}
-		if err != nil {
-			logger.Error("database restore restart signal failed: ", err)
-			if err = resolvePendingImport(false, true); err != nil {
-				logger.Error("database restore rollback failed: ", err)
-			}
-		}
-	}()
-	return cleared, nil
+	return fmt.Errorf("could not restart with restored database: %v", err)
+}
+
+func cleanupStage(path string) {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		_ = os.Remove(path + suffix)
+	}
 }
 
 // RecoverInterruptedImport prevents InitDB from seeding a new default account
@@ -147,25 +152,15 @@ func StartWithImportRecovery(start func() error, stop, reset func()) error {
 	return start()
 }
 
-// RestartWithImportRecovery also guards ordinary SIGHUP restarts from racing
-// a database swap already underway.
-func RestartWithImportRecovery(restart, start func() error, stop func()) error {
+// Serialize ordinary restarts with staging. A queued restore will restart
+// the process itself and takes precedence over a redundant SIGHUP.
+func RestartUnlessRestoring(restart func() error) error {
 	restoreMu.Lock()
 	defer restoreMu.Unlock()
-	if !PendingImport() {
-		return restart()
-	}
-	err := tryRestoreActivation(restart)
-	if err == nil {
-		reportImportComplete()
+	if stagedPath != "" {
 		return nil
 	}
-	stop()
-	logger.Error("database restore failed to restart; restoring original: ", err)
-	if err := resolvePendingImport(false, true); err != nil {
-		return fmt.Errorf("database restore rollback failed: %w", err)
-	}
-	return start()
+	return restart()
 }
 
 // Router construction and startup can panic on malformed options. Treat that
@@ -234,9 +229,8 @@ func restoreOriginal(path, fallback string) error {
 	return nil
 }
 
-// importDB is called with restoreMu held (or synchronously by tests).
-func importDB(file multipart.File) ([]string, error) {
-	path, fallback, marker := restorePaths()
+func stageImport(file multipart.File) (*RestorePreview, error) {
+	path, _, marker := restorePaths()
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		if err != nil {
 			return nil, err
@@ -260,8 +254,8 @@ func importDB(file multipart.File) ([]string, error) {
 	}
 	tempPath := temp.Name()
 	defer func() {
-		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-			_ = os.Remove(tempPath + suffix)
+		if stagedPath != tempPath {
+			cleanupStage(tempPath)
 		}
 	}()
 	_, copyErr := io.Copy(temp, file)
@@ -277,32 +271,74 @@ func importDB(file multipart.File) ([]string, error) {
 	if err := validateRestoreDB(tempPath); err != nil {
 		return nil, err
 	}
+	if err := migration.MigrateImport(tempPath); err != nil {
+		return nil, fmt.Errorf("Error migrating db: %w", err)
+	}
 	cleared, err := clearUnusableTLS(tempPath)
 	if err != nil {
+		return nil, err
+	}
+	preview := &RestorePreview{ClearedTLS: cleared, WebSettings: make(map[string]string)}
+	if err := cleanCandidate(tempPath, preview); err != nil {
 		return nil, err
 	}
 	if err := restoreSidecarsClosed(tempPath); err != nil {
 		return nil, err
 	}
+	stagedPath = tempPath
+	return preview, nil
+}
 
+func cleanCandidate(path string, preview *RestorePreview) error {
+	candidate, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		return err
+	}
+	pool, err := candidate.DB()
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(1)
+	if err := candidate.Exec("PRAGMA trusted_schema=OFF").Error; err != nil {
+		return err
+	}
+	return candidate.Transaction(func(tx *gorm.DB) error {
+		var err error
+		if preview.Removed, err = stripImportedHostOptions(tx); err != nil {
+			return err
+		}
+		var settings []model.Setting
+		if err := tx.Where("key IN ?", []string{"webURI", "webDomain", "webPort", "webPath", "webNginx", "webCertMode", "webCertFile", "webKeyFile"}).Find(&settings).Error; err != nil {
+			return err
+		}
+		for _, row := range settings {
+			preview.WebSettings[row.Key] = row.Value
+		}
+		return nil
+	})
+}
+
+func installImport(tempPath string) error {
+	path, fallback, marker := restorePaths()
 	if _, err := os.Stat(fallback); err == nil {
 		archived := fallback + "." + fmt.Sprint(time.Now().UnixNano())
 		if err := os.Rename(fallback, archived); err != nil {
-			return nil, err
+			return err
 		}
 		logger.Warning("previous database rollback copy archived at ", archived)
 	} else if !os.IsNotExist(err) {
-		return nil, err
+		return err
 	}
 	pool, err := db.DB()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	reopen := func(cause error) ([]string, error) {
+	reopen := func(cause error) error {
 		if err := OpenDB(path); err != nil {
-			return nil, fmt.Errorf("%w; reopening original database: %v", cause, err)
+			return fmt.Errorf("%w; reopening original database: %v", cause, err)
 		}
-		return nil, cause
+		return cause
 	}
 	if err := pool.Close(); err != nil {
 		return reopen(err)
@@ -319,22 +355,11 @@ func importDB(file multipart.File) ([]string, error) {
 	}
 	if err := os.Rename(tempPath, path); err != nil {
 		if rollbackErr := resolvePendingImport(false, true); rollbackErr != nil {
-			return nil, fmt.Errorf("installing uploaded database: %w; rollback: %v", err, rollbackErr)
+			return fmt.Errorf("installing uploaded database: %w; rollback: %v", err, rollbackErr)
 		}
-		return nil, err
+		return err
 	}
-	// Keep applying the normal migrations for supported older backups.
-	err = migration.MigrateDbQuietly()
-	if err == nil {
-		err = InitDB(path)
-	}
-	if err != nil {
-		if rollbackErr := resolvePendingImport(false, true); rollbackErr != nil {
-			return nil, fmt.Errorf("Error migrating db: %w; rollback: %v", err, rollbackErr)
-		}
-		return nil, fmt.Errorf("Error migrating db: %w", err)
-	}
-	return cleared, nil
+	return nil
 }
 
 func restoreSidecarsClosed(path string) error {
@@ -374,6 +399,15 @@ func validateRestoreDB(path string) error {
 		return err
 	}
 	var unsupported int64
+	// GORM can rebuild a table during AutoMigrate. Do not let an
+	// imported CREATE statement carry additional SQL into that step.
+	if err := candidate.Raw("SELECT count(*) FROM sqlite_schema WHERE instr(rtrim(trim(sql), ';'), ';') > 0 AND type IN ('table','index')").Scan(&unsupported).Error; err != nil {
+		return err
+	}
+	if unsupported != 0 {
+		return fmt.Errorf("unsupported database backup schema: embedded semicolon")
+	}
+
 	if err := candidate.Raw("SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')").Scan(&unsupported).Error; err != nil {
 		return err
 	}

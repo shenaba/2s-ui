@@ -680,6 +680,8 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	var restartCore bool
 	// What a write leaves for the core once it has committed (InboundService.Save).
 	var afterCommit func()
+	// A batch can fail after a previous listener has already changed.
+	var partialApply bool
 
 	// Judged before the transaction: neither needs it, and the write lock BEGIN
 	// takes would hold the stats flush and every other save behind them.
@@ -712,26 +714,43 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		unlock()
 		return nil, tx.Error
 	}
+	// A failed commit or a partially applied multi-listener update must
+	// be reconciled before returning the failure. Never wait for startMu
+	// while holding the read side or the SQLite writer lock.
+	recoverLive := func() {
+		startMu.Lock()
+		defer startMu.Unlock()
+		if maintenanceMode.Load() || coreRetired.Load() {
+			return
+		}
+		if stopErr := stopLocked(); stopErr != nil {
+			logger.Warning("rollback: stop core: ", stopErr)
+		}
+		if startErr := s.startLocked(false); startErr != nil {
+			err = common.NewErrorf("%v (core recovery failed: %v)", err, startErr)
+		}
+	}
 	defer func() {
-		if err != nil {
+		if result == nil || err != nil {
 			tx.Rollback()
+			recoverCore := partialApply && s.CoreRunning()
 			unlock()
+			if recoverCore {
+				recoverLive()
+			}
 			return
 		}
 		if cerr := tx.Commit().Error; cerr != nil {
 			result = nil
 			err = common.NewErrorf("commit %s changes: %v", obj, cerr)
-			// These managers can apply a hot change before the database
-			// commits. Recover from the last persisted configuration only
-			// for an active core. Never publish a failed write to clients.
-			var coreNeedsRecovery bool
+			var recoverCore bool
 			switch obj {
 			case "clients", "inbounds", "outbounds", "endpoints", "services", "tls":
-				coreNeedsRecovery = s.CoreRunning()
+				recoverCore = s.CoreRunning()
 			}
 			unlock()
-			if coreNeedsRecovery {
-				s.requestRestart()
+			if recoverCore {
+				recoverLive()
 			}
 			return
 		}
@@ -765,6 +784,28 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		}
 	}()
 
+	// Audit writes are transactional and can fail. Do them before any hot
+	// mutation, so even an abort on the changes table leaves the core alone.
+	auditData := data
+	if obj == "nodes" {
+		auditData = redactNodeToken(data)
+	} else if obj == "endpoints" && (act == "new" || act == "edit") {
+		auditData = redactEndpointAudit(data)
+	}
+	dt = time.Now().Unix()
+	change := model.Changes{
+		DateTime: dt,
+		Actor:    loginUser,
+		Key:      obj,
+		Action:   act,
+		Obj:      auditData,
+	}
+	if obj != "settings" {
+		if err = writeChanges(tx, change); err != nil {
+			return nil, err
+		}
+	}
+
 	switch obj {
 	case "clients":
 		var write *ClientWrite
@@ -772,6 +813,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		if err == nil {
 			savedIds = write.Ids
 			if len(write.InboundIds) > 0 {
+				partialApply = true
 				err = s.InboundService.UpdateInboundsUsers(tx, write.InboundIds)
 				if err != nil {
 					return nil, common.NewErrorf("failed to update users for inbounds: %v", err)
@@ -779,7 +821,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			}
 		}
 	case "tls":
-		restartCore, err = s.TlsService.Save(tx, act, data, hostname)
+		restartCore, err = s.TlsService.save(tx, act, data, hostname, &partialApply)
 	case "inbounds":
 		afterCommit, err = s.InboundService.Save(tx, act, data, initUsers, hostname)
 	case "outbounds":
@@ -788,11 +830,6 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		err = s.ServicesService.Save(tx, act, data)
 	case "endpoints":
 		restartCore, err = s.EndpointService.Save(tx, act, data)
-		if err == nil && (act == "new" || act == "edit") {
-			// The runtime save above needs the original credentials; only
-			// the copy written to change history is redacted.
-			data = redactEndpointAudit(data)
-		}
 	case "config":
 		// Inside the transaction, which is what makes it a compare-and-set:
 		// _txlock=immediate holds every other writer until this one commits.
@@ -826,9 +863,6 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		// Nodes are a panel-local concept: no corePtr involvement, so saving
 		// one never disturbs the running sing-box.
 		err = s.NodeService.Save(tx, act, data)
-		if err == nil {
-			data = redactNodeToken(data)
-		}
 	default:
 		return nil, common.NewError("unknown object: ", obj)
 	}
@@ -836,18 +870,12 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		return nil, err
 	}
 
-	dt = time.Now().Unix()
-	err = writeChanges(tx, model.Changes{
-		DateTime: dt,
-		Actor:    loginUser,
-		Key:      obj,
-		Action:   act,
-		Obj:      data,
-	})
-	if err != nil {
-		return nil, err
+	// Respect the newly saved recording policy for this settings change.
+	if obj == "settings" {
+		if err = writeChanges(tx, change); err != nil {
+			return nil, err
+		}
 	}
-
 	return &SaveResult{Object: obj, Action: act, Ids: savedIds}, nil
 }
 

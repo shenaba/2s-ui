@@ -198,6 +198,13 @@ func (a *APP) syncNginxProxy() {
 	}
 }
 
+func (a *APP) StopForRestore() {
+	a.cronJob.Drain()
+	a.Stop()
+	// RetireCore carries the last counters into the retry buffer.
+	service.FlushStats()
+}
+
 func (a *APP) Stop() {
 	// cron.Stop does not wait for in-flight jobs; every hub entry point is a
 	// safe no-op once StopHub has swapped the singleton out.

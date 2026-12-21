@@ -119,17 +119,25 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
+		var old model.Outbound
+		if act == "edit" {
+			err = tx.Model(model.Outbound{}).Where("id = ?", outbound.Id).Find(&old).Error
+			if err != nil {
+				return false, err
+			}
+		}
+		if act == "new" {
+			err = tx.Create(&outbound).Error
+		} else {
+			err = tx.Save(&outbound).Error
+		}
+		if err != nil {
+			return false, err
+		}
 		if corePtr.IsRunning() {
 			configData, err := outbound.MarshalJSON()
 			if err != nil {
 				return false, err
-			}
-			var old model.Outbound
-			if act == "edit" {
-				err = tx.Model(model.Outbound{}).Where("id = ?", outbound.Id).Find(&old).Error
-				if err != nil {
-					return false, err
-				}
 			}
 			oldTag := old.Tag
 			switch {
@@ -174,14 +182,6 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
-		if act == "new" {
-			err = tx.Create(&outbound).Error
-		} else {
-			err = tx.Save(&outbound).Error
-		}
-		if err != nil {
-			return false, err
-		}
 	case "del":
 		var tag string
 		err = json.Unmarshal(data, &tag)
@@ -191,15 +191,15 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		if err = refuseRuleNamedTag(tx, "outbound", tag); err != nil {
 			return false, err
 		}
+		err = tx.Where("tag = ?", tag).Delete(model.Outbound{}).Error
+		if err != nil {
+			return false, err
+		}
 		if corePtr.IsRunning() {
 			err = corePtr.RemoveOutbound(tag)
 			if err != nil && err != os.ErrInvalid {
 				return false, err
 			}
-		}
-		err = tx.Where("tag = ?", tag).Delete(model.Outbound{}).Error
-		if err != nil {
-			return false, err
 		}
 	default:
 		return false, common.NewErrorf("unknown action: %s", act)

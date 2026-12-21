@@ -207,7 +207,9 @@ const getTargetClients = (): Client[] => {
 
 const saveChanges = async () => {
   if (!props.visible) return
-  const targetClients = getTargetClients()
+  const targetClients = getTargetClients().map(c => ({
+    ...c, inbounds: [...(c.inbounds ?? [])], expiryBase: c.expiry ?? 0,
+  }))
   // legacy modal disabled the save button with no targets; keep it a no-op
   if (targetClients.length === 0) return
   loading.value = true

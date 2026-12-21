@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	_ "time/tzdata"
 
@@ -38,16 +39,27 @@ func runApp() {
 	if err := database.StartWithImportRecovery(start, stop, reset); err != nil {
 		log.Fatal(err)
 	}
-	for sig := range sigCh {
-		switch sig {
-		case syscall.SIGHUP:
-			if err := database.RestartWithImportRecovery(panel.RestartApp, panel.Start, panel.Stop); err != nil {
+	for {
+		select {
+		case <-database.RestoreReady():
+			if err := database.ActivateImport(panel.StopForRestore, restartAfterRestore); err != nil {
+				log.Printf("database restore failed: %v", err)
+				if database.PendingImport() {
+					log.Fatal("database rollback incomplete")
+				}
+				if err := panel.Start(); err != nil {
+					log.Fatal(err)
+				}
+			}
+		case sig := <-sigCh:
+			if sig != syscall.SIGHUP {
+				panel.Stop()
+				return
+			}
+			if err := database.RestartUnlessRestoring(panel.RestartApp); err != nil {
 				panel.Stop()
 				log.Fatal("restart failed: ", err)
 			}
-		default:
-			panel.Stop()
-			return
 		}
 	}
 }
@@ -59,4 +71,22 @@ func main() {
 	} else {
 		cmd.ParseCmd()
 	}
+}
+
+// Same executable, arguments, working directory and PID on Unix. This also
+// retires in-memory sessions on restores that retain the old password hash.
+func restartAfterRestore() error {
+	if runtime.GOOS == "windows" {
+		// The Windows supervisor restarts the panel after an import.
+		p, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			return err
+		}
+		return p.Kill()
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, os.Args, os.Environ())
 }

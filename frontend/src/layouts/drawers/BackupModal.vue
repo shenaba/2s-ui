@@ -22,6 +22,10 @@
           <div v-for="key in tlsCleared" :key="key" class="restore-note" :style="tone('--amber')" style="margin-top: 8px;">
             {{ $t(key) }}
           </div>
+          <div v-if="removed.length" class="restore-note" :style="tone('--amber')" style="margin-top: 8px;">
+            {{ $t('main.backup.removedHostOptions') }}
+            <div v-for="(field, i) in removed" :key="i" class="mono">{{ field }}</div>
+          </div>
           <div v-if="panelMoved" class="restore-note" :style="tone('--brand')" style="margin-top: 8px;">
             {{ $t('main.backup.moved', { url: panelTarget }) }}
           </div>
@@ -64,6 +68,7 @@ const panelTarget = ref('')
 const panelMoved = ref(false)
 // One notice per server that lost HTTPS because the backup's certificate files
 // cannot be loaded here.
+const removed = ref<string[]>([])
 const tlsCleared = ref<string[]>([])
 
 const tone = (color: string) => ({
@@ -118,6 +123,7 @@ const restore = () => {
 }
 
 const followRestart = async (result: ImportResult | null) => {
+  removed.value = result?.removedHostOptions ?? []
   const cleared = result?.clearedTls ?? []
   tlsCleared.value = [
     ...(cleared.includes('webCertFile') ? ['main.backup.tlsClearedWeb'] : []),
@@ -137,7 +143,7 @@ const followRestart = async (result: ImportResult | null) => {
   restoreState.value = 'ready'
   // Nothing to read: carry on to the panel, which asks for a login, since the
   // session key came with the backup.
-  if (!panelMoved.value && tlsCleared.value.length === 0) openPanel()
+  if (!panelMoved.value && tlsCleared.value.length === 0 && !removed.value.length) openPanel()
 }
 
 const openPanel = () => {

@@ -72,6 +72,9 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 		if err != nil {
 			return err
 		}
+		if _, err := srv.EnsureAPISecret(); err != nil {
+			return err
+		}
 		if srv.Type == C.TypeCCM || srv.Type == C.TypeOCM {
 			return common.NewErrorf("%s service was removed in sing-box 1.14.10", strings.ToUpper(srv.Type))
 		}
@@ -88,17 +91,21 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 			return err
 		}
 
+		var oldTag string
+		if act == "edit" {
+			err = tx.Model(model.Service{}).Select("tag").Where("id = ?", srv.Id).Find(&oldTag).Error
+			if err != nil {
+				return err
+			}
+		}
+		err = tx.Save(&srv).Error
+		if err != nil {
+			return err
+		}
 		if corePtr.IsRunning() {
 			configData, err := srv.MarshalJSON()
 			if err != nil {
 				return err
-			}
-			var oldTag string
-			if act == "edit" {
-				err = tx.Model(model.Service{}).Select("tag").Where("id = ?", srv.Id).Find(&oldTag).Error
-				if err != nil {
-					return err
-				}
 			}
 			// See InboundService.Save.
 			if act == "edit" && oldTag != srv.Tag {
@@ -111,13 +118,13 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 			}
 		}
 
-		err = tx.Save(&srv).Error
-		if err != nil {
-			return err
-		}
 	case "del":
 		var tag string
 		err = json.Unmarshal(data, &tag)
+		if err != nil {
+			return err
+		}
+		err = tx.Where("tag = ?", tag).Delete(model.Service{}).Error
 		if err != nil {
 			return err
 		}
@@ -126,10 +133,6 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 			if err != nil && err != os.ErrInvalid {
 				return err
 			}
-		}
-		err = tx.Where("tag = ?", tag).Delete(model.Service{}).Error
-		if err != nil {
-			return err
 		}
 	default:
 		return common.NewErrorf("unknown action: %s", act)

@@ -277,12 +277,29 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			}
 		}
 
-		if inbound.NodeId == nil && corePtr.IsRunning() && inbound.Enable {
-			inboundConfig, err := s.runtimeInboundConfig(tx, &inbound, initUserIds)
+		applyNow := inbound.NodeId == nil && corePtr.IsRunning() && inbound.Enable
+		var inboundConfig []byte
+		if applyNow {
+			inboundConfig, err = s.runtimeInboundConfig(tx, &inbound, initUserIds)
 			if err != nil {
 				return err
 			}
-
+		}
+		// The counters are the stats flush's alone (see model.Inbound).
+		err = tx.Omit("up", "down").Save(&inbound).Error
+		if err != nil {
+			return err
+		}
+		switch act {
+		case "new":
+			err = s.ClientService.UpdateClientsOnInboundAdd(tx, initUserIds, inbound.Id, hostname)
+		case "edit":
+			err = s.ClientService.UpdateLinksByInboundChange(tx, &[]model.Inbound{inbound}, hostname, oldTag)
+		}
+		if err != nil {
+			return err
+		}
+		if applyNow {
 			// Empty credential-dependent listeners stay configured but off
 			// the wire. Removing after commit lets a refused edit keep its
 			// previously authorized listener and database row in agreement.
@@ -309,20 +326,6 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			*afterCommit = removeFromCore(oldTag)
 		}
 
-		// The counters are the stats flush's alone (see model.Inbound).
-		err = tx.Omit("up", "down").Save(&inbound).Error
-		if err != nil {
-			return err
-		}
-		switch act {
-		case "new":
-			err = s.ClientService.UpdateClientsOnInboundAdd(tx, initUserIds, inbound.Id, hostname)
-		case "edit":
-			err = s.ClientService.UpdateLinksByInboundChange(tx, &[]model.Inbound{inbound}, hostname, oldTag)
-		}
-		if err != nil {
-			return err
-		}
 	case "del":
 		var tag string
 		err = json.Unmarshal(data, &tag)

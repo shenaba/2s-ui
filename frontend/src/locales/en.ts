@@ -105,6 +105,7 @@ export default {
       uploading: "Uploading and checking the backup…",
       restarting: "Backup restored. Waiting for the panel to restart…",
       restored: "The panel is back. Sign in with an admin account from the backup.",
+      removedHostOptions: "These host settings were removed. Review them before adding them back.",
       tlsClearedWeb: "The backup's panel certificate files cannot be loaded on this server, so the panel is back on HTTP. Set new certificate paths in Settings.",
       tlsClearedSub: "The backup's subscription certificate files cannot be loaded on this server, so subscriptions are served over HTTP. Set new certificate paths in Settings.",
       moved: "The backup's settings move the panel to {url}",

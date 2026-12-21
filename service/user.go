@@ -251,11 +251,17 @@ func (s *UserService) ChangePass(loginUser string, oldPass string, newUser strin
 	if err != nil {
 		return err
 	}
-	user.Username = newUser
-	user.Password = hashedPass
-	// Saving retires every session issued under the old credentials, this one
-	// included: they carry a fingerprint of the row as it was.
-	return db.Save(user).Error
+	// The password check and hash took place without a database lock.
+	// Never overwrite a newer password or a concurrent 2FA update.
+	result := db.Model(&model.User{}).Where("id = ? AND username = ? AND password = ?", user.Id, loginUser, user.Password).
+		Updates(map[string]any{"username": newUser, "password": hashedPass})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return common.NewError("credentials changed, sign in again")
+	}
+	return nil
 }
 
 // EnableTwoFa stores a secret only after the current password and a code from
@@ -339,6 +345,9 @@ func (s *UserService) LoadTokens() ([]byte, error) {
 	}
 	var result []map[string]interface{}
 	for _, t := range tokens {
+		if t.User == nil || t.User.Username == "" || t.Token == "" {
+			continue
+		}
 		result = append(result, map[string]interface{}{
 			"token":    t.Token,
 			"expiry":   t.Expiry,

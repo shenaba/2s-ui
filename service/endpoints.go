@@ -131,17 +131,21 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
+		var old model.Endpoint
+		if act == "edit" {
+			err = tx.Model(model.Endpoint{}).Preload("Tls").Where("id = ?", endpoint.Id).Find(&old).Error
+			if err != nil {
+				return false, err
+			}
+		}
+		err = tx.Save(&endpoint).Error
+		if err != nil {
+			return false, err
+		}
 		if corePtr.IsRunning() {
 			configData, err := endpoint.MarshalJSON()
 			if err != nil {
 				return false, err
-			}
-			var old model.Endpoint
-			if act == "edit" {
-				err = tx.Model(model.Endpoint{}).Preload("Tls").Where("id = ?", endpoint.Id).Find(&old).Error
-				if err != nil {
-					return false, err
-				}
 			}
 			oldTag := old.Tag
 			if act == "edit" && oldTag == endpoint.Tag && sameConfig(old.MarshalJSON, configData) && corePtr.HasEndpoint(oldTag) {
@@ -170,10 +174,6 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
-		err = tx.Save(&endpoint).Error
-		if err != nil {
-			return false, err
-		}
 	case "del":
 		var tag string
 		err = json.Unmarshal(data, &tag)
@@ -183,15 +183,15 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		if err = refuseRuleNamedTag(tx, "endpoint", tag); err != nil {
 			return false, err
 		}
+		err = tx.Where("tag = ?", tag).Delete(model.Endpoint{}).Error
+		if err != nil {
+			return false, err
+		}
 		if corePtr.IsRunning() {
 			err = corePtr.RemoveEndpoint(tag)
 			if err != nil && err != os.ErrInvalid {
 				return false, err
 			}
-		}
-		err = tx.Where("tag = ?", tag).Delete(model.Endpoint{}).Error
-		if err != nil {
-			return false, err
 		}
 	default:
 		return false, common.NewErrorf("unknown action: %s", act)

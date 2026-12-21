@@ -199,6 +199,12 @@ var defaultValueMap = map[string]string{
 var notifySecrets = []string{"notifyTgToken", "notifySmtpPass"}
 
 type SettingService struct {
+	preview map[string]string
+}
+
+// PreviewPanelSettings reads the staged address without switching the live pool.
+func PreviewPanelSettings(values map[string]string) SettingService {
+	return SettingService{preview: values}
 }
 
 func (s *SettingService) GetAllSetting() (*map[string]string, error) {
@@ -302,6 +308,12 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 }
 
 func (s *SettingService) getString(key string) (string, error) {
+	if s.preview != nil {
+		if v, ok := s.preview[key]; ok {
+			return v, nil
+		}
+		return defaultValueMap[key], nil
+	}
 	setting, err := s.getSetting(key)
 	if database.IsNotFound(err) {
 		value, ok := defaultValueMap[key]
