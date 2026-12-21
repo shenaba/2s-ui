@@ -2,8 +2,6 @@ package util
 
 import (
 	"encoding/base64"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -114,14 +112,9 @@ func TestGetExternalSubBodyForms(t *testing.T) {
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(body))
-			}))
-			defer srv.Close()
-
-			got, err := GetExternalSub(srv.URL)
+			got, err := ParseExternalSubBody(body, false)
 			if err != nil {
-				t.Fatalf("GetExternalSub: %v", err)
+				t.Fatalf("ParseExternalSubBody: %v", err)
 			}
 			if len(got) != 2 || got[0]["tag"] != "one" || got[1]["tag"] != "two" {
 				t.Errorf("got %v, want the two nodes", got)

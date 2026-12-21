@@ -46,6 +46,9 @@ func (a *APP) Init() error {
 	// logged and start-up continues: a data repair that cannot be applied must
 	// not keep the panel from booting.
 	if err := migration.MigrateDbQuietly(); err != nil {
+		if database.PendingImport() {
+			return err
+		}
 		logger.Warning("database migration failed: ", err)
 	}
 
@@ -79,6 +82,7 @@ func (a *APP) Start() error {
 	// early return below nor maintenance mode can leave it retired: a retired
 	// core stays down for the life of the process, the watchdog included
 	// (#251).
+	a.configService.ReloadMaintenance()
 	a.configService.ReclaimCore()
 
 	loc, err := a.SettingService.GetTimeLocation()
@@ -145,6 +149,10 @@ func (a *APP) Start() error {
 	// mentions sing-box.
 	if a.configService.InMaintenance() {
 		logger.Warning("maintenance mode is on: core not started, clients cannot connect")
+	} else if database.PendingImport() {
+		if err := a.configService.StartRestoredCore(); err != nil {
+			return err
+		}
 	} else if err = a.configService.StartCore(); err != nil {
 		logger.Error(err)
 	}

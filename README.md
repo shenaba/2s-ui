@@ -31,7 +31,11 @@
 - **Traffic statistics** — per inbound, per client and per outbound, with reset
   controls.
 - **Subscriptions** — `link`, `json` and `clash` formats, usage and expiry
-  reported back to the client app, external links folded in.
+  reported back to the client app, external links folded in. Server-side
+  imports from external subscription URLs require a public HTTP(S) address
+  and at most 1,000 entries per source. Use HTTPS for subscription tokens
+  and URL credentials (HTTP Basic credentials require HTTPS). Entries
+  requiring local files or privileged network options are ignored.
 - **Multi-node cluster** — node health monitoring, users shared across nodes,
   every node's servers merged into one subscription
   ([details](#multi-node-cluster)).

@@ -158,9 +158,11 @@ func TestResetAllClientsTrafficReturnsReenabledInbounds(t *testing.T) {
 	seedClient(t, &model.Client{Enable: true, Name: "depleted", Up: 10, Down: 10, Inbounds: json.RawMessage(`[1,2]`)})
 	seedClient(t, &model.Client{Enable: true, Name: "active", Up: 5, Inbounds: json.RawMessage(`[3]`)})
 	seedClient(t, &model.Client{Enable: true, Name: "idle", Inbounds: json.RawMessage(`[4]`)})
+	seedClient(t, &model.Client{Name: "manual", Up: 8, Inbounds: json.RawMessage(`[5]`)})
+	seedClient(t, &model.Client{Name: "expired", DisabledByQuota: true, Expiry: time.Now().Unix() - 60, Up: 9, Inbounds: json.RawMessage(`[6]`)})
 	// Created enabled, then disabled: a false bool is GORM's zero value and
 	// would be replaced by the column default on create.
-	if err := database.GetDB().Model(model.Client{}).Where("name = ?", "depleted").Update("enable", false).Error; err != nil {
+	if err := database.GetDB().Model(model.Client{}).Where("name = ?", "depleted").UpdateColumns(map[string]any{"enable": false, "disabled_by_quota": true}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -177,8 +179,9 @@ func TestResetAllClientsTrafficReturnsReenabledInbounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range stored {
-		if !c.Enable || c.Up+c.Down != 0 {
-			t.Errorf("%s: want enabled with zero traffic, got enable=%v up=%d down=%d", c.Name, c.Enable, c.Up, c.Down)
+		wantEnabled := c.Name != "manual" && c.Name != "expired"
+		if c.Enable != wantEnabled || c.Up+c.Down != 0 {
+			t.Errorf("%s: want enable=%v with zero traffic, got enable=%v up=%d down=%d", c.Name, wantEnabled, c.Enable, c.Up, c.Down)
 		}
 	}
 	if stored[0].TotalUp != 10 || stored[0].TotalDown != 10 {
@@ -246,5 +249,33 @@ func TestResetAllClientsTrafficRunsWithinWhenIdle(t *testing.T) {
 	}
 	if !ran {
 		t.Error("within must run on an idle reset")
+	}
+}
+
+func TestPeriodicClientResetOnlyResumesQuotaDisabledClients(t *testing.T) {
+	svc := newResetDB(t)
+	db := database.GetDB()
+	now := time.Now().Unix()
+	for i, name := range []string{"manual", "quota", "expired"} {
+		c := &model.Client{Name: name, DisabledByQuota: name != "manual", Up: 7,
+			AutoReset: true, ResetDays: 1, NextReset: now - 5,
+			Inbounds: json.RawMessage([]byte{'[', byte('1' + i), ']'})}
+		if name == "expired" {
+			c.Expiry = now - 10
+		}
+		seedClient(t, c)
+	}
+	inbounds, _, wrote, err := svc.ResetClients(db, now, time.UTC)
+	if err != nil || !wrote || len(inbounds) != 1 || inbounds[0] != 2 {
+		t.Fatalf("unexpected reset: inbounds=%v wrote=%v err=%v", inbounds, wrote, err)
+	}
+	var stored []model.Client
+	if err := db.Find(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range stored {
+		if c.Enable != (c.Name == "quota") || c.Up != 0 || c.TotalUp != 7 || c.NextReset <= now {
+			t.Errorf("%s: wrong state after reset: %+v", c.Name, c)
+		}
 	}
 }

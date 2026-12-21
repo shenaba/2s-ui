@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/shenaba/2s-ui/config"
+	"github.com/shenaba/2s-ui/database/jsonsql"
 	"github.com/shenaba/2s-ui/database/model"
 
 	"gorm.io/driver/sqlite"
@@ -162,6 +163,12 @@ func InitDB(dbPath string) error {
 	// columns and would fail on a TEXT one.
 	err = normalizeJSONStorage(db, models...)
 	if err != nil {
+		return err
+	}
+	// Existing assignments (including disabled clients) establish that this
+	// listener was configured for panel-managed credentials. Once true, the
+	// marker stays set even if the last assignment is later deleted.
+	if err := backfillInboundClientRequirements(db); err != nil {
 		return err
 	}
 	err = initUser()
@@ -380,4 +387,12 @@ func CloseDBForTest() error {
 
 func IsNotFound(err error) bool {
 	return err == gorm.ErrRecordNotFound
+}
+
+func backfillInboundClientRequirements(db *gorm.DB) error {
+	return db.Exec(`UPDATE inbounds SET require_clients = true
+		WHERE node_id IS NULL AND require_clients = false AND EXISTS (
+			SELECT 1 FROM clients, ` + jsonsql.Each("clients.inbounds") + ` AS bound
+			WHERE bound.value = inbounds.id
+		)`).Error
 }

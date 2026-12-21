@@ -326,6 +326,18 @@ func (s *ConfigService) StartCore() error {
 	return s.startCore(false)
 }
 
+// StartRestoredCore verifies real activation of a restored configuration. In
+// contrast to a watchdog retry, a previous failure's cooldown must not be
+// mistaken for a successful start of the replacement.
+func (s *ConfigService) StartRestoredCore() error {
+	startMu.Lock()
+	defer startMu.Unlock()
+	if maintenanceMode.Load() || corePtr.IsRunning() {
+		return nil
+	}
+	return s.startLocked(true)
+}
+
 // TryStartCore is StartCore for the five-second watchdog, which gives up when
 // startMu is held: a start already under way is all it wanted, and a save will
 // be over by its next tick.
@@ -571,6 +583,12 @@ func (s *ConfigService) RetireCore() error {
 // a database import -- left the core down for the life of the process, with
 // the watchdog logging every five seconds that it would not start it.
 func (s *ConfigService) ReclaimCore() {
+	startMu.Lock()
+	defer startMu.Unlock()
+	// An explicit panel startup is not a watchdog retry. After a failed
+	// restore, the cooldown for the failed candidate must not delay starting
+	// the known previous database.
+	lastStartFailTime = time.Time{}
 	coreRetired.Store(false)
 }
 
@@ -624,8 +642,7 @@ type SaveResult struct {
 // Save applies one object's change. configBase is the ConfigStamp of the base
 // config the caller's page was loaded with: a config save from a page that went
 // stale is refused (see checkConfigBase). Empty skips that check.
-func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (*SaveResult, error) {
-	var err error
+func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (result *SaveResult, err error) {
 	var savedIds []uint
 	// Set once the change row is in; the deferred commit is what publishes it.
 	var dt int64
@@ -665,6 +682,10 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	}
 	db := database.GetDB()
 	tx := db.Begin()
+	if tx.Error != nil {
+		unlock()
+		return nil, tx.Error
+	}
 	defer func() {
 		if err != nil {
 			tx.Rollback()
@@ -672,10 +693,21 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			return
 		}
 		if cerr := tx.Commit().Error; cerr != nil {
-			// Nothing was written, so nothing the write left for the core
-			// applies either.
-			logger.Error("save ", obj, ": commit failed: ", cerr)
-			afterCommit = nil
+			result = nil
+			err = common.NewErrorf("commit %s changes: %v", obj, cerr)
+			// These managers can apply a hot change before the database
+			// commits. Recover from the last persisted configuration only
+			// for an active core. Never publish a failed write to clients.
+			var coreNeedsRecovery bool
+			switch obj {
+			case "clients", "inbounds", "outbounds", "endpoints", "services", "tls":
+				coreNeedsRecovery = s.CoreRunning()
+			}
+			unlock()
+			if coreNeedsRecovery {
+				s.requestRestart()
+			}
+			return
 		}
 		// Still under the read side: the core cannot be restarted between
 		// the commit and this.
@@ -767,11 +799,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			data = redactNodeToken(data)
 		}
 	default:
-		// Assign the named err: the deferred closure keys off it, and a fresh
-		// return value would leave it nil — committing the (empty) txn, waking
-		// the hub, and even starting a stopped core for a failed request.
-		err = common.NewError("unknown object: ", obj)
-		return nil, err
+		return nil, common.NewError("unknown object: ", obj)
 	}
 	if err != nil {
 		return nil, err

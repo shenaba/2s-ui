@@ -74,9 +74,7 @@ type hubClient struct {
 	send     chan []byte
 	closed   chan struct{}
 	closeOne sync.Once
-	// When the session that authorised this handshake stops being valid. Zero
-	// means no cap. Immutable after construction, so it needs no lock.
-	deadline time.Time
+	ctx      context.Context
 
 	// mu guards the subscription state below. Lock order is hub.mu before
 	// client.mu; nothing takes hub.mu while holding client.mu.
@@ -214,10 +212,20 @@ func DropAllClients() {
 
 // HubServe registers an accepted connection and blocks reading it until it
 // drops. Runs on the (hijacked) HTTP handler goroutine.
-func HubServe(conn *websocket.Conn, hostname string, deadline time.Time) {
+func HubServe(conn *websocket.Conn, hostname string, session context.Context) {
 	h := getHub()
 	if h == nil {
 		_ = conn.Close(websocket.StatusGoingAway, "hub not running")
+		return
+	}
+	// Scope both websocket pumps to the original validated login. Logout,
+	// expiration and eviction terminate the streams, not just new handshakes.
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	stop := context.AfterFunc(session, cancel)
+	defer stop()
+	if session.Err() != nil {
+		_ = conn.CloseNow()
 		return
 	}
 	c := &hubClient{
@@ -225,7 +233,7 @@ func HubServe(conn *websocket.Conn, hostname string, deadline time.Time) {
 		hostname: hostname,
 		send:     make(chan []byte, hubSendBuffer),
 		closed:   make(chan struct{}),
-		deadline: deadline,
+		ctx:      ctx,
 	}
 	h.mu.Lock()
 	if h.stopped {
@@ -245,7 +253,7 @@ func (h *Hub) readPump(c *hubClient) {
 	defer h.dropClient(c)
 	c.conn.SetReadLimit(hubReadLimit)
 	for {
-		_, data, err := c.conn.Read(h.ctx)
+		_, data, err := c.conn.Read(c.ctx)
 		if err != nil {
 			return
 		}
@@ -262,7 +270,7 @@ func (h *Hub) writePump(c *hubClient) {
 	for {
 		select {
 		case msg := <-c.send:
-			ctx, cancel := context.WithTimeout(h.ctx, hubWriteTimeout)
+			ctx, cancel := context.WithTimeout(c.ctx, hubWriteTimeout)
 			err := c.conn.Write(ctx, websocket.MessageText, msg)
 			cancel()
 			if err != nil {
@@ -270,16 +278,7 @@ func (h *Hub) writePump(c *hubClient) {
 				return
 			}
 		case <-ticker.C:
-			// The ping tick doubles as the session check: auth only happens at
-			// the handshake, so this is the only thing that ends a socket whose
-			// session has since expired. Granularity is one ping interval,
-			// which is fine for a bound measured in hours.
-			if !c.deadline.IsZero() && time.Now().After(c.deadline) {
-				logger.Debug("ws: session expired, dropping client")
-				h.dropClient(c)
-				return
-			}
-			ctx, cancel := context.WithTimeout(h.ctx, hubWriteTimeout)
+			ctx, cancel := context.WithTimeout(c.ctx, hubWriteTimeout)
 			err := c.conn.Ping(ctx)
 			cancel()
 			if err != nil {
@@ -288,7 +287,7 @@ func (h *Hub) writePump(c *hubClient) {
 			}
 		case <-c.closed:
 			return
-		case <-h.ctx.Done():
+		case <-c.ctx.Done():
 			return
 		}
 	}

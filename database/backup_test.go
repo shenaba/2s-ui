@@ -63,6 +63,7 @@ func TestImportDBKeepsPoolUsableWhenImportFails(t *testing.T) {
 		"CREATE TABLE tls (id INTEGER PRIMARY KEY AUTOINCREMENT, server BLOB, client BLOB)",
 		"CREATE TABLE inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, tls_id INTEGER DEFAULT 0, out_json BLOB)",
 		"CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT)",
+		"INSERT INTO users (username,password) VALUES ('operator','fixture-password')",
 	} {
 		if err := bad.Exec(stmt).Error; err != nil {
 			t.Fatalf("seed backup fixture (%s): %v", stmt, err)

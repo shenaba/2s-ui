@@ -141,6 +141,11 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			return nil, err
 		}
 		fields := payloadFields(data)
+		if fields["enable"] {
+			// An explicit decision from the operator (or the owning master) is
+			// authoritative, including choosing off on an already-depleted row.
+			client.DisabledByQuota = false
+		}
 		// An established upstream identity is immutable. The local primary key
 		// always belongs to this panel, including when a master sends a new client.
 		if stored != nil && stored.MasterId != 0 && client.MasterId != stored.MasterId {
@@ -528,7 +533,22 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		return nil, common.NewErrorf("unknown action: %s", act)
 	}
 
+	if err := markClientInbounds(tx, inboundIds); err != nil {
+		return nil, err
+	}
 	return &ClientWrite{Ids: savedIds, InboundIds: inboundIds}, nil
+}
+
+// Once a local listener had a client assignment, preserve that fact after
+// detach and delete. Those actions provide the old IDs even when the last row
+// was deleted. The core must not turn that listener into a public proxy.
+func markClientInbounds(tx *gorm.DB, ids []uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return tx.Model(model.Inbound{}).
+		Where("id IN ? AND node_id IS NULL AND require_clients = false", ids).
+		UpdateColumn("require_clients", true).Error
 }
 
 func clientIds(clients []*model.Client) []uint {
@@ -606,7 +626,7 @@ func (s *ClientService) ensureNameAvailable(tx *gorm.DB, name string, excludeId 
 // watching their own usage through the bot.
 func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.Client) error {
 	var existing model.Client
-	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id", "traffic_reset_at", "master_id", "group").
+	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id", "traffic_reset_at", "master_id", "group", "enable", "disabled_by_quota").
 		Where("id = ?", client.Id).First(&existing).Error
 	if err != nil {
 		// ErrRecordNotFound included, deliberately: failing open here would write
@@ -621,6 +641,8 @@ func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.C
 	client.TgId = existing.TgId
 	client.TrafficResetAt = existing.TrafficResetAt
 	client.MasterId = existing.MasterId
+	// Bulk edit carries whole list rows, not explicit per-field intent.
+	client.DisabledByQuota = existing.DisabledByQuota && existing.Enable == client.Enable
 	if existing.MasterId != 0 {
 		client.Group = existing.Group
 	}
@@ -810,6 +832,11 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 			return nil, err
 		}
 		bound = append(bound, client.Id)
+	}
+	if len(bound) != 0 {
+		if err := markClientInbounds(tx, inboundIds); err != nil {
+			return nil, err
+		}
 	}
 	return bound, nil
 }
@@ -1026,7 +1053,11 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 
 	// Save changes
 	if len(changes) > 0 {
-		err = tx.Model(model.Client{}).Where("enable = true AND ((volume >0 AND up+down > volume) OR (expiry > 0 AND expiry < ?))", dt).Update("enable", false).Error
+		err = tx.Model(model.Client{}).Where("enable = true AND ((volume >0 AND up+down > volume) OR (expiry > 0 AND expiry < ?))", dt).
+			UpdateColumns(map[string]any{
+				"enable":            false,
+				"disabled_by_quota": gorm.Expr("CASE WHEN expiry > 0 AND expiry < ? THEN false ELSE true END", dt),
+			}).Error
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1570,11 +1601,14 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 		client.TotalDown += client.Down
 		client.Up = 0
 		client.Down = 0
-		if client.Group != clusterGroup || !client.Enable {
+		canResume := !client.Enable && client.DisabledByQuota && (client.Expiry == 0 || client.Expiry >= dt)
+		if client.Group != clusterGroup || canResume {
+			// Masters still forward the reset event even when a client stays off.
 			reenabled = append(reenabled, client.Name)
 		}
-		if !client.Enable {
+		if canResume {
 			client.Enable = true
+			client.DisabledByQuota = false
 			var clientInboundIds []uint
 			json.Unmarshal(client.Inbounds, &clientInboundIds)
 			inboundIds = common.UnionUintArray(inboundIds, clientInboundIds)
@@ -1612,9 +1646,9 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 }
 
 // ResetAllClientsTraffic zeroes up/down for every client (accumulating into the
-// total counters) and re-enables all of them, in a single bulk update. Used by
-// the global periodic traffic reset and api/resetTraffic. Returns the inbounds
-// of the clients it re-enabled -- the only user lists that changed -- for the
+// total counters), and re-enables only unexpired clients stopped by quota.
+// Used by the global periodic traffic reset and api/resetTraffic. Returns the
+// inbounds of the clients it re-enabled -- the only user lists that changed -- for the
 // caller to update in the running core.
 //
 // within, when not nil, runs inside the same transaction after the reset, and
@@ -1632,7 +1666,8 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		// Read in the same transaction as the update, so a client the deplete
 		// job disables in between is either in both or in neither.
 		var disabled []model.Client
-		if err := tx.Model(model.Client{}).Select("inbounds").Where("enable = false").Find(&disabled).Error; err != nil {
+		const resumable = "enable = false AND disabled_by_quota = true AND (expiry = 0 OR expiry >= ?)"
+		if err := tx.Model(model.Client{}).Select("inbounds").Where(resumable, dt).Find(&disabled).Error; err != nil {
 			return err
 		}
 		for _, client := range disabled {
@@ -1642,13 +1677,14 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		}
 
 		result := tx.Model(model.Client{}).
-			Where("(up + down) > 0 OR enable = false").
+			Where("(up + down) > 0 OR ("+resumable+")", dt).
 			UpdateColumns(map[string]interface{}{
-				"total_up":   gorm.Expr("total_up + up"),
-				"total_down": gorm.Expr("total_down + down"),
-				"up":         0,
-				"down":       0,
-				"enable":     true,
+				"total_up":          gorm.Expr("total_up + up"),
+				"total_down":        gorm.Expr("total_down + down"),
+				"up":                0,
+				"down":              0,
+				"enable":            gorm.Expr("CASE WHEN "+resumable+" THEN true ELSE enable END", dt),
+				"disabled_by_quota": gorm.Expr("CASE WHEN "+resumable+" THEN false ELSE disabled_by_quota END", dt),
 			})
 		if result.Error != nil {
 			return result.Error

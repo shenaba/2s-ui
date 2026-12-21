@@ -45,12 +45,12 @@ func (s *LinkService) GetLinkList(linkJson *json.RawMessage, types string, clien
 			result = append(result, link)
 		case "sub":
 			subLinks := util.GetExternalLink(link.Uri)
-			for _, uri := range strings.Split(subLinks, "\n") {
-				// The same lines GetExternalSub reads: a CRLF body's '\r' and
-				// its blank lines are not links.
-				if uri = strings.TrimSpace(uri); uri == "" {
-					continue
-				}
+			uris, err := util.ExternalSubLinkURIs(subLinks)
+			if err != nil {
+				logger.Warning("sub: Error getting external links:", err)
+				continue
+			}
+			for _, uri := range uris {
 				result = append(result, Link{Type: link.Type, Remark: link.Remark, Uri: uri})
 			}
 		case "local":

@@ -49,6 +49,12 @@ func loadMaintenance() {
 	}
 }
 
+// ReloadMaintenance reads the persisted flag at each panel start, including
+// when a database is replaced or rolled back without reinitializing the app.
+func (s *ConfigService) ReloadMaintenance() {
+	loadMaintenance()
+}
+
 // InMaintenance reports whether the operator has taken the core out of service.
 // The panel needs it to tell a core that was stopped on purpose from one that
 // crashed, which otherwise look identical from outside.

@@ -96,6 +96,11 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			return false, err
 		}
 
+		if act == "new" {
+			// An exported or imported outbound may still carry a database ID.
+			// A create is never an edit of the row that used to own that ID.
+			outbound.Id = 0
+		}
 		err = tagFreeAcross(tx, model.Outbound{}, "outbound", outbound.Tag, outbound.Id)
 		if err != nil {
 			return false, err
@@ -169,7 +174,11 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 			}
 		}
 
-		err = tx.Save(&outbound).Error
+		if act == "new" {
+			err = tx.Create(&outbound).Error
+		} else {
+			err = tx.Save(&outbound).Error
+		}
 		if err != nil {
 			return false, err
 		}

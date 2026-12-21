@@ -3,16 +3,11 @@ package database
 import (
 	"bytes"
 	"crypto/tls"
-	"fmt"
 	"io"
-	"mime/multipart"
 	"os"
 	"runtime"
 	"strings"
-	"syscall"
-	"time"
 
-	"github.com/shenaba/2s-ui/cmd/migration"
 	"github.com/shenaba/2s-ui/config"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
@@ -272,206 +267,6 @@ func GetDb(exclude string) ([]byte, error) {
 	return fileContents, nil
 }
 
-// ImportDB replaces the live database with the upload and restarts the app. It
-// returns the TLS settings it had to clear because this server cannot load the
-// certificate they point at (see clearUnusableTLS); those servers come back on
-// HTTP.
-func ImportDB(file multipart.File) ([]string, error) {
-	cleared, err := importDB(file)
-	if err != nil {
-		return nil, err
-	}
-
-	// Restart app
-	if err = SendSighup(); err != nil {
-		return cleared, common.NewErrorf("Error restarting app: %v", err)
-	}
-	return cleared, nil
-}
-
-func importDB(file multipart.File) (cleared []string, err error) {
-	// Check if the file is a SQLite database
-	isValidDb, err := IsSQLiteDB(file)
-	if err != nil {
-		return nil, common.NewErrorf("Error checking db file format: %v", err)
-	}
-	if !isValidDb {
-		return nil, common.NewError("Invalid db file format")
-	}
-
-	// Reset the file reader to the beginning
-	_, err = file.Seek(0, 0)
-	if err != nil {
-		return nil, common.NewErrorf("Error resetting file reader: %v", err)
-	}
-
-	// Save the file as temporary file
-	tempPath := fmt.Sprintf("%s.temp", config.GetDBPath())
-	// Remove the existing fallback file (if any) before creating one
-	_, err = os.Stat(tempPath)
-	if err == nil {
-		errRemove := os.Remove(tempPath)
-		if errRemove != nil {
-			return nil, common.NewErrorf("Error removing existing temporary db file: %v", errRemove)
-		}
-	}
-	// Create the temporary file
-	tempFile, err := os.Create(tempPath)
-	if err != nil {
-		return nil, common.NewErrorf("Error creating temporary db file: %v", err)
-	}
-	defer tempFile.Close()
-
-	// Remove temp file before returning
-	defer os.Remove(tempPath)
-
-	// Close old DB
-	old_db, _ := db.DB()
-	old_db.Close()
-
-	// The package-level handle outlives that Close, so any path returning from
-	// here on without reopening leaves GetDB serving a *gorm.DB whose pool is
-	// shut: every later query fails with "sql: database is closed" and the
-	// panel stays up but unusable until someone restarts it by hand. Reopen on
-	// the way out unless the success path below already did.
-	dbReopened := false
-	// Whether config.GetDBPath() still holds the panel's own database. It stops
-	// doing so the moment the upload is moved into place, and only a successful
-	// rollback puts it back -- reopening in between would bring the panel up on
-	// the uploaded data, whose users table is not the operator's.
-	dbPathIsOriginal := true
-	defer func() {
-		if dbReopened {
-			return
-		}
-		if !dbPathIsOriginal {
-			logger.Error("import left the uploaded database in place and could not roll back, not reopening")
-			return
-		}
-		// Only reopen a database that is still there. InitDB creates the file
-		// when it is missing and initUser then seeds admin/admin, so on the path
-		// that leaves nothing behind -- the move below failing and the rollback
-		// failing with it -- reopening would swap the operator's data for an
-		// empty panel anyone can log into. Their database is kept at
-		// fallbackPath there; putting it back is not this defer's job.
-		if _, statErr := os.Stat(config.GetDBPath()); statErr != nil {
-			logger.Error("import left no database in place, not reopening: ", statErr)
-			return
-		}
-		if err := InitDB(config.GetDBPath()); err != nil {
-			logger.Warning("import aborted and reopening the database failed: ", err)
-		}
-	}()
-
-	// Save uploaded file to temporary file
-	_, err = io.Copy(tempFile, file)
-	if err != nil {
-		return nil, common.NewErrorf("Error saving db: %v", err)
-	}
-	// Close before the renames below rather than leaving it to the deferred
-	// Close, which only runs once this function returns: Windows refuses to
-	// rename a file that is still open, so every import on that platform used
-	// to die at "Error moving db file". The defer stays as a safety net for
-	// the early returns above.
-	if err = tempFile.Close(); err != nil {
-		return nil, common.NewErrorf("Error saving db: %v", err)
-	}
-
-	// Check if we can init db or not
-	newDb, err := gorm.Open(sqlite.Open(tempPath), &gorm.Config{})
-	if err != nil {
-		return nil, common.NewErrorf("Error checking db: %v", err)
-	}
-	// Opening reads nothing past the header, so a file with the right magic
-	// and corrupt pages got this far and was moved into place (upstream
-	// #1358). quick_check is the cheap scan: integrity_check also re-validates
-	// every index entry, which an upload the operator is waiting on is not
-	// worth.
-	integrity := quickCheck(newDb)
-	newDb_db, _ := newDb.DB()
-	if newDb_db != nil {
-		newDb_db.Close()
-	}
-	if integrity != nil {
-		return nil, integrity
-	}
-
-	// Before the upload replaces anything: a pair this server cannot load
-	// would stop the panel at the restart below, with nothing left to reach
-	// it through and fix it from (upstream #1374).
-	if cleared, err = clearUnusableTLS(tempPath); err != nil {
-		return nil, err
-	}
-
-	// Backup the current database for fallback
-	fallbackPath := fmt.Sprintf("%s.backup", config.GetDBPath())
-	// An existing one here is not stale scratch. An earlier import that could
-	// not roll back deliberately leaves the operator's database at this path and
-	// names it in the error it returns, and retrying the import is the natural
-	// reaction to that failure -- so deleting it, which is what this used to do,
-	// would destroy the last copy on exactly the path that was trying to save
-	// it. Archive it under a dated name instead and say where it went.
-	if _, statErr := os.Stat(fallbackPath); statErr == nil {
-		archived := fallbackPath + "." + time.Now().Format("20060102-150405")
-		if errRename := os.Rename(fallbackPath, archived); errRename != nil {
-			return nil, common.NewErrorf("Error archiving the database an earlier failed import left at %s: %v", fallbackPath, errRename)
-		}
-		logger.Warning("a database preserved by an earlier failed import was archived at ", archived)
-	}
-	// Move the current database to the fallback location
-	err = os.Rename(config.GetDBPath(), fallbackPath)
-	if err != nil {
-		return nil, common.NewErrorf("Error backing up temporary db file: %v", err)
-	}
-
-	// Removed only once the import has actually taken. On the two paths below
-	// where restoring it failed, this file is the operator's last copy of their
-	// data, and deleting it here would turn a failed rename into an
-	// unrecoverable one.
-	importDone := false
-	defer func() {
-		if importDone {
-			os.Remove(fallbackPath)
-		}
-	}()
-
-	// Move temp to DB path
-	err = os.Rename(tempPath, config.GetDBPath())
-	if err != nil {
-		errRename := os.Rename(fallbackPath, config.GetDBPath())
-		if errRename != nil {
-			return nil, common.NewErrorf("Error moving db file and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
-		}
-		return nil, common.NewErrorf("Error moving db file: %v", err)
-	}
-	dbPathIsOriginal = false
-
-	// Migrate DB. A failed migration leaves the imported file half-repaired,
-	// so restore the fallback instead of booting on it.
-	err = migration.MigrateDb()
-	if err == nil {
-		err = InitDB(config.GetDBPath())
-	}
-	if err != nil {
-		// InitDB opens the pool before it can fail in AutoMigrate or initUser,
-		// and the rollback below renames over that very path -- which Windows
-		// refuses while this process still holds it open, making the rollback
-		// impossible rather than merely unlikely. Release it first.
-		if sqlDB, e := db.DB(); e == nil {
-			_ = sqlDB.Close()
-		}
-		errRename := os.Rename(fallbackPath, config.GetDBPath())
-		if errRename != nil {
-			return nil, common.NewErrorf("Error migrating db and restoring fallback: %v -- the original database is kept at %s", errRename, fallbackPath)
-		}
-		dbPathIsOriginal = true
-		return nil, common.NewErrorf("Error migrating db: %v", err)
-	}
-	dbReopened = true
-	importDone = true
-	return cleared, nil
-}
-
 // tlsPairSides are the certificate/key settings the web and sub servers load
 // when they start, with the two settings under which they do not: the proxy
 // terminates TLS (not on Windows, where the nginx mode does not exist), or ACME
@@ -543,33 +338,11 @@ func clearUnusableTLS(path string) ([]string, error) {
 func IsSQLiteDB(file io.Reader) (bool, error) {
 	signature := []byte("SQLite format 3\x00")
 	buf := make([]byte, len(signature))
-	_, err := file.Read(buf)
+	_, err := io.ReadFull(file, buf)
 	if err != nil {
 		return false, err
 	}
 	return bytes.Equal(buf, signature), nil
-}
-
-func SendSighup() error {
-	// Get the current process
-	process, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		return err
-	}
-
-	// Send SIGHUP to the current process
-	go func() {
-		time.Sleep(3 * time.Second)
-		if runtime.GOOS == "windows" {
-			err = process.Kill()
-		} else {
-			err = process.Signal(syscall.SIGHUP)
-		}
-		if err != nil {
-			logger.Error("send signal SIGHUP failed:", err)
-		}
-	}()
-	return nil
 }
 
 // keepDisabled writes enable=false back onto rows an insert switched on. The

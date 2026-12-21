@@ -4,8 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -339,14 +337,10 @@ func externalSubTestLinks(t *testing.T, links []Link) json.RawMessage {
 	return json.RawMessage(raw)
 }
 
-func externalSubTestServer(t *testing.T, body string) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(server.Close)
-	return server
+func externalSubTestParser(body string, clash bool) func(string) ([]map[string]interface{}, error) {
+	return func(string) ([]map[string]interface{}, error) {
+		return util.ParseExternalSubBody(body, clash)
+	}
 }
 
 func externalSubTestProxies(t *testing.T, service *ClashService, outbounds []map[string]interface{}) []map[string]interface{} {
@@ -398,16 +392,17 @@ func TestExternalSubsXHTTPClashPlaintextAndBase64(t *testing.T) {
 			if format.base64 {
 				body = base64.StdEncoding.EncodeToString([]byte(decoded))
 			}
-			server := externalSubTestServer(t, body)
-			raw := externalSubTestLinks(t, []Link{{Type: "sub", Uri: server.URL}})
+			raw := externalSubTestLinks(t, []Link{{Type: "sub", Uri: "https://example.com/sub"}})
+			ordinaryParser := externalSubTestParser(body, false)
+			clashParser := externalSubTestParser(body, true)
 			originalRaw := append([]byte(nil), raw...)
 
-			ordinaryBefore, ordinaryTags := service.GetExternalOutbounds(&raw)
+			ordinaryBefore, ordinaryTags := service.getExternalOutbounds(&raw, util.GetOutbound, ordinaryParser)
 			if !reflect.DeepEqual(ordinaryBefore, wantOrdinary) || !reflect.DeepEqual(ordinaryTags, wantOrdinaryTags) {
 				t.Fatalf("ordinary sing-box export changed: %v", ordinaryTags)
 			}
 
-			outbounds, tags := service.GetExternalOutboundsForClash(&raw)
+			outbounds, tags := service.getExternalOutbounds(&raw, util.GetOutboundForClash, clashParser)
 			if !reflect.DeepEqual(outbounds, wantClash) || !reflect.DeepEqual(tags, wantTags) {
 				t.Fatalf("External Subs differs from direct External Links: tags=%v", tags)
 			}
@@ -430,7 +425,7 @@ func TestExternalSubsXHTTPClashPlaintextAndBase64(t *testing.T) {
 			if proxies[4]["network"] != "xhttp" || proxies[5]["network"] != "ws" {
 				t.Fatalf("alias or WebSocket lost: %v / %v", proxies[4], proxies[5])
 			}
-			ordinaryAfter, afterTags := service.GetExternalOutbounds(&raw)
+			ordinaryAfter, afterTags := service.getExternalOutbounds(&raw, util.GetOutbound, ordinaryParser)
 			if !reflect.DeepEqual(ordinaryAfter, ordinaryBefore) || !reflect.DeepEqual(afterTags, ordinaryTags) || !reflect.DeepEqual([]byte(raw), originalRaw) {
 				t.Fatal("Clash export mutated the source or ordinary sing-box export")
 			}
@@ -458,23 +453,10 @@ func TestExternalSubsSingBoxJSONUnchanged(t *testing.T) {
 		if encoded {
 			response = base64.StdEncoding.EncodeToString([]byte(body))
 		}
-		server := externalSubTestServer(t, response)
-		for _, mode := range []struct {
-			name  string
-			parse func(string) ([]map[string]interface{}, error)
-		}{
-			{name: "ordinary", parse: util.GetExternalSub},
-			{name: "clash", parse: util.GetExternalSubForClash},
-		} {
-			got, err := mode.parse(server.URL)
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("sing-box JSON changed (base64=%v, export=%s): got=%v err=%v", encoded, mode.name, got, err)
-			}
-		}
-		raw := externalSubTestLinks(t, []Link{{Type: "sub", Uri: server.URL}})
+		raw := externalSubTestLinks(t, []Link{{Type: "sub", Uri: "https://example.com/sub"}})
 		var service LinkService
-		ordinary, ordinaryTags := service.GetExternalOutbounds(&raw)
-		clash, clashTags := service.GetExternalOutboundsForClash(&raw)
+		ordinary, ordinaryTags := service.getExternalOutbounds(&raw, util.GetOutbound, externalSubTestParser(response, false))
+		clash, clashTags := service.getExternalOutbounds(&raw, util.GetOutboundForClash, externalSubTestParser(response, true))
 		if !reflect.DeepEqual(ordinary, want) || !reflect.DeepEqual(clash, want) || !reflect.DeepEqual(ordinaryTags, []string{"node"}) || !reflect.DeepEqual(clashTags, ordinaryTags) {
 			t.Fatal("JSON input changed through LinkService")
 		}
@@ -483,12 +465,8 @@ func TestExternalSubsSingBoxJSONUnchanged(t *testing.T) {
 
 func TestExternalSubsEmptyAndInvalidURILists(t *testing.T) {
 	for _, body := range []string{"\r\n \t\r\n", "unsupported://node\r\nvless://%zz\r\n"} {
-		server := externalSubTestServer(t, body)
-		for _, parse := range []func(string) ([]map[string]interface{}, error){
-			util.GetExternalSub,
-			util.GetExternalSubForClash,
-		} {
-			outbounds, err := parse(server.URL)
+		for _, clash := range []bool{false, true} {
+			outbounds, err := util.ParseExternalSubBody(body, clash)
 			if err == nil || len(outbounds) != 0 {
 				t.Fatalf("empty/invalid list should yield no result: %v, %v", outbounds, err)
 			}

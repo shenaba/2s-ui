@@ -29,6 +29,10 @@ type Inbound struct {
 	// createDisabled carries a false Enable across an INSERT; see BeforeCreate.
 	createDisabled bool
 
+	// A listener assigned panel clients must never fall back to its
+	// legacy clientless mode when the last usable credential is gone.
+	RequireClients bool `json:"-" gorm:"default:false;not null"`
+
 	// Foreign key to tls table
 	TlsId uint `json:"tls_id" form:"tls_id"`
 	Tls   *Tls `json:"tls" form:"tls" gorm:"foreignKey:TlsId;references:Id"`
@@ -134,6 +138,8 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	delete(raw, "tls_id")
 	delete(raw, "tls")
 	delete(raw, "users")
+	i.RequireClients, _ = raw["require_clients"].(bool)
+	delete(raw, "require_clients")
 
 	// NodeId — must be pulled out of raw or it would land in Options and be
 	// fed to sing-box, which rejects unknown fields.
@@ -228,6 +234,9 @@ func (i Inbound) MarshalFull() (*map[string]interface{}, error) {
 	combined["type"] = i.Type
 	combined["tag"] = i.Tag
 	combined["enable"] = i.Enable
+	if i.RequireClients {
+		combined["require_clients"] = true
+	}
 	combined["tls_id"] = i.TlsId
 	combined["addrs"] = i.Addrs
 	combined["out_json"] = i.OutJson

@@ -1,65 +1,160 @@
 package util
 
 import (
+	"context"
+	"crypto/tls"
+	"io"
 	"net/http"
-	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 )
 
-// The body belongs to an operator-configured URL, and this runs on every
-// subscription request. An unbounded ReadAll lets a redirect to a large file --
-// or a source that simply never stops -- take the process's memory with it.
-//
-// What does not fit is refused rather than truncated: half a subscription
-// served as if it were the whole one silently drops the operator's routes.
+type externalSubTestTransport func(*http.Request) (*http.Response, error)
+
+func (f externalSubTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func fakeExternalSubClient(body string, status int) *http.Client {
+	return &http.Client{Transport: externalSubTestTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+}
+
 func TestGetExternalLinkRefusesAnOversizedBody(t *testing.T) {
-	line := "trojan://pw@e.com:443#node\n"
-	body := strings.Repeat(line, maxExternalSubBytes/len(line)+64)
-	if len(body) <= maxExternalSubBytes {
-		t.Fatalf("the test body is %d bytes, which is not over the %d cap", len(body), maxExternalSubBytes)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-
-	if got := GetExternalLink(srv.URL); got != "" {
+	body := strings.Repeat("x", maxExternalSubBytes+1)
+	if got := fetchExternalSub(fakeExternalSubClient(body, 200), "https://example.com/list"); got != "" {
 		t.Errorf("got %d bytes back, want the oversized body refused", len(got))
 	}
 }
 
-// The response becomes the outbound configurations this panel serves to its own
-// subscribers, so whoever can intercept the fetch chooses the servers every one
-// of those clients connects to. InsecureSkipVerify was set on this call, which
-// made that free.
-//
-// httptest's TLS server presents a certificate signed by nobody, which is the
-// same thing a MITM presents.
-func TestGetExternalLinkRefusesAnUntrustedCertificate(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("trojan://pw@e.com:443#node\n"))
-	}))
-	defer srv.Close()
-
-	if got := GetExternalLink(srv.URL); got != "" {
-		t.Errorf("got %q, want nothing: the certificate is signed by nobody", got)
+func TestExternalSubTransportVerifiesCertificates(t *testing.T) {
+	transport, ok := externalSubClient.Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil ||
+		transport.TLSClientConfig.InsecureSkipVerify ||
+		transport.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatal("external subscription transport must verify HTTPS certificates and require TLS 1.2 or newer")
 	}
 }
 
-// And a subscription of an ordinary size still comes through whole, so the
-// above is not passing because the fetch stopped working.
 func TestGetExternalLinkReadsAnOrdinaryBody(t *testing.T) {
 	const body = "trojan://pw@e.com:443#one\nvless://11111111-1111-1111-1111-111111111111@e.com:443#two\n"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-
-	got := GetExternalLink(srv.URL)
+	got := fetchExternalSub(fakeExternalSubClient(body, 200), "https://example.com/list")
 	if got != body {
 		t.Errorf("got %q, want the body unchanged", got)
+	}
+	if got := fetchExternalSub(fakeExternalSubClient(body, 404), "https://example.com/list"); got != "" {
+		t.Errorf("got %q, want non-successful response rejected", got)
+	}
+}
+
+func TestExternalSubAddressPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		public  bool
+	}{
+		{"1.1.1.1", true}, {"2606:4700:4700::1111", true},
+		{"127.0.0.1", false}, {"10.0.0.1", false}, {"169.254.1.1", false},
+		{"100.64.0.1", false}, {"::1", false}, {"fd00::3", false},
+		{"::ffff:192.168.1.1", false}, {"fe80::1%eth0", false},
+	} {
+		if got := isExternalSubPublicIP(netip.MustParseAddr(tc.address)); got != tc.public {
+			t.Errorf("isExternalSubPublicIP(%q) = %v, want %v", tc.address, got, tc.public)
+		}
+	}
+	called := false
+	lookup := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		called = true
+		if network != "ip" || host != "example.com." {
+			t.Fatalf("unexpected DNS input %q %q", network, host)
+		}
+		return []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("fd00::3")}, nil
+	}
+	if ips, err := resolveExternalSubIPs(context.Background(), "example.com", lookup); err == nil || len(ips) != 0 || !called {
+		t.Fatalf("mixed public/private result should be rejected: %v %v", ips, err)
+	}
+}
+
+func TestExternalSubRedirectPolicy(t *testing.T) {
+	makeRequest := func(src string) *http.Request {
+		t.Helper()
+		u, err := url.Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Request{URL: u, Header: make(http.Header)}
+	}
+	first := makeRequest("https://example.com/subscription")
+	for _, dst := range []string{"https://127.0.0.1/subscription", "file:///nothing", "http://example.com/subscription"} {
+		if err := checkExternalSubRedirect(makeRequest(dst), []*http.Request{first}); err == nil {
+			t.Errorf("redirect to %s should be rejected", dst)
+		}
+	}
+	req := makeRequest("https://second.example.com/subscription")
+	req.Header.Set("Referer", first.URL.String())
+	req.Header.Set("Authorization", "Basic fixture")
+	if err := checkExternalSubRedirect(req, []*http.Request{first}); err != nil || req.Header.Get("Referer") != "" || req.Header.Get("Authorization") != "" {
+		t.Fatalf("public cross-origin redirect did not drop origin headers: %v %v", err, req.Header)
+	}
+}
+
+func TestExternalSubBasicAuthRequiresHTTPS(t *testing.T) {
+	called := false
+	client := &http.Client{Transport: externalSubTestTransport(func(*http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("fixture"))}, nil
+	})}
+	if got := fetchExternalSub(client, "http://user:password@example.com/sub"); got != "" || called {
+		t.Fatal("plain HTTP source should not send credentials")
+	}
+	if got := fetchExternalSub(client, "https://user:password@example.com/sub"); got != "fixture" || !called {
+		t.Fatal("existing HTTPS Basic authentication should remain available")
+	}
+}
+
+func TestRawExternalSubsKeepProxyFormatsAndFilterUnrelatedLinks(t *testing.T) {
+	want := []string{
+		"mierus://fixture", "vmess://fixture", "naive+quic://example.com:443",
+		"vless://uuid@example.com:443?type=xhttp", "ss://fixture", "https://example.com:8443/",
+	}
+	data := strings.Join(append(append([]string{}, want...),
+		"file:///fixture", "https://example.com:443/not-a-proxy", "ssh://user@example.com:22?privateKeyPath=fixture",
+	), "\n")
+	got, err := ExternalSubLinkURIs(data)
+	if err != nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("unexpected raw proxy URI export: %v %v", got, err)
+	}
+}
+
+func TestExternalSubNodeLimit(t *testing.T) {
+	lines := strings.Repeat("trojan://pw@e.com:443#node\n", MaxExternalSubNodes)
+	if got, err := ParseExternalSubBody(lines, false); err != nil || len(got) != MaxExternalSubNodes {
+		t.Fatalf("at limit: got %d nodes, err=%v", len(got), err)
+	}
+	if got, err := ParseExternalSubBody(lines+"trojan://pw@e.com:443#extra", false); err == nil || got != nil {
+		t.Fatalf("over line limit: got %d nodes, err=%v", len(got), err)
+	}
+	nodes := `{"outbounds":[` + strings.Repeat(`{"type":"trojan","tag":"node"},`, MaxExternalSubNodes) + `{"type":"trojan","tag":"extra"}]}`
+	if got, err := ParseExternalSubBody(nodes, true); err == nil || got != nil {
+		t.Fatalf("over JSON limit: got %d nodes, err=%v", len(got), err)
+	}
+}
+
+func TestExternalSubFiltersLocalOptionsWithoutChangingOrdinaryNodes(t *testing.T) {
+	const body = `{"outbounds":[
+		{"type":"selector","tag":"select"},
+		{"type":"trojan","tag":"local-tls","tls":{"certificate_path":"fixture.pem"}},
+		{"type":"vless","tag":"local-bind","bind_interface":"fixture"},
+		{"type":"ssh","tag":"local-key","private_key_path":"fixture.key"},
+		{"type":"tor","tag":"unsolicited-local-process"},
+		{"type":"bridge","tag":"local-interface"},
+		{"type":"trojan","tag":"alternate-field-case","TLS":{"Certificate_Path":"fixture.pem"}},
+		{"type":"trojan","tag":"ordinary","tls":{"enabled":true,"certificate":["fixture"]},"custom_field":{"keep":true}}
+	]}`
+	got, err := ParseExternalSubBody(body, false)
+	if err != nil || len(got) != 1 || got[0]["tag"] != "ordinary" || got[0]["custom_field"] == nil {
+		t.Fatalf("valid provider settings should survive filtering: %v %v", got, err)
 	}
 }

@@ -169,6 +169,11 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			// inbound's, and two rows sharing one would be one inbound to a
 			// master that adopted either.
 			inbound.PanelUid = ""
+			ids, err := parseClientIds(initUserIds)
+			if err != nil {
+				return err
+			}
+			inbound.RequireClients = inbound.RequireClients || len(ids) != 0
 		}
 		// Node replicas are read-only on this panel (edit them on their node;
 		// reconciliation refreshes the copy). Rejecting here also prevents an
@@ -190,13 +195,14 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		oldRunning := false
 		if act == "edit" {
 			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down", "panel_uid",
-				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset").
+				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset", "require_clients").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
 				return err
 			}
 			// The identity is the row's, never the caller's.
 			inbound.PanelUid = old.PanelUid
+			inbound.RequireClients = inbound.RequireClients || old.RequireClients
 			if inbound.PanelUid == "" {
 				if inbound.PanelUid, err = model.NewPanelUid(); err != nil {
 					return err
@@ -271,28 +277,23 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			}
 		}
 
-		if inbound.NodeId == nil && corePtr.IsRunning() {
-			if inbound.Enable {
-				inboundConfig, err := inbound.MarshalJSON()
-				if err != nil {
-					return err
-				}
+		if inbound.NodeId == nil && corePtr.IsRunning() && inbound.Enable {
+			inboundConfig, err := s.runtimeInboundConfig(tx, &inbound, initUserIds)
+			if err != nil {
+				return err
+			}
 
-				if act == "edit" {
-					inboundConfig, err = s.addUsers(tx, inboundConfig, inbound.Id, inbound.Type)
-				} else {
-					inboundConfig, err = s.initUsers(tx, inboundConfig, initUserIds, inbound.Type)
+			// Empty credential-dependent listeners stay configured but off
+			// the wire. Removing after commit lets a refused edit keep its
+			// previously authorized listener and database row in agreement.
+			if inboundConfig == nil {
+				if oldRunning {
+					*afterCommit = removeFromCore(oldTag)
 				}
-				if err != nil {
-					return err
-				}
-
+			} else {
 				// Replaced in place, or renamed in place: either way one that
-				// fails to start brings the old one back (core/managers.go).
-				// Removing it first left nothing running while the failed save
-				// rolled the row back. One switched back on is simply added:
-				// the core holds nothing under either tag.
-				if act == "edit" && oldRunning && oldTag != inbound.Tag {
+				// fails to start brings the old inbound back (core/managers.go).
+				if oldRunning && oldTag != inbound.Tag {
 					err = corePtr.RenameInbound(oldTag, inboundConfig)
 				} else {
 					err = corePtr.AddInbound(inboundConfig)
@@ -399,17 +400,74 @@ func (s *InboundService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 		return nil, err
 	}
 	for _, inbound := range inbounds {
-		inboundJson, err := inbound.MarshalJSON()
+		inboundJSON, err := s.runtimeInboundConfig(db, inbound, "")
 		if err != nil {
 			return nil, err
 		}
-		inboundJson, err = s.addUsers(db, inboundJson, inbound.Id, inbound.Type)
-		if err != nil {
-			return nil, err
+		if inboundJSON != nil {
+			inboundsJson = append(inboundsJson, inboundJSON)
 		}
-		inboundsJson = append(inboundsJson, inboundJson)
 	}
 	return inboundsJson, nil
+}
+
+// runtimeInboundConfig returns nil for an inbound that must not listen until
+// a usable client is assigned. Keep the row and its enabled setting so a
+// later client save can resume it. Never use a fake credential or the
+// protocol's independent fallback credential in place of an empty user list.
+func (s *InboundService) runtimeInboundConfig(db *gorm.DB, inbound *model.Inbound, initClientIDs string) ([]byte, error) {
+	raw, err := inbound.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	if inbound.Id != 0 {
+		raw, err = s.addUsers(db, raw, inbound.Id, inbound.Type)
+	} else {
+		raw, err = s.initUsers(db, raw, initClientIDs, inbound.Type)
+		raw = dropUnsupportedProxyProtocol(raw, inbound.Type)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if inbound.Type != "naive" && !inbound.RequireClients {
+		return raw, nil
+	}
+	// Only protocols that accept a legacy empty user list (or Naive, which
+	// cannot start with one) need the guard. Capable protocols with reject-all
+	// user tables can keep their listeners and detour tags.
+	var cfg struct {
+		Users        []json.RawMessage `json:"users"`
+		Destinations []json.RawMessage `json:"destinations"`
+		Managed      bool              `json:"managed"`
+		Method       string            `json:"method"`
+	}
+	switch inbound.Type {
+	case "mixed", "socks", "http", "snell", "naive", "shadowsocks":
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+	default:
+		return raw, nil
+	}
+	if inbound.Type == "shadowsocks" && (cfg.Managed || cfg.Method == "none" || len(cfg.Destinations) != 0) {
+		// Managed SSM, explicit none and relay destinations are not supplied
+		// with per-client credentials by the panel.
+		return raw, nil
+	}
+	if len(cfg.Users) == 0 {
+		return nil, nil
+	}
+	return raw, nil
+}
+
+func stopUnservedInbound(tag string) error {
+	if err := corePtr.RemoveInbound(tag); err != nil && err != os.ErrInvalid {
+		return err
+	}
+	if tracker := liveConnTracker(); tracker != nil {
+		tracker.CloseConnByInbound(tag)
+	}
+	return nil
 }
 
 // inboundTypesWithUsers are the listeners whose config carries a per-client
@@ -484,8 +542,8 @@ func (s *InboundService) fetchUsers(db *gorm.DB, inboundType string, condition s
 	column := jsonsql.Extract("clients.config", "$."+inboundType)
 	err := db.Raw(
 		fmt.Sprintf(`SELECT %[1]s FROM clients
-		WHERE enable = true AND %[2]s AND %[1]s IS NOT NULL`,
-			column, condition), args...).Scan(&users).Error
+		WHERE enable = true AND (expiry <= 0 OR expiry >= ?) AND %[2]s AND %[1]s IS NOT NULL`,
+			column, condition), append([]any{time.Now().Unix()}, args...)...).Scan(&users).Error
 	if err != nil {
 		return nil, err
 	}
@@ -629,13 +687,15 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 		return err
 	}
 	for _, inbound := range inbounds {
-		inboundConfig, err := inbound.MarshalJSON()
+		inboundConfig, err := s.runtimeInboundConfig(tx, inbound, "")
 		if err != nil {
 			return err
 		}
-		inboundConfig, err = s.addUsers(tx, inboundConfig, inbound.Id, inbound.Type)
-		if err != nil {
-			return err
+		if inboundConfig == nil {
+			if err := stopUnservedInbound(inbound.Tag); err != nil {
+				return err
+			}
+			continue
 		}
 
 		// Two different things arrive here as an error, and the restart below
@@ -657,12 +717,9 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 			handled = false
 		}
 		if handled {
-			// Disconnect only users no longer enabled on this inbound.
-			//
-			// Matching is by user name, so rotating a client's UUID or password
-			// does NOT drop its live connection -- the name is unchanged, so it
-			// stays in `keep` and the old credential keeps working until the
-			// connection ends on its own. Tracked separately; see issue.
+			// Disconnect users no longer enabled on this inbound. A same-name
+			// credential change was already handled by the protocol (Mieru) or
+			// skipped the hot update and falls through to the rebuild path.
 			keep, err := s.enabledClientNames(tx, inbound.Id)
 			if err != nil {
 				return err
@@ -709,13 +766,15 @@ func (s *InboundService) RestartInbounds(tx *gorm.DB, ids []uint) error {
 		return err
 	}
 	for _, inbound := range inbounds {
-		inboundConfig, err := inbound.MarshalJSON()
+		inboundConfig, err := s.runtimeInboundConfig(tx, inbound, "")
 		if err != nil {
 			return err
 		}
-		inboundConfig, err = s.addUsers(tx, inboundConfig, inbound.Id, inbound.Type)
-		if err != nil {
-			return err
+		if inboundConfig == nil {
+			if err := stopUnservedInbound(inbound.Tag); err != nil {
+				return err
+			}
+			continue
 		}
 		// Replaced in place rather than removed first: a certificate that
 		// does not load then leaves the old one running (core/managers.go).

@@ -9,39 +9,44 @@ import (
 
 	"github.com/shenaba/2s-ui/app"
 	"github.com/shenaba/2s-ui/cmd"
+	"github.com/shenaba/2s-ui/database"
 )
 
 func runApp() {
-	app := app.NewApp()
-
-	err := app.Init()
-	if err != nil {
+	if err := database.RecoverInterruptedImport(); err != nil {
 		log.Fatal(err)
 	}
-
-	err = app.Start()
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	sigCh := make(chan os.Signal, 1)
-	// Trap shutdown signals
 	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGTERM)
-	for {
-		sig := <-sigCh
+	defer signal.Stop(sigCh)
 
+	panel := app.NewApp()
+	initialized := false
+	start := func() error {
+		if err := panel.Init(); err != nil {
+			return err
+		}
+		initialized = true
+		return panel.Start()
+	}
+	stop := func() {
+		if initialized {
+			panel.Stop()
+		}
+	}
+	reset := func() { panel = app.NewApp(); initialized = false }
+	if err := database.StartWithImportRecovery(start, stop, reset); err != nil {
+		log.Fatal(err)
+	}
+	for sig := range sigCh {
 		switch sig {
 		case syscall.SIGHUP:
-			if err := app.RestartApp(); err != nil {
-				// Exit like a failed first start does, so the service manager
-				// reports the failure (and restarts it, where it is told to)
-				// and its log carries the reason, instead of a process that
-				// runs on without its web server.
-				app.Stop()
+			if err := database.RestartWithImportRecovery(panel.RestartApp, panel.Start, panel.Stop); err != nil {
+				panel.Stop()
 				log.Fatal("restart failed: ", err)
 			}
 		default:
-			app.Stop()
+			panel.Stop()
 			return
 		}
 	}

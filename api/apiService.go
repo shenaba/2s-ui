@@ -407,7 +407,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		return
 	}
 
-	loginUser, err := a.UserService.Login(username, c.Request.FormValue("pass"), c.Request.FormValue("code"), remoteIP)
+	user, err := a.UserService.CheckUser(username, c.Request.FormValue("pass"), c.Request.FormValue("code"), remoteIP)
 	if errors.Is(err, service.ErrTwoFaRequired) {
 		// The password matched and no second factor was attempted, so this is a
 		// prompt rather than a failed login: counting it as one would make every
@@ -463,7 +463,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		logger.Infof("Unable to get session's max age from DB")
 	}
 
-	if err = SetLoginUser(c, loginUser, sessionMaxAge); err != nil {
+	if err = setLoginUser(c, user, sessionMaxAge); err != nil {
 		// Answered, not logged and swallowed. This reported success with no
 		// cookie set, so the panel bounced straight back to the login form
 		// with nothing anywhere saying why -- and the operator retypes a
@@ -475,7 +475,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		jsonMsg(c, "", common.NewError("unable to start a session"))
 		return
 	}
-	logger.Info("user ", loginUser, " login success")
+	logger.Info("user ", user.Username, " login success")
 
 	jsonMsg(c, "", nil)
 }
@@ -490,14 +490,8 @@ func (a *ApiService) ChangePass(c *gin.Context) {
 	err := a.UserService.ChangePass(loginUser, oldPass, newUsername, newPass)
 	if err == nil {
 		logger.Info("change user credentials success")
-		// Websocket auth is checked at the handshake only, so sockets opened
-		// under the old credentials would otherwise keep receiving the full
-		// config. Dropping them forces a fresh handshake.
-		service.DropAllClients()
-		// Every session issued under the old credentials, including this one,
-		// stops being accepted the moment the row changes. Clearing the cookie
-		// here just makes that immediate and visible rather than surfacing as
-		// an "Invalid login" on whatever the user happens to click next.
+		// Revoke all old HTTP sessions and immediately close their sockets.
+		panelSessions.revokeUser(loginUser)
 		ClearSession(c)
 		jsonMsg(c, "save", nil)
 	} else {
