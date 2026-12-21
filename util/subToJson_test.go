@@ -102,14 +102,18 @@ func TestExternalSubRedirectPolicy(t *testing.T) {
 
 func TestExternalSubBasicAuthRequiresHTTPS(t *testing.T) {
 	called := false
-	client := &http.Client{Transport: externalSubTestTransport(func(*http.Request) (*http.Response, error) {
+	const body = "fixture!"
+	client := &http.Client{Transport: externalSubTestTransport(func(req *http.Request) (*http.Response, error) {
 		called = true
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("fixture"))}, nil
+		if user, password, ok := req.BasicAuth(); !ok || user != "user" || password != "password" {
+			t.Fatal("HTTPS subscription request lost its Basic authentication")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	if got := fetchExternalSub(client, "http://user:password@example.com/sub"); got != "" || called {
 		t.Fatal("plain HTTP source should not send credentials")
 	}
-	if got := fetchExternalSub(client, "https://user:password@example.com/sub"); got != "fixture" || !called {
+	if got := fetchExternalSub(client, "https://user:password@example.com/sub"); got != body || !called {
 		t.Fatal("existing HTTPS Basic authentication should remain available")
 	}
 }

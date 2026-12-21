@@ -540,6 +540,11 @@ func (s *InboundService) fetchUsers(db *gorm.DB, inboundType string, condition s
 	// protocol is added to hasUser, so without this the first inbound of a new
 	// type silently comes up with no users at all.
 	column := jsonsql.Extract("clients.config", "$."+inboundType)
+	if inboundType == "mixed" {
+		// Older clients may have only SOCKS/HTTP credentials. Read the complete
+		// config so this uses the same shared account as subscription exports.
+		column = "clients.config"
+	}
 	err := db.Raw(
 		fmt.Sprintf(`SELECT %[1]s FROM clients
 		WHERE enable = true AND (expiry <= 0 OR expiry >= ?) AND %[2]s AND %[1]s IS NOT NULL`,
@@ -565,6 +570,21 @@ func (s *InboundService) fetchUsers(db *gorm.DB, inboundType string, condition s
 		// JSON and would fail the whole inbound's marshal.
 		if user == "" {
 			continue
+		}
+		if inboundType == "mixed" {
+			var config map[string]map[string]interface{}
+			if json.Unmarshal([]byte(user), &config) != nil {
+				continue
+			}
+			credentials := util.MixedProxyCredentials(config["mixed"], config["socks"], config["http"])
+			if credentials == nil {
+				continue
+			}
+			raw, err := json.Marshal(credentials)
+			if err != nil {
+				return nil, err
+			}
+			user = string(raw)
 		}
 		if stripVision {
 			user = strings.ReplaceAll(user, "xtls-rprx-vision", "")

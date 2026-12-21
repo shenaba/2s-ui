@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,15 +31,18 @@ func TestXHTTPSubscriptionHTTPPipeline(t *testing.T) {
 
 	uris, directLinks := fourXHTTPLinks(t)
 	plain := strings.Join(uris, "\n")
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		if r.URL.Path == "/base64" {
-			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(plain))))
-			return
+	const provider = "https://subscriptions.example"
+	links := LinkService{fetchExternalLink: func(uri string) string {
+		switch uri {
+		case provider + "/plain":
+			return util.DecodeExternalSubBody(plain)
+		case provider + "/base64":
+			return util.DecodeExternalSubBody(base64.StdEncoding.EncodeToString([]byte(plain)))
+		default:
+			t.Errorf("unexpected subscription provider %q", uri)
+			return ""
 		}
-		_, _ = w.Write([]byte(plain))
-	}))
-	t.Cleanup(provider.Close)
+	}}
 	linksForURL := func(url string) json.RawMessage {
 		data, err := json.Marshal([]Link{{Type: "sub", Uri: url}})
 		if err != nil {
@@ -48,8 +52,8 @@ func TestXHTTPSubscriptionHTTPPipeline(t *testing.T) {
 	}
 	clients := []model.Client{
 		{Name: "http-direct", Links: directLinks},
-		{Name: "http-plaintext", Links: linksForURL(provider.URL + "/plain")},
-		{Name: "http-base64", Links: linksForURL(provider.URL + "/base64")},
+		{Name: "http-plaintext", Links: linksForURL(provider + "/plain")},
+		{Name: "http-base64", Links: linksForURL(provider + "/base64")},
 	}
 	for index := range clients {
 		clients[index].Enable = true
@@ -62,7 +66,17 @@ func TestXHTTPSubscriptionHTTPPipeline(t *testing.T) {
 	}
 
 	engine := gin.New()
-	NewSubHandler(engine.Group("/sub"))
+	assets, err := subscriberAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &SubHandler{}
+	handler.SubService.LinkService = links
+	handler.JsonService.LinkService = links
+	handler.ClashService.LinkService = links
+	if err := handler.initRouter(engine.Group("/sub"), assets); err != nil {
+		t.Fatal(err)
+	}
 	request := func(t *testing.T, name, query, userAgent string) []byte {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/sub/"+name+query, nil)

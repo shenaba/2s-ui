@@ -91,10 +91,11 @@ func fetchExternalSub(client *http.Client, source string) string {
 		return ""
 	}
 
-	return decodeExternalSubBody(string(body))
+	return DecodeExternalSubBody(string(body))
 }
 
-func decodeExternalSubBody(body string) string {
+// DecodeExternalSubBody decodes textual subscription bodies from providers.
+func DecodeExternalSubBody(body string) string {
 	// Any base64 form: providers serve unpadded and URL-safe bodies as well,
 	// and standard-only decoding handed those on as one line of base64, from
 	// which no link could be read (#1281). Trimmed first, since the decoders
@@ -126,7 +127,7 @@ func ParseExternalSubBody(body string, clash bool) ([]map[string]interface{}, er
 	if clash {
 		parseLink = GetOutboundForClash
 	}
-	return parseExternalSub(decodeExternalSubBody(body), parseLink)
+	return parseExternalSub(DecodeExternalSubBody(body), parseLink)
 }
 
 func parseExternalSub(data string, parseLink func(string, int) (*map[string]interface{}, string, error)) ([]map[string]interface{}, error) {

@@ -15,6 +15,26 @@ type Link struct {
 }
 
 type LinkService struct {
+	// Tests can supply a provider body without weakening URL policy or using DNS.
+	// Production uses the zero value, which always uses the protected client.
+	fetchExternalLink func(string) string
+}
+
+func (s *LinkService) externalLink(uri string) string {
+	if s.fetchExternalLink != nil {
+		return s.fetchExternalLink(uri)
+	}
+	return util.GetExternalLink(uri)
+}
+
+func (s *LinkService) externalSub(uri string, clash bool) ([]map[string]interface{}, error) {
+	if s.fetchExternalLink != nil {
+		return util.ParseExternalSubBody(s.fetchExternalLink(uri), clash)
+	}
+	if clash {
+		return util.GetExternalSubForClash(uri)
+	}
+	return util.GetExternalSub(uri)
 }
 
 func (s *LinkService) GetLinks(linkJson *json.RawMessage, types string, clientInfo string) []string {
@@ -44,7 +64,7 @@ func (s *LinkService) GetLinkList(linkJson *json.RawMessage, types string, clien
 		case "external":
 			result = append(result, link)
 		case "sub":
-			subLinks := util.GetExternalLink(link.Uri)
+			subLinks := s.externalLink(link.Uri)
 			uris, err := util.ExternalSubLinkURIs(subLinks)
 			if err != nil {
 				logger.Warning("sub: Error getting external links:", err)
@@ -67,14 +87,18 @@ func (s *LinkService) GetLinkList(linkJson *json.RawMessage, types string, clien
 }
 
 func (s *LinkService) GetExternalOutbounds(linkJson *json.RawMessage) ([]map[string]interface{}, []string) {
-	return s.getExternalOutbounds(linkJson, util.GetOutbound, util.GetExternalSub)
+	return s.getExternalOutbounds(linkJson, util.GetOutbound, func(uri string) ([]map[string]interface{}, error) {
+		return s.externalSub(uri, false)
+	})
 }
 
 // GetExternalOutboundsForClash is GetExternalOutbounds for the Clash export:
 // external vless links on Xray's XHTTP transport keep it (see
 // util.GetOutboundForClash), where the sing-box JSON export has to drop it.
 func (s *LinkService) GetExternalOutboundsForClash(linkJson *json.RawMessage) ([]map[string]interface{}, []string) {
-	return s.getExternalOutbounds(linkJson, util.GetOutboundForClash, util.GetExternalSubForClash)
+	return s.getExternalOutbounds(linkJson, util.GetOutboundForClash, func(uri string) ([]map[string]interface{}, error) {
+		return s.externalSub(uri, true)
+	})
 }
 
 func (s *LinkService) getExternalOutbounds(

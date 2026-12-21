@@ -37,6 +37,10 @@ func TestRuntimeInboundAuthenticationGuard(t *testing.T) {
 				Inbounds: json.RawMessage(fmt.Sprintf("[%d]", in.Id)),
 				Config:   json.RawMessage(fmt.Sprintf(`{"%s":{"name":"fixture","username":"fixture","password":"fixture","user_key":"fixture"}}`, typ)),
 			}
+			if typ == "mixed" {
+				// Older panel rows only carried the two protocol-specific accounts.
+				client.Config = json.RawMessage(`{"socks":{"username":"fixture","password":"fixture"},"http":{"username":"fixture","password":"fixture"}}`)
+			}
 			// Shadowsocks chooses a different config key for 2022 methods.
 			seedClient(t, client)
 			if err := markClientInbounds(db, []uint{in.Id}); err != nil {
