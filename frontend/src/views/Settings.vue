@@ -93,6 +93,10 @@
       <SRow :label="$t('setting.trafficAge')" :hint="$t('setting.trafficAgeHint')">
         <input class="input mono" type="number" min="0" v-model.number="trafficAge" />
       </SRow>
+      <ToggleRow v-model="changesLog" :label="$t('setting.changesLog')" :desc="$t('setting.changesLogHint')" />
+      <SRow :label="$t('setting.changesAge')" :hint="$t('setting.changesAgeHint')">
+        <input class="input mono" type="number" min="0" step="1" v-model.number="changesAge" />
+      </SRow>
       <SRow :label="$t('setting.timeLoc')">
         <input class="input mono" v-model="settings.timeLocation" />
       </SRow>
@@ -496,6 +500,8 @@ const settings = ref({
   loginFailWindow: "5",
   loginBanDuration: "15",
   trafficAge: "30",
+  changesLog: "true",
+  changesAge: "0",
   timeLocation: "Asia/Tehran",
   subListen: "",
   subPort: "2096",
@@ -1042,6 +1048,16 @@ const subShowInfo = computed({
 const webPort = computed({
   get: () => { return settings.value.webPort.length > 0 ? parseInt(settings.value.webPort) : 2095 },
   set: (v: number) => { settings.value.webPort = v > 0 ? v.toString() : "2095" }
+})
+
+const changesLog = computed({
+  get: () => settings.value.changesLog !== "false",
+  set: (v: boolean) => { settings.value.changesLog = v ? "true" : "false" },
+})
+
+const changesAge = computed({
+  get: () => settings.value.changesAge === "" ? "" : Number(settings.value.changesAge),
+  set: (v: number | string) => { settings.value.changesAge = String(v) },
 })
 
 const sessionMaxAge = computed({

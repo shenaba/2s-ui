@@ -38,7 +38,31 @@ func (o *Endpoint) UnmarshalJSON(data []byte) error {
 		o.TlsId = uint(val)
 	}
 	delete(raw, "tls_id")
-	delete(raw, "tls")
+	// Endpoint types with protocol-specific TLS accept inline material in
+	// sing-box JSON and imported OpenVPN profiles. Keep that object alongside
+	// other options, not in the database association. A chosen panel TLS
+	// template still takes precedence in MarshalJSON.
+	switch o.Type {
+	case "openconnect", "openvpn-client", "openvpn-server":
+		if _, ok := raw["tls"].(map[string]interface{}); !ok {
+			delete(raw, "tls")
+		}
+	default:
+		delete(raw, "tls")
+	}
+	// The import drawer asks for a template when only the trust anchor
+	// is missing. Remember that intent across reads and restarts. Previously
+	// saved endpoints keep the full-template replacement behavior.
+	if o.Id == 0 && o.Type == "openvpn-client" && o.TlsId != 0 && raw["mode"] != "static_key" {
+		if inline, ok := raw["tls"].(map[string]any); ok && len(inline) > 0 && !hasVPNTrust(inline) {
+			ext, _ := raw["ext"].(map[string]any)
+			if ext == nil {
+				ext = make(map[string]any)
+			}
+			ext["supplement_tls"] = true
+			raw["ext"] = ext
+		}
+	}
 	o.Ext, _ = json.MarshalIndent(raw["ext"], "", "  ")
 	delete(raw, "ext")
 
@@ -86,6 +110,15 @@ func (o Endpoint) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 		if projected != nil {
+			var policy struct {
+				Supplement bool `json:"supplement_tls"`
+			}
+			if inline, ok := combined["tls"].(json.RawMessage); ok && o.Type == "openvpn-client" && json.Unmarshal(o.Ext, &policy) == nil && policy.Supplement {
+				projected, err = mergeImportedVPNClientTLS(inline, projected)
+				if err != nil {
+					return nil, err
+				}
+			}
 			combined["tls"] = projected
 		}
 	}

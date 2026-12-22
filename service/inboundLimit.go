@@ -81,7 +81,7 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 				Obj:      changeObjName(inb.Tag),
 			})
 		}
-		return tx.Create(&changes).Error
+		return writeChanges(tx, changes...)
 	})
 	if err != nil {
 		return nil, err
@@ -199,9 +199,9 @@ func (s *InboundService) scheduledReset(tx *gorm.DB, inb model.Inbound, now int6
 			return err
 		}
 	}
-	if err := tx.Create(&model.Changes{
+	if err := writeChanges(tx, model.Changes{
 		DateTime: now, Actor: "ResetJob", Key: "inbounds", Action: "resetTraffic", Obj: changeObjName(inb.Tag),
-	}).Error; err != nil {
+	}); err != nil {
 		return err
 	}
 	return s.resetInboundTraffic(tx, inb, host, next)

@@ -1,6 +1,10 @@
 package model
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+)
 
 // OpenConnect and OpenVPN do not use sing-box's standard TLS options. They each
 // define their own struct with a different field set, and sing-box rejects
@@ -208,4 +212,55 @@ func unsupportedEndpointTLS(endpointType string, tlsConfig *Tls) ([]string, erro
 		}
 	}
 	return unsupported, nil
+}
+
+func hasVPNTrust(fields map[string]any) bool {
+	for _, key := range []string{"certificate", "certificate_path", "peer_fingerprint"} {
+		switch v := fields[key].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		case []any:
+			for _, entry := range v {
+				if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// An imported client may contain its own identity and tls-crypt material
+// but use the panel's CA. The template wins on conflicts. Certificate/key
+// pairs are never composed from two different identities.
+func mergeImportedVPNClientTLS(inline, projected json.RawMessage) (json.RawMessage, error) {
+	var fields, template map[string]json.RawMessage
+	if err := json.Unmarshal(inline, &fields); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(projected, &template); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		return projected, nil
+	}
+	hasCert := template["client_certificate"] != nil || template["client_certificate_path"] != nil
+	hasKey := template["client_key"] != nil || template["client_key_path"] != nil
+	if hasCert != hasKey {
+		return nil, errors.New("OpenVPN TLS template requires both client certificate and key")
+	}
+	if hasCert {
+		for _, key := range []string{"client_certificate", "client_certificate_path", "client_key", "client_key_path"} {
+			delete(fields, key)
+		}
+	}
+	if template["server_name"] != nil {
+		delete(fields, "server_name_type")
+	}
+	for key, value := range template {
+		fields[key] = value
+	}
+	return json.Marshal(fields)
 }

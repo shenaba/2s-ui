@@ -37,6 +37,7 @@
     <Warp v-if="endpoint.type == epTypes.Warp" :data="endpoint" />
     <TailscaleVue v-if="endpoint.type == epTypes.Tailscale" :data="endpoint" />
     <EndpointTls v-if="HasTls.includes(endpoint.type)" :endpoint="endpoint" :tls-configs="tlsConfigs" />
+    <MHint v-if="needsImportedVPNTrust">{{ $t('ui.epImportMissingTrust') }}</MHint>
     <OpenConnect v-if="endpoint.type == epTypes.OpenConnect" :data="endpoint" />
     <OpenVpn v-if="isOpenVpn" :data="endpoint" />
     <Dial v-if="!NoDial.includes(endpoint.type)" :dial="endpoint" />
@@ -45,6 +46,8 @@
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
+import MHint from '@/components/ui/MHint.vue'
+import { hasOpenVPNTrustAnchors } from '@/plugins/endpointImport'
 import { computed, ref, watch } from 'vue'
 import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
@@ -82,11 +85,18 @@ const endpoint = ref<Endpoint>(createEndpoint('wireguard', { tag: '' }))
 const loading = ref(false)
 
 const isNew = computed(() => props.id === 0)
+const needsImportedVPNTrust = computed(() => {
+  const ep = endpoint.value
+  if (!isNew.value || !props.data || ep.type !== EpTypes.OpenVPNClient || ep.mode === 'static_key') return false
+  if (!ep.tls_id) return !hasOpenVPNTrustAnchors(ep.tls)
+  const selected = props.tlsConfigs?.find(template => template.id === ep.tls_id)
+  return !hasOpenVPNTrustAnchors(selected?.client)
+})
 const typeOptions = computed((): [string | number, string][] =>
   Object.entries(EpTypes).map(([key, value]): [string | number, string] => [value, key]))
 
 const updateData = async (id: number) => {
-  if (id > 0) {
+  if (id > 0 || props.data) {
     const newData = JSON.parse(props.data)
     endpoint.value = createEndpoint(newData.type, newData)
   } else {
@@ -157,7 +167,7 @@ const endpointType = computed({
 })
 
 const saveChanges = async () => {
-  if (!props.visible) return
+  if (!props.visible || needsImportedVPNTrust.value) return
 
   // check duplicate tag
   const isDuplicatedTag = Data().checkTag('endpoint', endpoint.value.id, endpoint.value.tag)

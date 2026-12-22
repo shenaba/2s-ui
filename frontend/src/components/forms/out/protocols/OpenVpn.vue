@@ -5,7 +5,7 @@
     <div class="grid2">
       <Field :label="$t('types.ovpn.mode')">
         <Select v-model="mode">
-          <option v-for="m in modes" :key="m.value" :value="m.value">{{ m.title }}</option>
+          <option v-for="m in modes" :key="m.value" :value="m.value" :disabled="isServer && m.value === 'static_key' && vpnUsers.length > 0">{{ m.title }}</option>
         </Select>
       </Field>
       <Field :label="$t('network')">
@@ -103,6 +103,47 @@
       </div>
     </div>
 
+    <template v-if="isServer && mode !== 'static_key'">
+      <SectionLabel>{{ $t('types.ovpn.profileUsers') }}</SectionLabel>
+      <div v-for="(user, index) in vpnUsers" :key="index" class="grid2">
+        <Field :label="$t('login.username')">
+          <input class="input mono" autocomplete="off" v-model="user.username" />
+        </Field>
+        <Field :label="$t('login.password')">
+          <div class="ovpn-user-password">
+            <input class="input mono" type="password" autocomplete="new-password" v-model="user.password" />
+            <Btn variant="subtle" sm :title="$t('actions.generate')" @click="user.password = RandomUtil.randomSeq(24)">
+              <Ico name="key" :size="14" />
+            </Btn>
+            <Btn variant="subtle" sm :title="$t('actions.del')" @click="removeUser(index)">
+              <Ico name="trash" :size="14" />
+            </Btn>
+          </div>
+        </Field>
+      </div>
+      <Btn variant="subtle" sm @click="addUser">
+        <Ico name="plus" :size="14" /> {{ $t('actions.add') }}
+      </Btn>
+
+      <SectionLabel style="margin-top: 14px;">{{ $t('types.ovpn.exportSettings') }}</SectionLabel>
+      <p class="ovpn-export-hint">{{ $t('types.ovpn.exportSettingsHint') }}</p>
+      <div class="grid2">
+        <Field :label="$t('types.ovpn.exportHost')">
+          <input class="input mono" v-model="exportHost" />
+        </Field>
+        <Field :label="$t('types.ovpn.exportPort')">
+          <input class="input mono" type="number" min="1" max="65535" v-model.number="exportPort" />
+        </Field>
+        <Field :label="$t('types.ovpn.exportFingerprint')">
+          <input class="input mono" spellcheck="false" v-model="exportFingerprint" />
+        </Field>
+        <Field :label="$t('types.ovpn.exportDNS')">
+          <input class="input mono" v-model="exportDNS" />
+        </Field>
+      </div>
+      <SwitchLabel v-model="exportGateway" :label="$t('types.ovpn.exportGateway')" />
+    </template>
+
     <div class="grid2">
       <Field :label="$t('types.ovpn.ifName')">
         <input class="input mono" v-model="name" />
@@ -122,6 +163,7 @@ import { computed, ref } from 'vue'
 import { push } from 'notivue'
 import { i18n } from '@/locales'
 import HttpUtils from '@/plugins/httputil'
+import RandomUtil from '@/plugins/randomUtil'
 import Btn from '@/components/ui/Btn.vue'
 import ChipSelect from '@/components/ui/ChipSelect.vue'
 import Field from '@/components/ui/Field.vue'
@@ -143,6 +185,42 @@ const keyDirections = [
 ]
 
 const isServer = computed((): boolean => props.data.type === 'openvpn-server')
+
+type OpenVPNUser = { username: string; password: string }
+const vpnUsers = computed((): OpenVPNUser[] => Array.isArray(props.data.users) ? props.data.users : [])
+const addUser = () => {
+  props.data.users = [...vpnUsers.value, { username: '', password: RandomUtil.randomSeq(24) }]
+}
+const removeUser = (index: number) => {
+  props.data.users = vpnUsers.value.filter((_, i) => i !== index)
+  if (props.data.users.length === 0) delete props.data.users
+}
+
+const setExportOption = (key: string, value: string | number | boolean | undefined) => {
+  if (value === undefined || value === '') {
+    if (props.data.ext) delete props.data.ext[key]
+  } else {
+    props.data.ext ??= {}
+    props.data.ext[key] = value
+  }
+}
+const exportText = (key: string) => computed({
+  get: (): string => props.data.ext?.[key] ?? '',
+  set: (value: string) => setExportOption(key, value.trim()),
+})
+const exportHost = exportText('server')
+const exportDNS = exportText('dns')
+const exportFingerprint = exportText('openvpn_server_fingerprint')
+const exportPort = computed({
+  get: (): number | string => props.data.ext?.openvpn_export_port ?? '',
+  set: (value: number | string) => {
+    setExportOption('openvpn_export_port', typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65535 ? value : undefined)
+  },
+})
+const exportGateway = computed({
+  get: (): boolean => !!props.data.ext?.redirect_gateway,
+  set: (value: boolean) => setExportOption('redirect_gateway', value || undefined),
+})
 
 // The server accepts tcp/udp only; the client also takes the v4/v6 forms.
 const networks = computed(() => {
@@ -270,3 +348,9 @@ const system = computed({
   set: (v: boolean) => { if (v) props.data.system = true; else delete props.data.system },
 })
 </script>
+
+<style scoped>
+.ovpn-user-password { display: flex; align-items: center; gap: 4px; }
+.ovpn-user-password input { min-width: 0; flex: 1; }
+.ovpn-export-hint { color: var(--muted); font-size: 13px; margin: 6px 0 12px; }
+</style>

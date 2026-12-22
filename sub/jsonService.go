@@ -63,11 +63,13 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 		return nil, nil, err
 	}
 
-	*outbounds, *outTags, links = dropSingBoxUnsupported(*outbounds, *outTags, links)
-
 	extOutbounds, extTags := j.LinkService.GetExternalOutbounds(&client.Links)
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
+
+	// External sing-box-style subscriptions can also name a protocol that
+	// only Mihomo supports; filter both sources before resolving route names.
+	*outbounds, *outTags, links = dropSingBoxUnsupported(*outbounds, *outTags, links)
 
 	// Last, over everything: a stored out_json may predate the filter in
 	// naiveOut, and a per-address TLS override is a free-form map that can
@@ -185,7 +187,8 @@ type subEntry struct {
 	// The Reality public key this panel's own inbound hands its clients, ""
 	// for a node replica or an inbound without Reality
 	// (util.OwnRealityPublicKey).
-	realityKey string
+	realityKey          string
+	clashCertificatePin bool
 }
 
 // outboundOpts is what one export asks of getOutbounds beyond the sing-box
@@ -194,7 +197,8 @@ type outboundOpts struct {
 	// realityMLKEM marks this panel's own Reality outbounds for mihomo's
 	// support-x25519mlkem768 (markRealityMLKEM). Clash only: sing-box
 	// refuses the field.
-	realityMLKEM bool
+	realityMLKEM        bool
+	clashCertificatePin bool
 }
 
 // subCopy is what one address of an entry becomes: one outbound, or two for
@@ -237,6 +241,9 @@ func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []
 		if outTlsBase, ok := outbound["tls"].(map[string]interface{}); ok {
 			util.StripServerTlsFields(outTlsBase)
 			util.NormalizeTlsServerName(outTlsBase)
+			if opts.clashCertificatePin {
+				restoreClashCertificateFingerprint(outTlsBase, inData.Tls)
+			}
 		}
 		// Stored out_json may also predate dropping uTLS from QUIC protocols,
 		// which a sing-box client refuses outright on them.
@@ -365,7 +372,8 @@ func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []
 		}
 		tag, _ := outbound["tag"].(string)
 		entries = append(entries, &subEntry{inTag: tag, outbound: outbound, protocol: protocol, addrs: addrs,
-			realityKey: util.OwnRealityPublicKey(inData)})
+			clashCertificatePin: opts.clashCertificatePin,
+			realityKey:          util.OwnRealityPublicKey(inData)})
 	}
 
 	// Which entry each one dials through. A detour naming one of the client's
@@ -497,6 +505,29 @@ func markRealityMLKEM(entries []*subEntry) {
 	}
 }
 
+// sing-box's stored client configuration pins the public key and intentionally
+// omits the certificate. For Clash use the full leaf-certificate fingerprint
+// only if the current server certificate corresponds to the configured pin.
+func restoreClashCertificateFingerprint(tls map[string]interface{}, row *model.Tls) {
+	pins := util.AsStringList(tls["certificate_public_key_sha256"])
+	if row == nil || len(pins) == 0 {
+		return
+	}
+	var server map[string]interface{}
+	if json.Unmarshal(row.Server, &server) != nil {
+		return
+	}
+	cert := util.CertPEMFromTLS(server)
+	if pin := util.CertPublicKeySha256(cert); pin != "" {
+		for _, accepted := range pins {
+			if pin == accepted {
+				tls[util.ClashCertificateFingerprintKey] = util.CertSha256Hex(cert)
+				return
+			}
+		}
+	}
+}
+
 // addrCopies turns an entry into its outbounds: one per address, or the
 // inbound's own when it has none.
 func addrCopies(e *subEntry, clientRemark string) []subCopy {
@@ -523,6 +554,23 @@ func addrCopies(e *subEntry, clientRemark string) []subCopy {
 			// The same merge the share links use (util.MergeAddrTls): an
 			// address that only changes its short_id keeps the inbound's key.
 			outTls = util.MergeAddrTls(outTls, addrTls)
+			if e.clashCertificatePin {
+				if _, changesPin := addrTls["certificate_public_key_sha256"]; changesPin {
+					// Never use the inbound's leaf fingerprint to represent a
+					// different address's public-key pin.
+					if _, includesFingerprint := addrTls[util.ClashCertificateFingerprintKey]; !includesFingerprint {
+						delete(outTls, util.ClashCertificateFingerprintKey)
+					}
+					if _, includesCertificate := addrTls["certificate"]; !includesCertificate {
+						delete(outTls, "certificate")
+					}
+				}
+				if _, includesCertificate := addrTls["certificate"]; includesCertificate {
+					if _, includesFingerprint := addrTls[util.ClashCertificateFingerprintKey]; !includesFingerprint {
+						delete(outTls, util.ClashCertificateFingerprintKey)
+					}
+				}
+			}
 			// Per-address overrides are free-form maps — filter them too (#51).
 			util.StripServerTlsFields(outTls)
 			newOut["tls"] = outTls
@@ -785,8 +833,8 @@ func (j *JsonService) template() (map[string]interface{}, error) {
 
 func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}) error {
 	// Default routing rules, used only when the template doesn't define its own.
-	// When the template provides `rules`, they are used verbatim so the user has
-	// full control over ordering (e.g. rules before sniff) and which rules exist.
+	// Template rules keep their order and behavior except for routes whose
+	// target is absent from this client's final set of outbounds.
 	defaultRules := []interface{}{
 		map[string]interface{}{
 			"action": "sniff",
@@ -829,12 +877,27 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 	}
 	// Before addHTTPClients: the client it may declare has to name the default
 	// outbound, and that is whatever route.final ends up being.
-	if final, ok := othersJson["final"].(string); ok && final != "" {
+	known := make(map[string]bool, len(outbounds))
+	for _, outbound := range outbounds {
+		if tag, ok := outbound["tag"].(string); ok && tag != "" {
+			known[tag] = true
+		}
+	}
+	if final, ok := othersJson["final"].(string); ok && known[final] {
 		route["final"] = final
 	}
 	j.addHTTPClients(jsonConfig, route, othersJson, outbounds)
 	if settingRules, ok := othersJson["rules"].([]interface{}); ok {
-		route["rules"] = settingRules
+		filtered := make([]interface{}, 0, len(settingRules))
+		for _, item := range settingRules {
+			if rule, ok := item.(map[string]interface{}); ok {
+				if target, ok := rule["outbound"].(string); ok && target != "" && !known[target] {
+					continue
+				}
+			}
+			filtered = append(filtered, item)
+		}
+		route["rules"] = filtered
 	}
 	if resolver := domainResolver(othersJson); resolver != nil {
 		route["default_domain_resolver"] = resolver

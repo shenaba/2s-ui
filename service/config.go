@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,9 @@ var (
 	// the next restart: a client added then could not connect, and one
 	// depleted then kept its access.
 	startMu sync.RWMutex
+	// Cancels the gap between assembling a configuration and registering the
+	// pending box with Core.
+	startEpoch atomic.Uint64
 	// restartQueued is set while a requested restart waits for startMu, and
 	// queuedRestarts counts the ones that ran; see requestRestart.
 	restartQueued  atomic.Bool
@@ -388,6 +392,7 @@ func (s *ConfigService) startLocked(announce bool) error {
 		logger.Info("not starting core: the panel is done with it")
 		return nil
 	}
+	epoch := startEpoch.Load()
 	logger.Info("starting core")
 	rawConfig, err := s.GetConfig("")
 	if err != nil {
@@ -396,7 +401,13 @@ func (s *ConfigService) startLocked(announce bool) error {
 		notify.Publish(notify.Event{Kind: notify.CoreCrash, Data: &notify.CoreData{Err: err.Error()}})
 		return err
 	}
-	up, err := startBox(*rawConfig)
+	up, err := startBox(*rawConfig, func() bool {
+		return startEpoch.Load() == epoch && !coreRetired.Load() && !maintenanceMode.Load()
+	})
+	if errors.Is(err, core.ErrStartCancelled) {
+		logger.Info("core startup superseded")
+		return err
+	}
 	if err != nil {
 		lastStartFailTime = time.Now()
 		logger.Error("start sing-box err:", err.Error())
@@ -439,6 +450,13 @@ func (s *ConfigService) CoreRunning() bool {
 	return corePtr != nil && corePtr.IsRunning()
 }
 
+// interruptCoreStart is called before taking the lifecycle lock. A pending
+// startup may hold that lock while waiting on a remote resource.
+func interruptCoreStart() {
+	startEpoch.Add(1)
+	corePtr.CancelStart()
+}
+
 func (s *ConfigService) RestartCore() error {
 	// Reported rather than ignored, unlike StartCore above: every caller of
 	// this one is somebody asking for a restart -- the panel button, the bot,
@@ -447,6 +465,7 @@ func (s *ConfigService) RestartCore() error {
 	if maintenanceMode.Load() {
 		return common.NewError("the core is stopped for maintenance")
 	}
+	interruptCoreStart()
 	startMu.Lock()
 	defer startMu.Unlock()
 	// Same reason, and under the lock because that is where RetireCore's stop
@@ -519,6 +538,7 @@ func (s *ConfigService) restartQueuedCore() error {
 		restartQueued.Store(false)
 		return nil
 	}
+	interruptCoreStart()
 	startMu.Lock()
 	defer startMu.Unlock()
 	// From here on a request needs a restart of its own: this one may already
@@ -540,8 +560,12 @@ func (s *ConfigService) restartQueuedCore() error {
 // up is false when the start was undone that way. It is not an error -- the
 // operator got what they asked for -- but the callers must not go on to log
 // a start or publish CoreUp for a core that is down.
-func startBox(rawConfig []byte) (up bool, err error) {
-	if err = corePtr.Start(rawConfig); err != nil {
+func startBox(rawConfig []byte, admission ...func() bool) (up bool, err error) {
+	var allowed func() bool
+	if len(admission) > 0 {
+		allowed = admission[0]
+	}
+	if err = corePtr.StartIf(rawConfig, allowed); err != nil {
 		return false, err
 	}
 	if maintenanceMode.Load() {
@@ -593,6 +617,7 @@ func (s *ConfigService) ReclaimCore() {
 }
 
 func (s *ConfigService) StopCore() error {
+	interruptCoreStart()
 	startMu.Lock()
 	defer startMu.Unlock()
 	return stopLocked()
@@ -644,7 +669,7 @@ type SaveResult struct {
 // stale is refused (see checkConfigBase). Empty skips that check.
 func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (result *SaveResult, err error) {
 	var savedIds []uint
-	// Set once the change row is in; the deferred commit is what publishes it.
+	// Set for every successful config save, even if the audit log is off.
 	var dt int64
 	// Set when the base config changed, or a change reached an outbound or
 	// endpoint a group depends on, which cannot be swapped in place. The
@@ -667,6 +692,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		if err = s.validateBaseConfig(data); err != nil {
 			return nil, err
 		}
+		interruptCoreStart()
 	}
 
 	// See HoldCore. Released before the restart below, which needs the write
@@ -763,17 +789,21 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	auditData := data
 	if obj == "nodes" {
 		auditData = redactNodeToken(data)
+	} else if obj == "endpoints" && (act == "new" || act == "edit") {
+		auditData = redactEndpointAudit(data)
 	}
 	dt = time.Now().Unix()
-	err = tx.Create(&model.Changes{
+	change := model.Changes{
 		DateTime: dt,
 		Actor:    loginUser,
 		Key:      obj,
 		Action:   act,
 		Obj:      auditData,
-	}).Error
-	if err != nil {
-		return nil, err
+	}
+	if obj != "settings" {
+		if err = writeChanges(tx, change); err != nil {
+			return nil, err
+		}
 	}
 
 	switch obj {
@@ -840,6 +870,12 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		return nil, err
 	}
 
+	// Respect the newly saved recording policy for this settings change.
+	if obj == "settings" {
+		if err = writeChanges(tx, change); err != nil {
+			return nil, err
+		}
+	}
 	return &SaveResult{Object: obj, Action: act, Ids: savedIds}, nil
 }
 

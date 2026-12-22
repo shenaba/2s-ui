@@ -26,6 +26,9 @@
   registered once then picked per inbound.
 - **Routing rules** — matching on domain, IP, port, protocol, process, user and
   rule-set, combined with and/or, with a separate rule list for DNS.
+- **Fresh-install routing** — the default route rejects private, loopback,
+  link-local and shared-address destinations. Proxied DNS uses public DoH;
+  existing and restored configurations are unchanged.
 - **Client management** — traffic quota, expiry date, IP limit, live online
   status, plus one-click share links, QR codes and subscriptions.
 - **Traffic statistics** — per inbound, per client and per outbound, with reset
