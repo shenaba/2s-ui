@@ -9,6 +9,7 @@ export default {
   epImportReadFailed: "读取配置失败。",
   epImportTooLarge: "配置不能超过 512 KiB。",
   epImportMissingTrust: "TLS 客户端需要配置内嵌 CA 或指纹，也可以选择包含其中一项的 TLS 模板。",
+  epImportSupplementTLS: "模板会补充信任证书或指纹，并优先使用模板中已填写的字段。导入的控制通道密钥会保留。",
   epImportInlineTLS: "这个端点含有内嵌 TLS 设置；选用兼容的 TLS 模板后，会优先使用模板。",
   ruleNew: "新建路由规则",
   ruleSub: "匹配流量并执行动作",

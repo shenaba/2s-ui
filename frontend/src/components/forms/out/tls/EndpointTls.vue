@@ -7,7 +7,7 @@
         <option v-for="c in (tlsConfigs ?? [])" :key="c.id" :value="c.id">{{ c.name }}</option>
       </Select>
     </Field>
-    <MHint v-if="endpoint.tls">{{ $t('ui.epImportInlineTLS') }}</MHint>
+    <MHint v-if="endpoint.tls">{{ $t(supplement ? 'ui.epImportSupplementTLS' : 'ui.epImportInlineTLS') }}</MHint>
     <!-- OpenConnect and OpenVPN define their own TLS options rather than using
          sing-box's, so only the overlapping fields are carried over. The ones
          that would silently not apply are called out instead of dropped in
@@ -20,6 +20,7 @@
 
 <script lang="ts" setup>
 import { computed } from 'vue'
+import { hasOpenVPNTrustAnchors } from '@/plugins/endpointImport'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
@@ -34,6 +35,12 @@ const unsupportedByType: Record<string, { side: 'server' | 'client'; fields: str
 }
 
 const props = defineProps<{ endpoint: any; tlsConfigs?: any[] }>()
+
+const supplement = computed(() => {
+  const ep = props.endpoint
+  return ep.type === 'openvpn-client' && ep.mode !== 'static_key' &&
+    (ep.ext?.supplement_tls || (!ep.id && ep.tls && Object.keys(ep.tls).length > 0 && !hasOpenVPNTrustAnchors(ep.tls)))
+})
 
 const tlsId = computed({
   get: (): number => props.endpoint.tls_id ?? 0,

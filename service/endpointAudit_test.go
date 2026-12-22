@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -87,5 +88,43 @@ func TestEndpointChangeHistoryKeepsRuntimeCredentialsOutOfAudit(t *testing.T) {
 	}
 	if !strings.Contains(string(rows[0].Obj), tag) || !strings.Contains(string(rows[0].Obj), "synthetic-public-key") {
 		t.Fatalf("endpoint audit lost ordinary metadata: %s", rows[0].Obj)
+	}
+}
+
+func TestImportedVPNClientKeepsAuthenticationAfterReload(t *testing.T) {
+	s := stampEnv(t)
+	db := database.GetDB()
+	template := model.Tls{Name: "trusted-ca", Client: json.RawMessage(`{"certificate":["test-ca"]}`)}
+	if err := db.Create(&template).Error; err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"type":"openvpn-client","tag":"vpn-import","tls_id":%d,"server":"vpn.example.org","server_port":1194,"tls":{"client_certificate":["test-client"],"client_key":["test-private"],"control_wrap":{"type":"tls_crypt","key":["test-wrap"]}}}`, template.Id)
+	if err := save(t, s, "endpoints", "new", raw); err != nil {
+		t.Fatal(err)
+	}
+	panel, err := s.EndpointService.GetAll()
+	if err != nil || len(*panel) != 1 {
+		t.Fatalf("panel read: %v", err)
+	}
+	edit, err := json.Marshal((*panel)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = save(t, s, "endpoints", "edit", string(edit)); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := s.EndpointService.GetAllConfig(db)
+	if err != nil || len(runtime) != 1 {
+		t.Fatalf("core read: %v", err)
+	}
+	for _, value := range []string{"test-ca", "test-client", "test-private", "test-wrap"} {
+		if !strings.Contains(string(runtime[0]), value) {
+			t.Fatalf("lost %s on reload", value)
+		}
+	}
+	for _, row := range s.GetChanges("test", "endpoints", "10") {
+		if bytes.Contains(row.Obj, []byte("test-private")) || bytes.Contains(row.Obj, []byte("test-wrap")) {
+			t.Fatal("credential in audit entry")
+		}
 	}
 }

@@ -9,6 +9,7 @@ export default {
   epImportReadFailed: "Could not read the configuration.",
   epImportTooLarge: "Configuration is larger than 512 KiB.",
   epImportMissingTrust: "A TLS client needs an inline CA or fingerprint, or a selected TLS template that contains one.",
+  epImportSupplementTLS: "The template supplies trust settings and overrides matching fields. The imported control channel key is kept.",
   epImportInlineTLS: "This endpoint has inline TLS settings. A compatible TLS template takes precedence if selected.",
   ruleNew: "New routing rule",
   ruleSub: "Match traffic and act on it",

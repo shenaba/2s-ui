@@ -40,6 +40,7 @@ func redactEndpointAudit(data json.RawMessage) json.RawMessage {
 	maskItems(payload["users"], "password")
 	maskItems(payload["peers"], "pre_shared_key")
 	if ext, ok := payload["ext"].(map[string]any); ok {
+		mask(ext, "access_token", "license_key")
 		maskItems(ext["keys"], "private_key", "pre_shared_key")
 	}
 	if tls, ok := payload["tls"].(map[string]any); ok {

@@ -105,7 +105,7 @@ sub-rules:
 		t.Fatalf("unexpected groups: %v\n%s", cfg.Groups, result)
 	}
 	wantRules := []string{"AND,((DOMAIN,test.example),(NETWORK,UDP)),Main", "GEOIP,Private,DIRECT",
-		"SUB-RULE,(NETWORK,TCP),nested", "MATCH,OperatorFallback"}
+		"SUB-RULE,(NETWORK,TCP),nested", "MATCH,REJECT"}
 	if !reflect.DeepEqual(cfg.Rules, wantRules) || !reflect.DeepEqual(cfg.SubRules["nested"], []string{"MATCH,Main"}) {
 		t.Fatalf("unexpected rules: %v, %v", cfg.Rules, cfg.SubRules)
 	}

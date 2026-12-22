@@ -760,7 +760,14 @@ func pruneUnavailableClashRules(config map[string]interface{}, names map[string]
 		kept := make([]interface{}, 0, len(rules))
 		for _, item := range rules {
 			if rule, ok := item.(string); ok {
-				if name := clashRuleTarget(rule); name != "" && !knownClashName(name, names) {
+				// A catch-all cannot just disappear. Keep its position and
+				// fail closed if the target is missing for this subscriber.
+				kind, target, _ := strings.Cut(rule, ",")
+				if strings.EqualFold(strings.TrimSpace(kind), "MATCH") {
+					if !knownClashName(strings.TrimSpace(target), names) {
+						item = "MATCH,REJECT"
+					}
+				} else if name := clashRuleTarget(rule); name != "" && !knownClashName(name, names) {
 					continue
 				}
 			}
@@ -780,9 +787,8 @@ func pruneUnavailableClashRules(config map[string]interface{}, names map[string]
 	}
 }
 
-// MATCH is deliberately left alone: removing a catch-all can change the
-// routing of everything that didn't match earlier. SUB-RULE names a list,
-// not a proxy. Ordinary rule targets are followed only by rule modifiers.
+// MATCH is handled separately, and SUB-RULE names a rule list.
+// Ordinary rule targets are followed only by rule modifiers.
 func clashRuleTarget(rule string) string {
 	fields := strings.Split(rule, ",")
 	if len(fields) < 3 {
@@ -874,7 +880,10 @@ func resolveProxyGroupTags(groups []map[string]interface{}, proxyTags []string, 
 			}
 		}
 		if len(members) == 0 && !clashGroupHasProvider(group) {
-			members = append([]string(nil), proxyTags...)
+			// Never fill a filtered group with nodes outside its filter.
+			if filter, _ := group["filter"].(string); filter == "" {
+				members = append([]string(nil), proxyTags...)
+			}
 			if len(members) == 0 {
 				members = []string{"REJECT"}
 			}
