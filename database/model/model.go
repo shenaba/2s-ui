@@ -53,20 +53,23 @@ type LoginAttempt struct {
 
 type Client struct {
 	// MasterId is the upstream master's client ID, not this panel's primary key.
-	MasterId uint            `json:"masterId" gorm:"default:0;not null"`
-	Id       uint            `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
-	Enable   bool            `json:"enable" form:"enable"`
-	Name     string          `json:"name" form:"name"`
-	Config   json.RawMessage `json:"config,omitempty" form:"config"`
-	Inbounds json.RawMessage `json:"inbounds" form:"inbounds"`
-	Links    json.RawMessage `json:"links,omitempty" form:"links"`
-	Volume   int64           `json:"volume" form:"volume"`
-	Expiry   int64           `json:"expiry" form:"expiry"`
-	Down     int64           `json:"down" form:"down"`
-	Up       int64           `json:"up" form:"up"`
-	Desc     string          `json:"desc" form:"desc"`
-	Group    string          `json:"group" form:"group"`
-	Remark   string          `json:"remark" form:"remark"`
+	MasterId uint `json:"masterId" gorm:"default:0;not null"`
+	Id       uint `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
+	Enable   bool `json:"enable" form:"enable"`
+	// Only quota-depleted clients are eligible for re-enabling on a traffic reset.
+	// Old disabled rows have no reliable reason, so migrate them as still disabled.
+	DisabledByQuota bool            `json:"-" gorm:"default:false;not null"`
+	Name            string          `json:"name" form:"name"`
+	Config          json.RawMessage `json:"config,omitempty" form:"config"`
+	Inbounds        json.RawMessage `json:"inbounds" form:"inbounds"`
+	Links           json.RawMessage `json:"links,omitempty" form:"links"`
+	Volume          int64           `json:"volume" form:"volume"`
+	Expiry          int64           `json:"expiry" form:"expiry"`
+	Down            int64           `json:"down" form:"down"`
+	Up              int64           `json:"up" form:"up"`
+	Desc            string          `json:"desc" form:"desc"`
+	Group           string          `json:"group" form:"group"`
+	Remark          string          `json:"remark" form:"remark"`
 
 	// Timestamps (unix seconds): creation time and last time the client had traffic
 	CreatedAt int64 `json:"createdAt" form:"createdAt" gorm:"default:0;not null"`

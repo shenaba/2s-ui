@@ -122,7 +122,7 @@ func (c *StatsTracker) IsTrafficEnabled() bool {
 	return c.trafficEnabled.Load()
 }
 
-func (c *StatsTracker) getReadCounters(inbound string, outbound string, user string, target string) ([]*atomic.Int64, []*atomic.Int64, func()) {
+func (c *StatsTracker) getReadCounters(inbound string, outbound string, user string, target string, userAlreadyCounted ...bool) ([]*atomic.Int64, []*atomic.Int64, func()) {
 	var readCounter []*atomic.Int64
 	var writeCounter []*atomic.Int64
 	var release func()
@@ -137,7 +137,7 @@ func (c *StatsTracker) getReadCounters(inbound string, outbound string, user str
 		readCounter = append(readCounter, c.loadOrCreateCounter(&c.outbounds, outbound).read)
 		writeCounter = append(writeCounter, c.outbounds[outbound].write)
 	}
-	if user != "" {
+	if user != "" && (len(userAlreadyCounted) == 0 || !userAlreadyCounted[0]) {
 		readCounter = append(readCounter, c.loadOrCreateCounter(&c.users, user).read)
 		writeCounter = append(writeCounter, c.users[user].write)
 	}
@@ -239,7 +239,16 @@ func (c *StatsTracker) RoutedConnection(ctx context.Context, conn net.Conn, meta
 	if c.trafficEnabled.Load() {
 		target = ExtractTarget(metadata.Domain, metadata.Destination)
 	}
-	readCounter, writeCounter, release := c.getReadCounters(metadata.Inbound, matchOutbound.Tag(), metadata.User, target)
+	entry := accountingEntryFrom(ctx)
+	inbound := metadata.Inbound
+	if entry.countsInbound(inbound) {
+		inbound = ""
+	}
+	var outbound string
+	if matchOutbound != nil {
+		outbound = matchOutbound.Tag()
+	}
+	readCounter, writeCounter, release := c.getReadCounters(inbound, outbound, metadata.User, target, entry.countsUser(metadata.User))
 	countedConn := bufio.NewInt64CounterConn(conn, readCounter, writeCounter)
 	if release != nil {
 		return &trackerConn{Conn: countedConn, onClose: release}
@@ -252,7 +261,16 @@ func (c *StatsTracker) RoutedPacketConnection(ctx context.Context, conn network.
 	if c.trafficEnabled.Load() {
 		target = ExtractTarget(metadata.Domain, metadata.Destination)
 	}
-	readCounter, writeCounter, release := c.getReadCounters(metadata.Inbound, matchOutbound.Tag(), metadata.User, target)
+	entry := accountingEntryFrom(ctx)
+	inbound := metadata.Inbound
+	if entry.countsInbound(inbound) {
+		inbound = ""
+	}
+	var outbound string
+	if matchOutbound != nil {
+		outbound = matchOutbound.Tag()
+	}
+	readCounter, writeCounter, release := c.getReadCounters(inbound, outbound, metadata.User, target, entry.countsUser(metadata.User))
 	countedConn := bufio.NewInt64CounterPacketConn(conn, readCounter, nil, writeCounter, nil)
 	if release != nil {
 		return &trackerPacketConn{PacketConn: countedConn, onClose: release}

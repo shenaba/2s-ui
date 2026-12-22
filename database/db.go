@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/shenaba/2s-ui/config"
+	"github.com/shenaba/2s-ui/database/jsonsql"
 	"github.com/shenaba/2s-ui/database/model"
 
 	"gorm.io/driver/sqlite"
@@ -164,6 +165,12 @@ func InitDB(dbPath string) error {
 	if err != nil {
 		return err
 	}
+	// Existing assignments (including disabled clients) establish that this
+	// listener was configured for panel-managed credentials. Once true, the
+	// marker stays set even if the last assignment is later deleted.
+	if err := backfillInboundClientRequirements(db); err != nil {
+		return err
+	}
 	err = initUser()
 	if err != nil {
 		return err
@@ -175,6 +182,9 @@ func InitDB(dbPath string) error {
 		return err
 	}
 
+	if err = backfillAPISecrets(db); err != nil {
+		return err
+	}
 	// The sing-box 1.14 option migrations. Each is one-shot and marks itself
 	// done with its own settings row, so they cost one indexed lookup per start
 	// after the first. Order matters only for the first two: migrateSingBox114
@@ -380,4 +390,35 @@ func CloseDBForTest() error {
 
 func IsNotFound(err error) bool {
 	return err == gorm.ErrRecordNotFound
+}
+
+func backfillInboundClientRequirements(db *gorm.DB) error {
+	return db.Exec(`UPDATE inbounds SET require_clients = true
+		WHERE node_id IS NULL AND require_clients = false AND EXISTS (
+			SELECT 1 FROM clients, ` + jsonsql.Each("clients.inbounds") + ` AS bound
+			WHERE bound.value = inbounds.id
+		)`).Error
+}
+
+// Idempotent on every startup, including an older backup restored after
+// the migration version has already advanced.
+func backfillAPISecrets(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var services []model.Service
+		if err := tx.Where("type = ?", "api").Find(&services).Error; err != nil {
+			return err
+		}
+		for _, srv := range services {
+			changed, err := srv.EnsureAPISecret()
+			if err != nil {
+				return err
+			}
+			if changed {
+				if err := tx.Model(&srv).UpdateColumn("options", srv.Options).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }

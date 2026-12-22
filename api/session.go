@@ -1,11 +1,15 @@
 package api
 
 import (
-	"encoding/gob"
+	"context"
+	"crypto/rand"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/service"
@@ -15,15 +19,130 @@ import (
 )
 
 const (
-	loginUser = "LOGIN_USER"
-	// Digest of the credentials this session was issued under; see
-	// service.CredentialFingerprint. Sessions issued before this field existed
-	// carry no value and are rejected, so an upgrade costs everyone one login.
-	loginCred = "LOGIN_CRED"
+	// The cookie is signed but carries only the opaque registry key.
+	loginSessionID = "LOGIN_SESSION_ID"
+
+	// Keep multi-device sign-in, while bounding the number of remembered
+	// panel logins. The oldest session is evicted rather than locking out
+	// an admin who no longer has access to its browser.
+	maxPanelSessions = 16
+
+	// A configured age of zero still produces a browser-session cookie.
+	// The server keeps it for no more than this fallback lifetime because
+	// browser closure cannot be observed and browser session restore
+	// may retain cookies across restarts.
+	browserSessionLifetime = 30 * 24 * time.Hour
 )
 
-func init() {
-	gob.Register(model.User{})
+type panelSession struct {
+	username   string
+	credential string
+	ctx        context.Context
+	cancel     context.CancelFunc
+}
+
+type panelSessionRegistry struct {
+	mu       sync.Mutex
+	sessions map[string]panelSession
+	order    []string // oldest first
+}
+
+var panelSessions panelSessionRegistry
+
+func panelSessionLifetime(maxAgeMinutes int) time.Duration {
+	if maxAgeMinutes <= 0 {
+		return browserSessionLifetime
+	}
+	// Avoid wrapping a malformed oversized setting into an expired session.
+	if int64(maxAgeMinutes) > int64((1<<63-1)/time.Minute) {
+		return browserSessionLifetime
+	}
+	return time.Duration(maxAgeMinutes) * time.Minute
+}
+
+func (r *panelSessionRegistry) add(id, replaceID, username, credential string, deadline time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.sessions == nil {
+		r.sessions = make(map[string]panelSession)
+	}
+	kept := r.order[:0]
+	count, oldest := 0, ""
+	for _, activeID := range r.order {
+		s := r.sessions[activeID]
+		if s.ctx.Err() != nil || activeID == replaceID {
+			s.cancel()
+			delete(r.sessions, activeID)
+			continue
+		}
+		kept = append(kept, activeID)
+		if s.username == username {
+			if count == 0 {
+				oldest = activeID
+			}
+			count++
+		}
+	}
+	r.order = kept
+	if count >= maxPanelSessions {
+		r.revokeLocked(oldest)
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	r.sessions[id] = panelSession{username: username, credential: credential, ctx: ctx, cancel: cancel}
+	r.order = append(r.order, id)
+}
+
+func (r *panelSessionRegistry) lookup(id string) (panelSession, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, found := r.sessions[id]
+	if !found {
+		return panelSession{}, false
+	}
+	if s.ctx.Err() != nil {
+		r.revokeLocked(id)
+		return panelSession{}, false
+	}
+	return s, true
+}
+
+func (r *panelSessionRegistry) revokeLocked(id string) {
+	if s, found := r.sessions[id]; found {
+		s.cancel()
+		delete(r.sessions, id)
+		for i, key := range r.order {
+			if key == id {
+				copy(r.order[i:], r.order[i+1:])
+				r.order[len(r.order)-1] = ""
+				r.order = r.order[:len(r.order)-1]
+				break
+			}
+		}
+	}
+}
+
+func (r *panelSessionRegistry) revoke(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.revokeLocked(id)
+}
+
+func (r *panelSessionRegistry) revokeUser(username string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.order[:0]
+	for _, id := range r.order {
+		s := r.sessions[id]
+		if s.username == username {
+			s.cancel()
+			delete(r.sessions, id)
+		} else {
+			kept = append(kept, id)
+		}
+	}
+	r.order = kept
 }
 
 // BaseSessionOptions are the cookie attributes that do not depend on the
@@ -53,7 +172,7 @@ func BaseSessionOptions(maxAgeMinutes int) sessions.Options {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	}
-	if maxAgeMinutes > 0 {
+	if maxAgeMinutes > 0 && maxAgeMinutes <= int(^uint(0)>>1)/60 {
 		o.MaxAge = maxAgeMinutes * 60
 	}
 	return o
@@ -124,48 +243,50 @@ func sessionOptions(c *gin.Context, maxAgeMinutes int) sessions.Options {
 	return o
 }
 
-func SetLoginUser(c *gin.Context, userName string, maxAge int) error {
-	options := sessionOptions(c, maxAge)
-
-	s := sessions.Default(c)
-	s.Set(loginUser, userName)
-	s.Set(loginCred, service.CredentialFingerprint(userName))
-	s.Options(options)
-
-	return s.Save()
+func setLoginUser(c *gin.Context, user *model.User, maxAge int) error {
+	credential := service.UserCredentialFingerprint(user)
+	if current := service.CredentialFingerprint(user.Username); current != credential {
+		return errors.New("account credentials changed during sign-in")
+	}
+	cookie := sessions.Default(c)
+	previousID, _ := cookie.Get(loginSessionID).(string)
+	id := rand.Text()
+	cookie.Clear()
+	cookie.Set(loginSessionID, id)
+	cookie.Options(sessionOptions(c, maxAge))
+	if err := cookie.Save(); err != nil {
+		return err
+	}
+	// Use the credential snapshot actually checked at login, not a second
+	// read which could pick up a password changed while login was in flight.
+	panelSessions.add(id, previousID, user.Username, credential, time.Now().Add(panelSessionLifetime(maxAge)))
+	return nil
 }
 
-func SetMaxAge(c *gin.Context) error {
-	s := sessions.Default(c)
-	s.Options(sessions.Options{
-		Path: "/",
-	})
-	return s.Save()
+func currentPanelSession(c *gin.Context) (panelSession, bool) {
+	id, _ := sessions.Default(c).Get(loginSessionID).(string)
+	if id == "" {
+		return panelSession{}, false
+	}
+	s, found := panelSessions.lookup(id)
+	if !found {
+		return panelSession{}, false
+	}
+	// Keep querying the account row so CLI password changes, deleted users
+	// and a replaced database cannot leave a stale session authorised.
+	if want := service.CredentialFingerprint(s.username); want == "" || want != s.credential {
+		panelSessions.revoke(id)
+		return panelSession{}, false
+	}
+	if s.ctx.Err() != nil {
+		return panelSession{}, false
+	}
+	return s, true
 }
 
 func GetLoginUser(c *gin.Context) string {
-	s := sessions.Default(c)
-	obj := s.Get(loginUser)
-	if obj == nil {
-		return ""
-	}
-	objStr, ok := obj.(string)
-	if !ok || objStr == "" {
-		return ""
-	}
-
-	// The cookie is signed, so its contents are trustworthy -- what it cannot
-	// say is whether the credentials still are. An empty fingerprint means the
-	// user row is gone or unreadable and vouches for nothing, so it is compared
-	// as a rejection rather than matched against a session that carries none.
-	want := service.CredentialFingerprint(objStr)
-	if want == "" {
-		return ""
-	}
-	if cred, ok := s.Get(loginCred).(string); !ok || cred != want {
-		return ""
-	}
-	return objStr
+	s, _ := currentPanelSession(c)
+	return s.username
 }
 
 func IsLogin(c *gin.Context) bool {
@@ -174,10 +295,12 @@ func IsLogin(c *gin.Context) bool {
 
 func ClearSession(c *gin.Context) {
 	s := sessions.Default(c)
+	if id, _ := s.Get(loginSessionID).(string); id != "" {
+		panelSessions.revoke(id)
+	}
 	s.Clear()
-	s.Options(sessions.Options{
-		Path:   "/",
-		MaxAge: -1,
-	})
-	s.Save()
+	options := sessionOptions(c, 0)
+	options.MaxAge = -1
+	s.Options(options)
+	_ = s.Save()
 }

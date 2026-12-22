@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -141,6 +142,11 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			return nil, err
 		}
 		fields := payloadFields(data)
+		if fields["enable"] {
+			// An explicit decision from the operator (or the owning master) is
+			// authoritative, including choosing off on an already-depleted row.
+			client.DisabledByQuota = false
+		}
 		// An established upstream identity is immutable. The local primary key
 		// always belongs to this panel, including when a master sends a new client.
 		if stored != nil && stored.MasterId != 0 && client.MasterId != stored.MasterId {
@@ -308,10 +314,18 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		}
 		savedIds = clientIds(clients)
 	case "editbulk":
-		var clients []*model.Client
-		err = json.Unmarshal(data, &clients)
-		if err != nil {
+		// New drawers include their starting expiry. Old clients send the
+		// list projection alone, where a zero may predate first use.
+		var edits []struct {
+			model.Client
+			ExpiryBase *int64 `json:"expiryBase"`
+		}
+		if err = json.Unmarshal(data, &edits); err != nil {
 			return nil, err
+		}
+		clients := make([]*model.Client, len(edits))
+		for i := range edits {
+			clients[i] = &edits[i].Client
 		}
 		// Renames are validated as a batch — one query for the stored names,
 		// then a conflict check only for the ones actually changing. The SPA
@@ -357,8 +371,8 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				return nil, err
 			}
 		}
-		for _, client := range clients {
-			changedInboundIds, err := s.findInboundsChanges(tx, client, true)
+		for i, client := range clients {
+			changedInboundIds, err := s.findInboundsChanges(tx, client, true, edits[i].ExpiryBase)
 			if err != nil {
 				return nil, err
 			}
@@ -528,7 +542,22 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		return nil, common.NewErrorf("unknown action: %s", act)
 	}
 
+	if err := markClientInbounds(tx, inboundIds); err != nil {
+		return nil, err
+	}
 	return &ClientWrite{Ids: savedIds, InboundIds: inboundIds}, nil
+}
+
+// Once a local listener had a client assignment, preserve that fact after
+// detach and delete. Those actions provide the old IDs even when the last row
+// was deleted. The core must not turn that listener into a public proxy.
+func markClientInbounds(tx *gorm.DB, ids []uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return tx.Model(model.Inbound{}).
+		Where("id IN ? AND node_id IS NULL AND require_clients = false", ids).
+		UpdateColumn("require_clients", true).Error
 }
 
 func clientIds(clients []*model.Client) []uint {
@@ -606,7 +635,7 @@ func (s *ClientService) ensureNameAvailable(tx *gorm.DB, name string, excludeId 
 // watching their own usage through the bot.
 func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.Client) error {
 	var existing model.Client
-	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id", "traffic_reset_at", "master_id", "group").
+	err := tx.Model(model.Client{}).Select("created_at", "online_at", "up", "down", "total_up", "total_down", "tg_id", "traffic_reset_at", "master_id", "group", "enable", "disabled_by_quota").
 		Where("id = ?", client.Id).First(&existing).Error
 	if err != nil {
 		// ErrRecordNotFound included, deliberately: failing open here would write
@@ -621,6 +650,8 @@ func (s *ClientService) preserveServerManagedFields(tx *gorm.DB, client *model.C
 	client.TgId = existing.TgId
 	client.TrafficResetAt = existing.TrafficResetAt
 	client.MasterId = existing.MasterId
+	// Bulk edit carries whole list rows, not explicit per-field intent.
+	client.DisabledByQuota = existing.DisabledByQuota && existing.Enable == client.Enable
 	if existing.MasterId != 0 {
 		client.Group = existing.Group
 	}
@@ -811,6 +842,11 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 		}
 		bound = append(bound, client.Id)
 	}
+	if len(bound) != 0 {
+		if err := markClientInbounds(tx, inboundIds); err != nil {
+			return nil, err
+		}
+	}
 	return bound, nil
 }
 
@@ -970,21 +1006,10 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 	// on that same entry and is dropped by the SPA as not newer.
 	var marked bool
 	tx := db.Begin()
-	defer func() {
-		if err == nil {
-			tx.Commit()
-			// Only now is the write visible on the hub's own connection.
-			if marked {
-				SetLastUpdate(dt)
-			}
-			if err1 := db.Exec("PRAGMA wal_checkpoint(FULL)").Error; err1 != nil {
-				logger.Error("Error checkpointing WAL: ", err1.Error())
-			}
-			publishClientEvents(depleted, expiring)
-		} else {
-			tx.Rollback()
-		}
-	}()
+	if tx.Error != nil {
+		return nil, nil, tx.Error
+	}
+	defer tx.Rollback()
 
 	// Reset clients
 	inboundIds, enableChanged, marked, err = s.ResetClients(tx, dt, loc)
@@ -1026,7 +1051,11 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 
 	// Save changes
 	if len(changes) > 0 {
-		err = tx.Model(model.Client{}).Where("enable = true AND ((volume >0 AND up+down > volume) OR (expiry > 0 AND expiry < ?))", dt).Update("enable", false).Error
+		err = tx.Model(model.Client{}).Where("enable = true AND ((volume >0 AND up+down > volume) OR (expiry > 0 AND expiry < ?))", dt).
+			UpdateColumns(map[string]any{
+				"enable":            false,
+				"disabled_by_quota": gorm.Expr("CASE WHEN expiry > 0 AND expiry < ? THEN false ELSE true END", dt),
+			}).Error
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1037,6 +1066,16 @@ func (s *ClientService) DepleteClients() ([]uint, []string, error) {
 		marked = true
 	}
 
+	if err := tx.Commit().Error; err != nil {
+		return nil, nil, fmt.Errorf("commit client quota changes: %w", err)
+	}
+	if marked {
+		SetLastUpdate(dt)
+	}
+	if err := db.Exec("PRAGMA wal_checkpoint(FULL)").Error; err != nil {
+		logger.Error("Error checkpointing WAL: ", err.Error())
+	}
+	publishClientEvents(depleted, expiring)
 	return inboundIds, enableChanged, nil
 }
 
@@ -1570,11 +1609,14 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 		client.TotalDown += client.Down
 		client.Up = 0
 		client.Down = 0
-		if client.Group != clusterGroup || !client.Enable {
+		canResume := !client.Enable && client.DisabledByQuota && (client.Expiry == 0 || client.Expiry >= dt)
+		if client.Group != clusterGroup || canResume {
+			// Masters still forward the reset event even when a client stays off.
 			reenabled = append(reenabled, client.Name)
 		}
-		if !client.Enable {
+		if canResume {
 			client.Enable = true
+			client.DisabledByQuota = false
 			var clientInboundIds []uint
 			json.Unmarshal(client.Inbounds, &clientInboundIds)
 			inboundIds = common.UnionUintArray(inboundIds, clientInboundIds)
@@ -1612,9 +1654,9 @@ func (s *ClientService) ResetClients(tx *gorm.DB, dt int64, loc *time.Location) 
 }
 
 // ResetAllClientsTraffic zeroes up/down for every client (accumulating into the
-// total counters) and re-enables all of them, in a single bulk update. Used by
-// the global periodic traffic reset and api/resetTraffic. Returns the inbounds
-// of the clients it re-enabled -- the only user lists that changed -- for the
+// total counters), and re-enables only unexpired clients stopped by quota.
+// Used by the global periodic traffic reset and api/resetTraffic. Returns the
+// inbounds of the clients it re-enabled -- the only user lists that changed -- for the
 // caller to update in the running core.
 //
 // within, when not nil, runs inside the same transaction after the reset, and
@@ -1632,7 +1674,8 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		// Read in the same transaction as the update, so a client the deplete
 		// job disables in between is either in both or in neither.
 		var disabled []model.Client
-		if err := tx.Model(model.Client{}).Select("inbounds").Where("enable = false").Find(&disabled).Error; err != nil {
+		const resumable = "enable = false AND disabled_by_quota = true AND (expiry = 0 OR expiry >= ?)"
+		if err := tx.Model(model.Client{}).Select("inbounds").Where(resumable, dt).Find(&disabled).Error; err != nil {
 			return err
 		}
 		for _, client := range disabled {
@@ -1642,13 +1685,14 @@ func (s *ClientService) ResetAllClientsTraffic(within func(tx *gorm.DB) error) (
 		}
 
 		result := tx.Model(model.Client{}).
-			Where("(up + down) > 0 OR enable = false").
+			Where("(up + down) > 0 OR ("+resumable+")", dt).
 			UpdateColumns(map[string]interface{}{
-				"total_up":   gorm.Expr("total_up + up"),
-				"total_down": gorm.Expr("total_down + down"),
-				"up":         0,
-				"down":       0,
-				"enable":     true,
+				"total_up":          gorm.Expr("total_up + up"),
+				"total_down":        gorm.Expr("total_down + down"),
+				"up":                0,
+				"down":              0,
+				"enable":            gorm.Expr("CASE WHEN "+resumable+" THEN true ELSE enable END", dt),
+				"disabled_by_quota": gorm.Expr("CASE WHEN "+resumable+" THEN false ELSE disabled_by_quota END", dt),
 			})
 		if result.Error != nil {
 			return result.Error
@@ -1715,7 +1759,7 @@ func setConfigIdentity(client *model.Client) error {
 	return nil
 }
 
-func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, fillOmitted bool) ([]uint, error) {
+func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, fillOmitted bool, base ...*int64) ([]uint, error) {
 	var err error
 	var oldClient model.Client
 	var oldInboundIds, newInboundIds []uint
@@ -1737,6 +1781,15 @@ func (s *ClientService) findInboundsChanges(tx *gorm.DB, client *model.Client, f
 		client.ResetDayOfMonth = oldClient.ResetDayOfMonth
 		client.NextReset = oldClient.NextReset
 		client.DelayStart = oldClient.DelayStart
+		if len(base) > 0 && base[0] != nil {
+			if client.Expiry == *base[0] {
+				client.Expiry = oldClient.Expiry
+			} else if oldClient.Expiry != *base[0] {
+				return nil, common.NewError("client expiry changed, reload before renewing")
+			}
+		} else if client.Expiry == 0 {
+			client.Expiry = oldClient.Expiry
+		}
 	}
 	err = json.Unmarshal(oldClient.Inbounds, &oldInboundIds)
 	if err != nil {

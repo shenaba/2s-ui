@@ -25,7 +25,7 @@ func inboundRecipe(box *Box, config []byte) (recipe, error) {
 	}
 	return recipe{
 		ctx:           box.ctx,
-		router:        box.Router(),
+		router:        box.inboundRouter,
 		logger:        box.LogFactory().NewLogger("inbound/" + inbound_config.Type + "[" + inbound_config.Tag + "]"),
 		tag:           inbound_config.Tag,
 		componentType: inbound_config.Type,

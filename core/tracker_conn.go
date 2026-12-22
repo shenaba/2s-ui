@@ -227,17 +227,9 @@ func (c *ConnTracker) admit(user string, source netip.Addr) bool {
 }
 
 func (c *ConnTracker) Reset() {
-	c.access.Lock()
-	defer c.access.Unlock()
-	for _, connInfo := range c.connections {
-		if connInfo.Conn != nil {
-			_ = connInfo.Conn.Close()
-		}
-		if connInfo.PacketConn != nil {
-			_ = connInfo.PacketConn.Close()
-		}
+	for _, info := range c.takeConnections(nil) {
+		closeTrackedConnection(info)
 	}
-	c.connections = make(map[string]*ConnectionInfo)
 }
 
 func (c *ConnTracker) generateConnectionID() string {
@@ -256,21 +248,10 @@ func (c *ConnTracker) RoutedConnection(ctx context.Context, conn net.Conn, metad
 		return conn
 	}
 
-	connID := c.generateConnectionID()
-	now := c.monoNow()
-	connInfo := &ConnectionInfo{
-		ID:        connID,
-		Conn:      conn,
-		Inbound:   metadata.Inbound,
-		User:      metadata.User,
-		Type:      "tcp",
-		Source:    source,
-		CreatedAt: now,
-	}
-	connInfo.lastActive.Store(now)
+	connInfo := c.newConnectionInfo(metadata, source, network.NetworkTCP)
+	connInfo.Conn = conn
 	fillDisplay(connInfo, metadata, matchedRule, matchOutbound)
-
-	c.trackConnection(connID, connInfo)
+	c.trackRoutedConnection(ctx, connInfo)
 
 	wrapped := c.createWrappedConn(conn, connInfo)
 	// The outbound the router will dial: the last of the chain it has already
@@ -291,23 +272,42 @@ func (c *ConnTracker) RoutedPacketConnection(ctx context.Context, conn network.P
 		return conn
 	}
 
-	connID := c.generateConnectionID()
-	now := c.monoNow()
-	connInfo := &ConnectionInfo{
-		ID:         connID,
-		PacketConn: conn,
-		Inbound:    metadata.Inbound,
-		User:       metadata.User,
-		Type:       "udp",
-		Source:     source,
-		CreatedAt:  now,
-	}
-	connInfo.lastActive.Store(now)
+	connInfo := c.newConnectionInfo(metadata, source, network.NetworkUDP)
+	connInfo.PacketConn = conn
 	fillDisplay(connInfo, metadata, matchedRule, matchOutbound)
-
-	c.trackConnection(connID, connInfo)
+	c.trackRoutedConnection(ctx, connInfo)
 
 	return c.createWrappedPacketConn(conn, connInfo)
+}
+
+func (c *ConnTracker) newConnectionInfo(metadata adapter.InboundContext, source netip.Addr, kind string) *ConnectionInfo {
+	now := c.monoNow()
+	info := &ConnectionInfo{
+		ID: c.generateConnectionID(), Inbound: metadata.Inbound, User: metadata.User,
+		Type: kind, Source: source, CreatedAt: now,
+	}
+	info.lastActive.Store(now)
+	return info
+}
+
+// Replace the pre-routing entry atomically when the same authenticated
+// inbound goes through the usual routed path. Detour entries with a different
+// inbound or user stay closable by the owner of that layer.
+func (c *ConnTracker) trackRoutedConnection(ctx context.Context, info *ConnectionInfo) {
+	early := accountingEntryFrom(ctx).forConnection(info.User, info.Inbound)
+	if early == nil {
+		c.trackConnection(info.ID, info)
+		return
+	}
+	c.access.Lock()
+	defer c.access.Unlock()
+	if _, stillOpen := c.connections[early.ID]; !stillOpen {
+		return // closed while route matching
+	}
+	delete(c.connections, early.ID)
+	info.CreatedAt = early.CreatedAt
+	info.lastActive.Store(early.lastActive.Load())
+	c.connections[info.ID] = info
 }
 
 // fillDisplay records what the sessions list shows about a connection. The
@@ -387,26 +387,14 @@ func (c *ConnTracker) CloseConnByUser(user string) (closed int, inbounds map[str
 	if user == "" {
 		return 0, inbounds
 	}
-	c.access.Lock()
-	defer c.access.Unlock()
-
-	for connID, connInfo := range c.connections {
-		if connInfo.User != user {
-			continue
+	connections := c.takeConnections(func(info *ConnectionInfo) bool { return info.User == user })
+	for _, info := range connections {
+		if info.Inbound != "" {
+			inbounds[info.Inbound] = struct{}{}
 		}
-		if connInfo.Conn != nil {
-			connInfo.Conn.Close()
-		}
-		if connInfo.PacketConn != nil {
-			connInfo.PacketConn.Close()
-		}
-		if connInfo.Inbound != "" {
-			inbounds[connInfo.Inbound] = struct{}{}
-		}
-		delete(c.connections, connID)
-		closed++
+		closeTrackedConnection(info)
 	}
-	return closed, inbounds
+	return len(connections), inbounds
 }
 
 // UserIPs snapshots the live source IPs of every user want accepts, returning
@@ -458,72 +446,56 @@ func (c *ConnTracker) UserIPs(want func(user string) bool) (map[string]map[netip
 // rather than a keep set: the caller has already decided exactly which IPs lose
 // their slot, and inverting that would force it to enumerate everyone staying.
 func (c *ConnTracker) CloseConnByUserIPs(drop map[string]map[netip.Addr]struct{}) int {
-	c.access.Lock()
-	defer c.access.Unlock()
-
-	closedCount := 0
-	for connID, connInfo := range c.connections {
-		ips, ok := drop[connInfo.User]
-		if !ok {
-			continue
-		}
-		if _, ok := ips[connInfo.Source]; !ok {
-			continue
-		}
-		if connInfo.Conn != nil {
-			connInfo.Conn.Close()
-		}
-		if connInfo.PacketConn != nil {
-			connInfo.PacketConn.Close()
-		}
-		delete(c.connections, connID)
-		closedCount++
-	}
-	return closedCount
+	return c.closeConnections(func(info *ConnectionInfo) bool {
+		_, ok := drop[info.User][info.Source]
+		return ok
+	})
 }
 
 func (c *ConnTracker) CloseConnByInbound(inbound string) int {
-	c.access.Lock()
-	defer c.access.Unlock()
-
-	closedCount := 0
-	for connID, connInfo := range c.connections {
-		if connInfo.Inbound == inbound {
-			if connInfo.Conn != nil {
-				connInfo.Conn.Close()
-			}
-			if connInfo.PacketConn != nil {
-				connInfo.PacketConn.Close()
-			}
-			delete(c.connections, connID)
-			closedCount++
-		}
-	}
-	return closedCount
+	return c.closeConnections(func(info *ConnectionInfo) bool { return info.Inbound == inbound })
 }
 
 func (c *ConnTracker) CloseConnByInboundUsers(inbound string, keepUsers map[string]struct{}) int {
+	return c.closeConnections(func(info *ConnectionInfo) bool {
+		if info.Inbound != inbound {
+			return false
+		}
+		_, keep := keepUsers[info.User]
+		return !keep
+	})
+}
+
+// A routed/detoured connection can contain another tracked layer. Close
+// stops I/O and can untrack those layers, so never call it with access held.
+func (c *ConnTracker) closeConnections(want func(*ConnectionInfo) bool) int {
+	connections := c.takeConnections(want)
+	for _, info := range connections {
+		closeTrackedConnection(info)
+	}
+	return len(connections)
+}
+
+func (c *ConnTracker) takeConnections(want func(*ConnectionInfo) bool) []*ConnectionInfo {
 	c.access.Lock()
 	defer c.access.Unlock()
-
-	closedCount := 0
-	for connID, connInfo := range c.connections {
-		if connInfo.Inbound != inbound {
-			continue
+	var connections []*ConnectionInfo
+	for id, info := range c.connections {
+		if want == nil || want(info) {
+			connections = append(connections, info)
+			delete(c.connections, id)
 		}
-		if _, keep := keepUsers[connInfo.User]; keep {
-			continue
-		}
-		if connInfo.Conn != nil {
-			connInfo.Conn.Close()
-		}
-		if connInfo.PacketConn != nil {
-			connInfo.PacketConn.Close()
-		}
-		delete(c.connections, connID)
-		closedCount++
 	}
-	return closedCount
+	return connections
+}
+
+func closeTrackedConnection(info *ConnectionInfo) {
+	if info.Conn != nil {
+		_ = info.Conn.Close()
+	}
+	if info.PacketConn != nil {
+		_ = info.PacketConn.Close()
+	}
 }
 
 func (c *ConnTracker) trackConnection(connID string, connInfo *ConnectionInfo) {
@@ -579,7 +551,8 @@ type wrappedConn struct {
 	untrackOnce sync.Once
 	// outbound is the one this connection is dialed through, for
 	// proxyheader.GuardDial. Written before the wrapper is handed out.
-	outbound adapter.Outbound
+	outbound      adapter.Outbound
+	beforeRouting bool
 }
 
 func (w *wrappedConn) doUntrack() {
@@ -597,7 +570,7 @@ func (w *wrappedConn) doUntrack() {
 func (w *wrappedConn) ConnHandshakeSuccess(remote net.Conn) error {
 	// Off, nothing to guard -- and nothing it could have reached: an inbound
 	// that reads headers switches the guard on before it listens.
-	if !proxyheader.InUse() {
+	if w.beforeRouting || !proxyheader.InUse() {
 		return network.ReportConnHandshakeSuccess(w.Conn, remote)
 	}
 	var route func() proxyheader.Route

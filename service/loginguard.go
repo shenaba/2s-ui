@@ -1,8 +1,10 @@
 package service
 
 import (
+	"hash/maphash"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shenaba/2s-ui/core"
@@ -384,5 +386,33 @@ func (s *LoginGuardService) sweep(now int64, cfg loginGuardConfig) {
 		Delete(&model.LoginAttempt{}).Error
 	if err != nil {
 		logger.Warning("login guard: sweep:", err)
+	}
+}
+
+// Hold the two identities from the ban check through failure, prompt or
+// success accounting. Separate stripes and fixed ordering avoid deadlocks,
+// unbounded per-name state and a database write lock around bcrypt.
+var loginLanes struct {
+	ip, user [256]sync.Mutex
+}
+var loginLaneSeed = maphash.MakeSeed()
+
+func (s *LoginGuardService) LockAttempt(ip, username string) func() {
+	addr, name := normalizeLoginIP(ip), normalizeLoginName(username)
+	ipLock := &loginLanes.ip[byte(maphash.String(loginLaneSeed, addr))]
+	userLock := &loginLanes.user[byte(maphash.String(loginLaneSeed, name))]
+	if addr != "" {
+		ipLock.Lock()
+	}
+	if name != "" {
+		userLock.Lock()
+	}
+	return func() {
+		if name != "" {
+			userLock.Unlock()
+		}
+		if addr != "" {
+			ipLock.Unlock()
+		}
 	}
 }

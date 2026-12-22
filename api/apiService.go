@@ -388,9 +388,27 @@ func (a *ApiService) postActions(c *gin.Context) (string, json.RawMessage, error
 	return string(data["action"]), data["data"], nil
 }
 
+func parsePanelForm(c *gin.Context, memory int64) error {
+	if c.ContentType() == "multipart/form-data" {
+		return c.Request.ParseMultipartForm(memory)
+	}
+	return c.Request.ParseForm()
+}
+
 func (a *ApiService) Login(c *gin.Context) {
+	const loginBodyLimit = 64 << 10
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, loginBodyLimit)
+	if err := parsePanelForm(c, loginBodyLimit); err != nil {
+		jsonMsg(c, "", common.NewError("invalid or oversized login form"))
+		return
+	}
 	remoteIP := getRemoteIp(c)
 	username := c.Request.FormValue("user")
+	unlock := a.LoginGuardService.LockAttempt(remoteIP, username)
+	defer unlock()
+	if c.Request.Context().Err() != nil {
+		return
+	}
 
 	// Checked before the password so a banned attempt costs one indexed lookup
 	// instead of a bcrypt comparison -- otherwise the limiter would leave the
@@ -407,7 +425,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		return
 	}
 
-	loginUser, err := a.UserService.Login(username, c.Request.FormValue("pass"), c.Request.FormValue("code"), remoteIP)
+	user, err := a.UserService.CheckUser(username, c.Request.FormValue("pass"), c.Request.FormValue("code"), remoteIP)
 	if errors.Is(err, service.ErrTwoFaRequired) {
 		// The password matched and no second factor was attempted, so this is a
 		// prompt rather than a failed login: counting it as one would make every
@@ -463,7 +481,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		logger.Infof("Unable to get session's max age from DB")
 	}
 
-	if err = SetLoginUser(c, loginUser, sessionMaxAge); err != nil {
+	if err = setLoginUser(c, user, sessionMaxAge); err != nil {
 		// Answered, not logged and swallowed. This reported success with no
 		// cookie set, so the panel bounced straight back to the login form
 		// with nothing anywhere saying why -- and the operator retypes a
@@ -475,7 +493,7 @@ func (a *ApiService) Login(c *gin.Context) {
 		jsonMsg(c, "", common.NewError("unable to start a session"))
 		return
 	}
-	logger.Info("user ", loginUser, " login success")
+	logger.Info("user ", user.Username, " login success")
 
 	jsonMsg(c, "", nil)
 }
@@ -490,14 +508,8 @@ func (a *ApiService) ChangePass(c *gin.Context) {
 	err := a.UserService.ChangePass(loginUser, oldPass, newUsername, newPass)
 	if err == nil {
 		logger.Info("change user credentials success")
-		// Websocket auth is checked at the handshake only, so sockets opened
-		// under the old credentials would otherwise keep receiving the full
-		// config. Dropping them forces a fresh handshake.
-		service.DropAllClients()
-		// Every session issued under the old credentials, including this one,
-		// stops being accepted the moment the row changes. Clearing the cookie
-		// here just makes that immediate and visible rather than surfacing as
-		// an "Invalid login" on whatever the user happens to click next.
+		// Revoke all old HTTP sessions and immediately close their sockets.
+		panelSessions.revokeUser(loginUser)
 		ClearSession(c)
 		jsonMsg(c, "save", nil)
 	} else {
@@ -725,29 +737,20 @@ func (a *ApiService) ImportDb(c *gin.Context) {
 	}
 	defer file.Close()
 	before, beforeErr := a.panelAddress()
-	// cleared names the cert/key settings the import emptied because this
-	// server cannot load them; those servers come back on HTTP.
-	cleared, err := database.ImportDB(file)
+	preview, err := database.ImportDB(file)
 	if err != nil {
 		jsonMsg(c, "", err)
 		return
 	}
-	// The core reads the trusted PROXY protocol fronts from memory, not the
-	// database; the imported file names its own.
-	service.ApplyProxyProtocol()
-	// Every open page now holds data the restore replaced, and the restart
-	// keeps this process -- and with it a change stamp the restored database
-	// knows nothing about, so a reconnecting page was told nothing changed
-	// and kept showing, and then saving, the old data (upstream #1374).
-	service.SetLastUpdate(time.Now().Unix())
-	if cleared == nil {
-		cleared = []string{}
+	if preview.ClearedTLS == nil {
+		preview.ClearedTLS = []string{}
 	}
-	result := gin.H{"clearedTls": cleared}
+	result := gin.H{"clearedTls": preview.ClearedTLS, "removedHostOptions": preview.Removed}
+	staged := ApiService{SettingService: service.PreviewPanelSettings(preview.WebSettings)}
 	// The backup brings its own port, path, domain and certificates, so after
 	// the restart the panel may answer somewhere else. Say where, so the page
 	// can follow it instead of reloading an address nothing listens on.
-	if after, afterErr := a.panelAddress(); afterErr == nil {
+	if after, afterErr := staged.panelAddress(); afterErr == nil {
 		result["panel"] = after
 		result["panelMoved"] = beforeErr == nil && before != after
 	}

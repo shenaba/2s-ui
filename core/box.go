@@ -51,6 +51,7 @@ type Box struct {
 	dnsRouter           *dns.Router
 	connection          *route.ConnectionManager
 	router              *route.Router
+	inboundRouter       adapter.Router
 	referenceManager    *route.ReferenceManager
 	httpClientService   adapter.LifecycleService
 	internalService     []adapter.LifecycleService
@@ -334,6 +335,11 @@ func NewBox(options Options) (*Box, error) {
 			return nil, E.Cause(err, "initialize endpoint[", i, "]")
 		}
 	}
+	statsTracker := NewStatsTracker()
+	connTracker := NewConnTracker()
+	connTracker.route = outboundManager.proxyRoute
+	connTracker.fallback = inboundManager.fallsBackTo
+	inboundRouter := &accountingRouter{Router: router, stats: statsTracker, conns: connTracker}
 	for i, inboundOptions := range options.Inbounds {
 		var tag string
 		if inboundOptions.Tag != "" {
@@ -343,7 +349,7 @@ func NewBox(options Options) (*Box, error) {
 		}
 		err = inboundManager.Create(
 			ctx,
-			router,
+			inboundRouter,
 			logFactory.NewLogger(F.ToString("inbound/", inboundOptions.Type, "[", tag, "]")),
 			tag,
 			inboundOptions.Type,
@@ -488,10 +494,6 @@ func NewBox(options Options) (*Box, error) {
 	if err != nil {
 		return nil, E.Cause(err, "initialize router")
 	}
-	statsTracker := NewStatsTracker()
-	connTracker := NewConnTracker()
-	connTracker.route = outboundManager.proxyRoute
-	connTracker.fallback = inboundManager.fallsBackTo
 	router.AppendTracker(statsTracker)
 	router.AppendTracker(connTracker)
 
@@ -507,6 +509,7 @@ func NewBox(options Options) (*Box, error) {
 		dnsRouter:           dnsRouter,
 		connection:          connectionManager,
 		router:              router,
+		inboundRouter:       inboundRouter,
 		referenceManager:    referenceManager,
 		httpClientService:   httpClientService,
 		createdAt:           createdAt,

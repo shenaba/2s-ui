@@ -19,14 +19,19 @@ import (
 )
 
 // loginThrough runs a real login request through a real session store, which is
-// the only way to reach SetLoginUser: sessions.Default panics without the
+// the only way to reach setLoginUser: sessions.Default panics without the
 // middleware, so the existing login tests all stop before it.
 func loginThrough(t *testing.T, username, password string) Msg {
+	t.Helper()
+	return loginThroughStore(t, username, password, cookie.NewStore([]byte("test-secret")))
+}
+
+func loginThroughStore(t *testing.T, username, password string, store sessions.Store) Msg {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	engine := gin.New()
-	engine.Use(sessions.Sessions("s-ui-test", cookie.NewStore([]byte("test-secret"))))
+	engine.Use(sessions.Sessions("s-ui-test", store))
 	a := ApiService{}
 	engine.POST("/api/login", func(c *gin.Context) { a.Login(c) })
 
@@ -68,14 +73,12 @@ func seedUser(t *testing.T, username, password string) {
 // success with no cookie set. The panel bounced straight back to the login form
 // and the operator retyped a password that was never the problem.
 //
-// A cookie store refuses a value past 4096 bytes, so a long enough username is
-// a session that cannot be written -- the same position as a store that is
-// misconfigured or unreachable.
+// A keyless cookie store refuses to sign the session cookie.
 func TestLoginReportsASessionThatCouldNotBeStarted(t *testing.T) {
-	username := strings.Repeat("u", 5000)
-	seedUser(t, username, "correct-password")
+	seedUser(t, "admin", "correct-password")
 
-	msg := loginThrough(t, username, "correct-password")
+	msg := loginThroughStore(t, "admin", "correct-password", cookie.NewStore())
+
 	if msg.Success {
 		t.Fatalf("login reported success although no session was started: %+v", msg)
 	}
@@ -110,5 +113,13 @@ func TestLoginRefusesAWrongPassword(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(msg.Msg), "session") {
 		t.Errorf("a wrong password was reported as a session problem: %q", msg.Msg)
+	}
+}
+
+func TestLoginRejectsOversizedFormBeforeCheckingPassword(t *testing.T) {
+	seedUser(t, "admin", "correct-password")
+	msg := loginThrough(t, "admin", strings.Repeat("x", 65<<10))
+	if msg.Success || !strings.Contains(msg.Msg, "oversized") {
+		t.Fatalf("unexpected reply: %+v", msg)
 	}
 }

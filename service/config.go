@@ -326,6 +326,18 @@ func (s *ConfigService) StartCore() error {
 	return s.startCore(false)
 }
 
+// StartRestoredCore verifies real activation of a restored configuration. In
+// contrast to a watchdog retry, a previous failure's cooldown must not be
+// mistaken for a successful start of the replacement.
+func (s *ConfigService) StartRestoredCore() error {
+	startMu.Lock()
+	defer startMu.Unlock()
+	if maintenanceMode.Load() || corePtr.IsRunning() {
+		return nil
+	}
+	return s.startLocked(true)
+}
+
 // TryStartCore is StartCore for the five-second watchdog, which gives up when
 // startMu is held: a start already under way is all it wanted, and a save will
 // be over by its next tick.
@@ -571,6 +583,12 @@ func (s *ConfigService) RetireCore() error {
 // a database import -- left the core down for the life of the process, with
 // the watchdog logging every five seconds that it would not start it.
 func (s *ConfigService) ReclaimCore() {
+	startMu.Lock()
+	defer startMu.Unlock()
+	// An explicit panel startup is not a watchdog retry. After a failed
+	// restore, the cooldown for the failed candidate must not delay starting
+	// the known previous database.
+	lastStartFailTime = time.Time{}
 	coreRetired.Store(false)
 }
 
@@ -624,8 +642,7 @@ type SaveResult struct {
 // Save applies one object's change. configBase is the ConfigStamp of the base
 // config the caller's page was loaded with: a config save from a page that went
 // stale is refused (see checkConfigBase). Empty skips that check.
-func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (*SaveResult, error) {
-	var err error
+func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (result *SaveResult, err error) {
 	var savedIds []uint
 	// Set once the change row is in; the deferred commit is what publishes it.
 	var dt int64
@@ -638,6 +655,8 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	var restartCore bool
 	// What a write leaves for the core once it has committed (InboundService.Save).
 	var afterCommit func()
+	// A batch can fail after a previous listener has already changed.
+	var partialApply bool
 
 	// Judged before the transaction: neither needs it, and the write lock BEGIN
 	// takes would hold the stats flush and every other save behind them.
@@ -665,17 +684,49 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	}
 	db := database.GetDB()
 	tx := db.Begin()
+	if tx.Error != nil {
+		unlock()
+		return nil, tx.Error
+	}
+	// A failed commit or a partially applied multi-listener update must
+	// be reconciled before returning the failure. Never wait for startMu
+	// while holding the read side or the SQLite writer lock.
+	recoverLive := func() {
+		startMu.Lock()
+		defer startMu.Unlock()
+		if maintenanceMode.Load() || coreRetired.Load() {
+			return
+		}
+		if stopErr := stopLocked(); stopErr != nil {
+			logger.Warning("rollback: stop core: ", stopErr)
+		}
+		if startErr := s.startLocked(false); startErr != nil {
+			err = common.NewErrorf("%v (core recovery failed: %v)", err, startErr)
+		}
+	}
 	defer func() {
-		if err != nil {
+		if result == nil || err != nil {
 			tx.Rollback()
+			recoverCore := partialApply && s.CoreRunning()
 			unlock()
+			if recoverCore {
+				recoverLive()
+			}
 			return
 		}
 		if cerr := tx.Commit().Error; cerr != nil {
-			// Nothing was written, so nothing the write left for the core
-			// applies either.
-			logger.Error("save ", obj, ": commit failed: ", cerr)
-			afterCommit = nil
+			result = nil
+			err = common.NewErrorf("commit %s changes: %v", obj, cerr)
+			var recoverCore bool
+			switch obj {
+			case "clients", "inbounds", "outbounds", "endpoints", "services", "tls":
+				recoverCore = s.CoreRunning()
+			}
+			unlock()
+			if recoverCore {
+				recoverLive()
+			}
+			return
 		}
 		// Still under the read side: the core cannot be restarted between
 		// the commit and this.
@@ -707,6 +758,24 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		}
 	}()
 
+	// Audit writes are transactional and can fail. Do them before any hot
+	// mutation, so even an abort on the changes table leaves the core alone.
+	auditData := data
+	if obj == "nodes" {
+		auditData = redactNodeToken(data)
+	}
+	dt = time.Now().Unix()
+	err = tx.Create(&model.Changes{
+		DateTime: dt,
+		Actor:    loginUser,
+		Key:      obj,
+		Action:   act,
+		Obj:      auditData,
+	}).Error
+	if err != nil {
+		return nil, err
+	}
+
 	switch obj {
 	case "clients":
 		var write *ClientWrite
@@ -714,6 +783,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		if err == nil {
 			savedIds = write.Ids
 			if len(write.InboundIds) > 0 {
+				partialApply = true
 				err = s.InboundService.UpdateInboundsUsers(tx, write.InboundIds)
 				if err != nil {
 					return nil, common.NewErrorf("failed to update users for inbounds: %v", err)
@@ -721,7 +791,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			}
 		}
 	case "tls":
-		restartCore, err = s.TlsService.Save(tx, act, data, hostname)
+		restartCore, err = s.TlsService.save(tx, act, data, hostname, &partialApply)
 	case "inbounds":
 		afterCommit, err = s.InboundService.Save(tx, act, data, initUsers, hostname)
 	case "outbounds":
@@ -763,28 +833,9 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		// Nodes are a panel-local concept: no corePtr involvement, so saving
 		// one never disturbs the running sing-box.
 		err = s.NodeService.Save(tx, act, data)
-		if err == nil {
-			data = redactNodeToken(data)
-		}
 	default:
-		// Assign the named err: the deferred closure keys off it, and a fresh
-		// return value would leave it nil — committing the (empty) txn, waking
-		// the hub, and even starting a stopped core for a failed request.
-		err = common.NewError("unknown object: ", obj)
-		return nil, err
+		return nil, common.NewError("unknown object: ", obj)
 	}
-	if err != nil {
-		return nil, err
-	}
-
-	dt = time.Now().Unix()
-	err = tx.Create(&model.Changes{
-		DateTime: dt,
-		Actor:    loginUser,
-		Key:      obj,
-		Action:   act,
-		Obj:      data,
-	}).Error
 	if err != nil {
 		return nil, err
 	}

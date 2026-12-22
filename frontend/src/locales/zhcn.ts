@@ -103,6 +103,7 @@ export default {
       uploading: "正在上传并检查备份…",
       restarting: "备份已恢复，正在等待面板重启…",
       restored: "面板已恢复运行。请使用备份中的管理员账户登录。",
+      removedHostOptions: "已移除以下涉及宿主机的设置，请核对后按需重新配置。",
       tlsClearedWeb: "备份中的面板证书文件无法在本机加载，面板已改用 HTTP。请在设置中填写新的证书路径。",
       tlsClearedSub: "备份中的订阅证书文件无法在本机加载，订阅已改用 HTTP。请在设置中填写新的证书路径。",
       moved: "备份中的设置将面板地址改为 {url}",

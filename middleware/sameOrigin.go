@@ -57,11 +57,20 @@ type Options struct {
 func SameOrigin(opt Options) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch c.Request.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		case http.MethodGet:
+			if c.Param("getAction") != "checkOutbound" && c.Param("getAction") != "logout" {
+				c.Next()
+				return
+			}
+		case http.MethodHead, http.MethodOptions:
 			c.Next()
 			return
 		}
 
+		if c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+			rejectCrossSite(c, "", nil)
+			return
+		}
 		origin := c.GetHeader("Origin")
 		if origin == "" {
 			origin = c.GetHeader("Referer")
@@ -79,7 +88,7 @@ func SameOrigin(opt Options) gin.HandlerFunc {
 		}
 
 		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" {
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || (c.Request.TLS != nil && u.Scheme != "https") {
 			rejectCrossSite(c, origin, nil)
 			return
 		}

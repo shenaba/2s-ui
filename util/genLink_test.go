@@ -345,6 +345,35 @@ func TestMixedLinksAreDistinguishable(t *testing.T) {
 	}
 }
 
+func TestMixedLinksUseOneSharedCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, password string
+	}{
+		{"legacy", `{"socks":{"username":"alice","password":"legacy"},"http":{"username":"alice","password":"other"}}`, "legacy"},
+		{"dedicated", `{"mixed":{"username":"alice","password":"mixed"},"socks":{"username":"alice","password":"legacy"}}`, "mixed"},
+		{"http-only", `{"http":{"username":"alice","password":"old-http"}}`, "old-http"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			links := LinkGenerator(json.RawMessage(tc.config), &model.Inbound{
+				Type: "mixed", Tag: "mixed", Addrs: json.RawMessage("null"),
+				Options: json.RawMessage(`{"listen_port":1080}`),
+			}, "example.com", "")
+			if len(links) != 2 {
+				t.Fatalf("expected two links, got %d", len(links))
+			}
+			for _, link := range links {
+				u, err := url.Parse(link)
+				if err != nil || u.User == nil || u.User.Username() != "alice" {
+					t.Fatal("missing shared credential")
+				}
+				if password, set := u.User.Password(); !set || password != tc.password {
+					t.Fatal("mixed link selected a different credential from its listener")
+				}
+			}
+		})
+	}
+}
+
 func TestShadowsocksLinkUsesSIP002Userinfo(t *testing.T) {
 	links := shadowsocksLink(
 		map[string]map[string]interface{}{

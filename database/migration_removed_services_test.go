@@ -54,7 +54,7 @@ func TestMigrateRemovedServices(t *testing.T) {
 	old := []model.Service{
 		{Id: 2, Type: "ccm", Tag: "legacy", Options: json.RawMessage(`{"users":[{"name":"test","token":"old"}]}`)},
 		{Id: 6, Type: "oom-killer", Options: json.RawMessage(`{"memory_limit":"2048mb"}`)},
-		{Id: 8, Type: "api", Tag: "0", Options: json.RawMessage(`{"listen":"127.0.0.1"}`)},
+		{Id: 8, Type: "api", Tag: "0", Options: json.RawMessage(`{"listen":"127.0.0.1","secret":"preserve"}`)},
 		{Id: 13, Type: "ocm", Tag: "old-ocm"},
 	}
 	path := legacyServicesDB(t, old...)
@@ -165,5 +165,26 @@ func TestRemovedServicesMigrationFailureIsRetryable(t *testing.T) {
 	}
 	if got := serviceRows(t, db); len(got) != 1 || got[0].Tag != "1" {
 		t.Fatalf("failed retry: %+v", got)
+	}
+}
+
+func TestMissingAPISecretBackfilledOnce(t *testing.T) {
+	path := legacyServicesDB(t, model.Service{Type: "api", Tag: "panelAPI", Options: json.RawMessage(`{"listen":"127.0.0.1","secret":""}`)})
+	var saved string
+	for i := 0; i < 2; i++ {
+		if err := CloseDBForTest(); err != nil {
+			t.Fatal(err)
+		}
+		if err := InitDB(path); err != nil {
+			t.Fatal(err)
+		}
+		var options map[string]string
+		if err := json.Unmarshal(serviceRows(t, db)[0].Options, &options); err != nil {
+			t.Fatal(err)
+		}
+		if options["listen"] != "127.0.0.1" || options["secret"] == "" || (i == 1 && options["secret"] != saved) {
+			t.Fatal("secret missing, rotated, or listen changed")
+		}
+		saved = options["secret"]
 	}
 }

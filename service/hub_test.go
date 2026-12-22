@@ -307,8 +307,8 @@ func TestHubServeSubscribeAndDisconnect(t *testing.T) {
 		if err != nil {
 			return
 		}
-		// Zero deadline: the session cap is not what this test covers.
-		HubServe(conn, "test.local", time.Time{})
+		// This test exercises ordinary disconnect rather than session revocation.
+		HubServe(conn, "test.local", context.Background())
 	}))
 	defer srv.Close()
 
@@ -359,6 +359,45 @@ func TestHubServeSubscribeAndDisconnect(t *testing.T) {
 	}
 	if got := clients(); got != 0 {
 		t.Errorf("client still registered %v after disconnect: %d", time.Since(deadline), got)
+	}
+}
+
+func TestHubServeClosesAnEstablishedSocketOnSessionRevocation(t *testing.T) {
+	StartHub()
+	defer StopHub()
+
+	session, revoke := context.WithCancel(context.Background())
+	defer revoke()
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		conn, err := websocket.Accept(w, r, nil)
+		if err == nil {
+			HubServe(conn, "test.local", session)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.CloseNow()
+
+	// A reply ensures the socket has actually been registered before revocation.
+	if err := client.Write(ctx, websocket.MessageText, []byte(`{"op":"subscribe","topic":"status","params":`+testStatusParams+`}`)); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if _, _, err := client.Read(ctx); err != nil {
+		t.Fatalf("read reply: %v", err)
+	}
+	revoke()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("websocket remained open after session revocation")
 	}
 }
 

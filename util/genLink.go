@@ -143,9 +143,10 @@ func LinkGenerator(clientConfig json.RawMessage, i *model.Inbound, hostname stri
 		// Only the mixed case suffixes: a socks-only inbound has nothing to be
 		// told apart from, and renaming its nodes would read as a new node to
 		// every client that already has it.
+		credentials := MixedProxyCredentials(userConfig["mixed"], userConfig["socks"], userConfig["http"])
 		return append(
-			socksLink(userConfig["socks"], Addrs, socksRemarkSuffix),
-			httpLink(userConfig["http"], Addrs, httpRemarkSuffix)...,
+			socksLink(credentials, Addrs, socksRemarkSuffix),
+			httpLink(credentials, Addrs, httpRemarkSuffix)...,
 		)
 	case "shadowsocks":
 		return shadowsocksLink(userConfig, *inbound, Addrs)

@@ -19,25 +19,9 @@ import (
 type UserService struct {
 }
 
-// CredentialFingerprint digests the credentials a session for this username was
-// issued under. Sessions are signed cookies with no server-side state
-// (web.go's cookie.NewStore), so changing the password cannot invalidate the
-// ones already handed out -- an old cookie keeps working until it expires on
-// its own. Stamping this into the session and re-checking it on every request
-// is what turns "change the password" into "log every other session out",
-// including the websocket, whose handshake is the only place it authenticates.
-//
-// An empty result means no session can be vouched for -- a missing or
-// unreadable user row -- and callers must treat it as a rejection rather than
-// as a value to compare against.
-//
-// Read straight from the DB on every call, deliberately. Caching it and
-// invalidating on the write paths looked cheaper but could not be made
-// correct: `sui admin -reset` writes the row from a *separate process*, and
-// ImportDB swaps the whole database file underneath a running panel -- neither
-// can reach an in-process cache, so both would leave sessions alive that the
-// credential change was supposed to retire. One indexed lookup per
-// authenticated request is the price of that being right.
+// CredentialFingerprint reads the current account state. Do not cache this:
+// the separate CLI and database restoration can change it independently of
+// panel requests. A missing or unreadable account returns the empty string.
 func CredentialFingerprint(username string) string {
 	user := &model.User{}
 	err := database.GetDB().Model(model.User{}).
@@ -50,13 +34,14 @@ func CredentialFingerprint(username string) string {
 		return ""
 	}
 
-	// The username is part of the digest because ChangePass can rename the
-	// account, and that should retire the old sessions just as a new password
-	// does. The stored value is a bcrypt hash, so this digests a digest -- it
-	// identifies the credentials without giving a session cookie anything
-	// useful to an attacker who reads one.
+	return UserCredentialFingerprint(user)
+}
+
+// UserCredentialFingerprint identifies the exact account credentials that
+// produced a login. Using the same record avoids a second read after login.
+func UserCredentialFingerprint(user *model.User) string {
 	sum := sha256.Sum256([]byte(user.Username + "\x00" + user.Password))
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *UserService) GetFirstUser() (*model.User, error) {
@@ -194,8 +179,14 @@ func (s *UserService) CheckUser(username string, password string, code string, r
 	// value matches -- covers rows the 1.5.2 migration hasn't touched.
 	if !util.IsHashedPassword(user.Password) {
 		if hashedPass, err := util.HashPassword(password); err == nil {
-			if err := db.Model(model.User{}).Where("id = ?", user.Id).Update("password", hashedPass).Error; err != nil {
-				logger.Warning("unable to upgrade stored password", err)
+			res := db.Model(model.User{}).
+				Where("id = ? AND password = ?", user.Id, user.Password).
+				Update("password", hashedPass)
+			if res.Error != nil {
+				logger.Warning("unable to upgrade stored password", res.Error)
+			} else if res.RowsAffected == 0 {
+				// Do not overwrite a newer password from a concurrent account update.
+				return nil, rejected
 			} else {
 				user.Password = hashedPass
 			}
@@ -260,11 +251,17 @@ func (s *UserService) ChangePass(loginUser string, oldPass string, newUser strin
 	if err != nil {
 		return err
 	}
-	user.Username = newUser
-	user.Password = hashedPass
-	// Saving retires every session issued under the old credentials, this one
-	// included: they carry a fingerprint of the row as it was.
-	return db.Save(user).Error
+	// The password check and hash took place without a database lock.
+	// Never overwrite a newer password or a concurrent 2FA update.
+	result := db.Model(&model.User{}).Where("id = ? AND username = ? AND password = ?", user.Id, loginUser, user.Password).
+		Updates(map[string]any{"username": newUser, "password": hashedPass})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return common.NewError("credentials changed, sign in again")
+	}
+	return nil
 }
 
 // EnableTwoFa stores a secret only after the current password and a code from
@@ -348,6 +345,9 @@ func (s *UserService) LoadTokens() ([]byte, error) {
 	}
 	var result []map[string]interface{}
 	for _, t := range tokens {
+		if t.User == nil || t.User.Username == "" || t.Token == "" {
+			continue
+		}
 		result = append(result, map[string]interface{}{
 			"token":    t.Token,
 			"expiry":   t.Expiry,

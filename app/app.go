@@ -46,6 +46,9 @@ func (a *APP) Init() error {
 	// logged and start-up continues: a data repair that cannot be applied must
 	// not keep the panel from booting.
 	if err := migration.MigrateDbQuietly(); err != nil {
+		if database.PendingImport() {
+			return err
+		}
 		logger.Warning("database migration failed: ", err)
 	}
 
@@ -79,6 +82,7 @@ func (a *APP) Start() error {
 	// early return below nor maintenance mode can leave it retired: a retired
 	// core stays down for the life of the process, the watchdog included
 	// (#251).
+	a.configService.ReloadMaintenance()
 	a.configService.ReclaimCore()
 
 	loc, err := a.SettingService.GetTimeLocation()
@@ -145,6 +149,10 @@ func (a *APP) Start() error {
 	// mentions sing-box.
 	if a.configService.InMaintenance() {
 		logger.Warning("maintenance mode is on: core not started, clients cannot connect")
+	} else if database.PendingImport() {
+		if err := a.configService.StartRestoredCore(); err != nil {
+			return err
+		}
 	} else if err = a.configService.StartCore(); err != nil {
 		logger.Error(err)
 	}
@@ -188,6 +196,13 @@ func (a *APP) syncNginxProxy() {
 	if _, err := acme.SyncVhosts(specs); err != nil {
 		logger.Warning("启动时对账 nginx 反代配置失败(不影响面板运行):", err)
 	}
+}
+
+func (a *APP) StopForRestore() {
+	a.cronJob.Drain()
+	a.Stop()
+	// RetireCore carries the last counters into the retry buffer.
+	service.FlushStats()
 }
 
 func (a *APP) Stop() {

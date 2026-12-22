@@ -271,9 +271,8 @@ const clone = async (id: number) => {
     }
     const newInbound = createInbound(inbound.type, {
       ...inbound,
-      // A copy is a fresh inbound to start from, on even if the original is
-      // parked: the original's state is not what the operator is copying.
-      enable: true,
+      // Keep a copied listener offline until its settings and clients are reviewed.
+      enable: false,
       id: 0,
       tag: freeTag(inbound.type),
       listen_port: newPort,

@@ -1,7 +1,9 @@
 package model
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"strings"
 )
 
 type Service struct {
@@ -87,4 +89,40 @@ func (i Service) MarshalFull() (*map[string]interface{}, error) {
 		}
 	}
 	return &combined, nil
+}
+
+// EnsureAPISecret is shared by startup repair and interactive saves. It
+// never rotates a configured secret or changes an unrelated service.
+func (s *Service) EnsureAPISecret() (bool, error) {
+	if s.Type != "api" {
+		return false, nil
+	}
+	var opts map[string]json.RawMessage
+	if len(s.Options) > 0 {
+		if err := json.Unmarshal(s.Options, &opts); err != nil {
+			return false, err
+		}
+	}
+	if opts == nil {
+		opts = make(map[string]json.RawMessage)
+	}
+	var value string
+	for k, raw := range opts {
+		if strings.EqualFold(k, "secret") {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return false, err
+			}
+			if value != "" {
+				return false, nil
+			}
+			delete(opts, k)
+		}
+	}
+	opts["secret"], _ = json.Marshal(rand.Text())
+	raw, err := json.Marshal(opts)
+	if err != nil {
+		return false, err
+	}
+	s.Options = raw
+	return true, nil
 }

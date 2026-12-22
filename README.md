@@ -31,7 +31,14 @@
 - **Traffic statistics** — per inbound, per client and per outbound, with reset
   controls.
 - **Subscriptions** — `link`, `json` and `clash` formats, usage and expiry
-  reported back to the client app, external links folded in.
+  reported back to the client app, external links folded in. Server-side
+  imports accept up to 2,000 entries per source and require public HTTP(S) by
+  default. To permit a trusted LAN source, list its exact origin in
+  `SUI_EXTERNAL_SUB_LAN_ORIGINS` (comma-separated private IP literals with
+  scheme and explicit port, e.g. `https://192.168.1.8:8443`). LAN sources
+  cannot redirect. Use HTTPS for subscription tokens
+  and URL credentials (HTTP Basic credentials require HTTPS). Entries
+  requiring local files or privileged network options are ignored.
 - **Multi-node cluster** — node health monitoring, users shared across nodes,
   every node's servers merged into one subscription
   ([details](#multi-node-cluster)).

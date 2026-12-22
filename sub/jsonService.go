@@ -289,6 +289,11 @@ func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []
 			}
 		} else { // Other protocols
 			config, _ := configs[protocol].(map[string]interface{})
+			if protocol == "mixed" {
+				socks, _ := configs["socks"].(map[string]interface{})
+				http, _ := configs["http"].(map[string]interface{})
+				config = util.MixedProxyCredentials(config, socks, http)
+			}
 			for key, value := range config {
 				if key == "name" || key == "alterId" {
 					continue

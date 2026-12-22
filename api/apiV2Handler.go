@@ -24,8 +24,9 @@ type APIv2Handler struct {
 	// tokens is read on every apiv2 request (checkToken) and replaced by
 	// ReloadTokens after a token add/delete; the master calls apiv2 constantly,
 	// so guard both against a data race.
-	tokensMu sync.RWMutex
-	tokens   *[]TokenInMemory
+	tokenRefreshMu sync.Mutex // serialises load + publication, not request auth
+	tokensMu       sync.RWMutex
+	tokens         *[]TokenInMemory
 }
 
 func NewAPIv2Handler(g *gin.RouterGroup) *APIv2Handler {
@@ -44,10 +45,17 @@ func (a *APIv2Handler) initRouter(g *gin.RouterGroup) {
 }
 
 func (a *APIv2Handler) postHandler(c *gin.Context) {
-	// Set by checkToken. A second findUsername could disagree with the one
-	// that passed auth (ReloadTokens swap or an expiry tick in between) and
-	// attribute the write to an empty actor.
-	username := c.GetString("username")
+	// FormValue normally blocks only after the initial auth middleware.
+	// Authenticate again after that read, including a streamed DB upload.
+	if err := parsePanelForm(c, 32<<20); err != nil {
+		jsonMsg(c, "", common.NewError("invalid form"))
+		return
+	}
+	username := a.findUsername(c)
+	if username == "" || username != c.GetString("username") {
+		jsonMsg(c, "", common.NewError("invalid token"))
+		return
+	}
 	action := c.Param("postAction")
 
 	switch action {
@@ -162,7 +170,7 @@ func (a *APIv2Handler) findUsername(c *gin.Context) string {
 	// Read-only: expired entries are skipped, not spliced out mid-range (that
 	// skipped the following token); physical removal happens in ReloadTokens.
 	for _, t := range *a.tokens {
-		if t.Expiry > 0 && t.Expiry < now {
+		if t.Expiry != 0 && t.Expiry <= now {
 			continue
 		}
 		// Constant time, so how long the rejection takes does not reveal how
@@ -186,6 +194,12 @@ func (a *APIv2Handler) checkToken(c *gin.Context) {
 }
 
 func (a *APIv2Handler) ReloadTokens() {
+	// Prevent a slower old database snapshot from overwriting a newer one
+	// after concurrent token edits. Auth readers can keep using the last
+	// published snapshot while the new one is loading.
+	a.tokenRefreshMu.Lock()
+	defer a.tokenRefreshMu.Unlock()
+
 	tokens, err := a.ApiService.LoadTokens()
 	if err != nil {
 		logger.Error("unable to load tokens: ", err)
