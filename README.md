@@ -106,28 +106,34 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 ## sing-box subscription groups
 
-The JSON subscription template (Settings → JSON subscription) takes a top-level `outbound_groups`: sing-box `selector` / `urltest` groups added to `?format=json` subscriptions, which `rules` and `final` can route to. Members work as in the Clash template's `proxy-groups`, expanded per subscriber by the panel.
+The JSON subscription template (Settings → JSON subscription) takes a top-level `outbound_groups`: sing-box `selector` / `urltest` groups — as well as custom-tagged `direct` / `block` outbounds — added to `?format=json` subscriptions, which `rules` and `final` can route to. Group members work as in the Clash template's `proxy-groups`, expanded per subscriber by the panel.
 
 <details>
   <summary>Members and an example</summary>
 
 - `all` (any case) is every route of that subscriber. Unlike in the Clash template, no switch is needed: `all` is always expanded;
 - `filter` is a regex, and the routes it matches are added after the members. To pick one route, write `^its tag$`;
-- any other member must be another group or `proxy`, `auto`, `direct` or `block`, and a misspelt one is refused at save. Route tags differ per subscriber, so routes cannot be named as members;
-- a `default` naming a route the subscriber does not have is left out, and `auto` is skipped for a subscriber with no routes.
+- any other member must be another `outbound_groups` entry or `proxy`, `auto`, `direct` or `block`, and a misspelt one is refused at save. Route tags differ per subscriber, so routes cannot be named as members;
+- a `default` naming a route the subscriber does not have is left out, and `auto` is skipped for a subscriber with no routes;
+- `type: "direct"` and `type: "block"` declare custom-tagged direct or block outbounds directly (without wrapping them in a single-member `selector`); they accept standard sing-box options (such as `domain_resolver` on `direct`) and can be referenced by groups, `rules[].outbound` and `final`.
 
 ```json
 {
   "outbound_groups": [
+    { "type": "direct", "tag": "Direct" },
+    { "type": "block", "tag": "AdBlock" },
     { "type": "urltest", "tag": "Auto select", "outbounds": ["all"], "interval": "10m" },
     { "type": "selector", "tag": "Japan", "filter": "Japan|JP" },
-    { "type": "selector", "tag": "Video", "outbounds": ["Auto select", "Japan", "direct"], "default": "Auto select" }
+    { "type": "selector", "tag": "Video", "outbounds": ["Auto select", "Japan", "Direct"], "default": "Auto select" }
   ],
-  "rules": [{ "action": "route", "domain_suffix": ["youtube.com"], "outbound": "Video" }]
+  "rules": [
+    { "action": "route", "domain_suffix": ["youtube.com"], "outbound": "Video" },
+    { "action": "route", "domain_suffix": ["ads.example.com"], "outbound": "AdBlock" }
+  ]
 }
 ```
 
-A group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be group tags; a route named like a group is renamed. A custom group named `block` keeps its name and takes precedence. Otherwise, referencing `block` as a group member, in `rules[].outbound` or in `final` adds a built-in `type: "block"` outbound. A route with the same name is then renamed. The default `proxy` selector does not include the built-in outbound.
+A `selector` or `urltest` group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be entry tags; a route named like an entry is renamed. A custom entry named `block` keeps its name and takes precedence. Otherwise, referencing `block` as a group member, in `rules[].outbound` or in `final` adds a built-in `type: "block"` outbound. A route with the same name is then renamed. The default `proxy` selector does not include the built-in outbound.
 
 </details>
 
