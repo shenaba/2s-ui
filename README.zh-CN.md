@@ -111,6 +111,8 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。自定义分组 `block` 保留原名并优先匹配。没有同名分组时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
 
+在「JSON 订阅」页打开 **禁用默认分组**（`subJsonNoDefGrp`）后，订阅不再自动注入内置的 `proxy` 与 `auto` 出站，只保留自定义 `outbound_groups`（以及 `direct`，以及被引用时的 `block`）。启用该选项后，`proxy` 与 `auto` 不再作为保留标签或内置分组成员；未显式指定 `final` 时，`route.final` 会依次回退到第一个自定义分组、第一个代理节点或 `direct`。
+
 </details>
 
 ## 默认安装信息

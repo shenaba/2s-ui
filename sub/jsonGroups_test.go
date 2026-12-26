@@ -27,13 +27,33 @@ func setSubJsonExt(t *testing.T, template string) {
 // saveSubJsonExt goes through the settings save, checks included.
 func saveSubJsonExt(t *testing.T, template string) error {
 	t.Helper()
-	payload, err := json.Marshal(map[string]string{"subJsonExt": template})
+	return saveSettings(t, map[string]string{"subJsonExt": template})
+}
+
+func saveSettings(t *testing.T, values map[string]string) error {
+	t.Helper()
+	payload, err := json.Marshal(values)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		return (&service.SettingService{}).Save(tx, payload)
 	})
+}
+
+func setSubJsonNoDefGrp(t *testing.T, enabled bool) {
+	t.Helper()
+	db := database.GetDB()
+	if err := db.Where("key = ?", "subJsonNoDefGrp").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	val := "false"
+	if enabled {
+		val = "true"
+	}
+	if err := db.Create(&model.Setting{Key: "subJsonNoDefGrp", Value: val}).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedEmptyClient(t *testing.T, subId string) {
@@ -394,4 +414,322 @@ func TestSubJsonExtUnchangedIsNotChecked(t *testing.T) {
 			}
 		})
 	}
+}
+
+func globalClashRuleOutbound(t *testing.T, route map[string]interface{}) string {
+	t.Helper()
+	rules, _ := route["rules"].([]interface{})
+	for _, entry := range rules {
+		rule, _ := entry.(map[string]interface{})
+		if rule["clash_mode"] == "Global" {
+			out, _ := rule["outbound"].(string)
+			return out
+		}
+	}
+	return ""
+}
+
+// With subJsonNoDefGrp enabled, the built-in proxy/auto outbounds are omitted,
+// direct stays, block is injected only when referenced, and route.final + the
+// default Global clash_mode rule fall back cleanly without naming "proxy".
+func TestJsonNoDefGrpCustomGroups(t *testing.T) {
+	t.Run("custom groups without block or explicit final", func(t *testing.T) {
+		setupSubDB(t)
+		seedMultiAddrClient(t, "multi", `[{"server":"192.0.2.1","server_port":443,"remark":"-jp"},
+			{"server":"192.0.2.2","server_port":443,"remark":"-us"}]`)
+		setSubJsonNoDefGrp(t, true)
+		setSubJsonExt(t, `{
+			"outbound_groups": [
+				{"type":"selector","tag":"Manual","outbounds":["Fast","direct","all"]},
+				{"type":"urltest","tag":"Fast","outbounds":["all"],"interval":"10m"}
+			]
+		}`)
+
+		raw, outbounds, route := subJson(t, "multi")
+		if _, has := outbounds["proxy"]; has {
+			t.Fatalf("proxy must not be emitted when subJsonNoDefGrp is true:\n%s", raw)
+		}
+		if _, has := outbounds["auto"]; has {
+			t.Fatalf("auto must not be emitted when subJsonNoDefGrp is true:\n%s", raw)
+		}
+		if outbounds["direct"].Type != "direct" {
+			t.Fatalf("direct must still be emitted:\n%s", raw)
+		}
+		if _, has := outbounds["block"]; has {
+			t.Fatalf("block must not be emitted when unreferenced:\n%s", raw)
+		}
+		if route["final"] != "Manual" {
+			t.Errorf("route.final = %v, want first custom group %q", route["final"], "Manual")
+		}
+		if got := globalClashRuleOutbound(t, route); got != "Manual" {
+			t.Errorf("default Global rule outbound = %q, want %q", got, "Manual")
+		}
+		buildSingBox(t, raw)
+	})
+
+	t.Run("custom groups referencing block and explicit final", func(t *testing.T) {
+		setupSubDB(t)
+		seedMultiAddrClient(t, "multi", `[{"server":"192.0.2.1","server_port":443,"remark":"-jp"}]`)
+		setSubJsonNoDefGrp(t, true)
+		setSubJsonExt(t, `{
+			"outbound_groups": [
+				{"type":"selector","tag":"Primary","outbounds":["all","direct"]},
+				{"type":"selector","tag":"Ads","outbounds":["block","direct"]}
+			],
+			"rules": [{"action":"route","domain_suffix":["ads.example"],"outbound":"Ads"}],
+			"final": "Primary"
+		}`)
+
+		raw, outbounds, route := subJson(t, "multi")
+		if _, has := outbounds["proxy"]; has {
+			t.Fatalf("proxy must not be emitted:\n%s", raw)
+		}
+		if _, has := outbounds["auto"]; has {
+			t.Fatalf("auto must not be emitted:\n%s", raw)
+		}
+		if outbounds["direct"].Type != "direct" || outbounds["block"].Type != "block" {
+			t.Fatalf("direct and referenced block must be emitted:\n%s", raw)
+		}
+		if route["final"] != "Primary" {
+			t.Errorf("route.final = %v, want %q", route["final"], "Primary")
+		}
+		buildSingBox(t, raw)
+	})
+}
+
+func TestJsonNoDefGrpZeroRoutes(t *testing.T) {
+	t.Run("with custom groups", func(t *testing.T) {
+		setupSubDB(t)
+		seedEmptyClient(t, "empty")
+		setSubJsonNoDefGrp(t, true)
+		setSubJsonExt(t, `{
+			"outbound_groups": [
+				{"type":"selector","tag":"Main","outbounds":["Fast","direct"]},
+				{"type":"urltest","tag":"Fast","outbounds":["all"]}
+			]
+		}`)
+
+		raw, outbounds, route := subJson(t, "empty")
+		if _, has := outbounds["proxy"]; has {
+			t.Fatalf("proxy must not be emitted:\n%s", raw)
+		}
+		if _, has := outbounds["auto"]; has {
+			t.Fatalf("auto must not be emitted:\n%s", raw)
+		}
+		if outbounds["direct"].Type != "direct" {
+			t.Fatalf("direct must be emitted:\n%s", raw)
+		}
+		if got := outbounds["Fast"]; got.Type != "selector" || !reflect.DeepEqual(got.Members, []string{"direct"}) {
+			t.Errorf("empty urltest must degrade to selector over direct, got %+v", got)
+		}
+		if route["final"] != "Main" {
+			t.Errorf("route.final = %v, want %q", route["final"], "Main")
+		}
+		if got := globalClashRuleOutbound(t, route); got != "Main" {
+			t.Errorf("Global rule outbound = %q, want %q", got, "Main")
+		}
+		buildSingBox(t, raw)
+	})
+
+	t.Run("without groups or template", func(t *testing.T) {
+		setupSubDB(t)
+		seedEmptyClient(t, "empty")
+		setSubJsonNoDefGrp(t, true)
+
+		raw, outbounds, route := subJson(t, "empty")
+		if _, has := outbounds["proxy"]; has {
+			t.Fatalf("proxy must not be emitted:\n%s", raw)
+		}
+		if _, has := outbounds["auto"]; has {
+			t.Fatalf("auto must not be emitted:\n%s", raw)
+		}
+		if route["final"] != "direct" {
+			t.Errorf("route.final = %v, want %q", route["final"], "direct")
+		}
+		if got := globalClashRuleOutbound(t, route); got != "direct" {
+			t.Errorf("Global rule outbound = %q, want %q", got, "direct")
+		}
+		buildSingBox(t, raw)
+	})
+}
+
+func TestJsonNoDefGrpNoGroupsFallback(t *testing.T) {
+	for name, tmpl := range map[string]string{
+		"no template":    ``,
+		"empty template": `{}`,
+		"remote ruleset": `{"rule_set":[{"tag":"rs","type":"remote","format":"binary","url":"https://example.com/rs.srs"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupSubDB(t)
+			seedLocalIPv6Client(t, "local", "")
+			setSubJsonNoDefGrp(t, true)
+			if tmpl != "" {
+				setSubJsonExt(t, tmpl)
+			}
+
+			raw, outbounds, route := subJson(t, "local")
+			if _, has := outbounds["proxy"]; has {
+				t.Fatalf("proxy must not be emitted:\n%s", raw)
+			}
+			if _, has := outbounds["auto"]; has {
+				t.Fatalf("auto must not be emitted:\n%s", raw)
+			}
+			if route["final"] != "v6-in" {
+				t.Errorf("route.final = %v, want %q", route["final"], "v6-in")
+			}
+			if got := globalClashRuleOutbound(t, route); got != "v6-in" {
+				t.Errorf("Global rule outbound = %q, want %q", got, "v6-in")
+			}
+			buildSingBox(t, raw)
+		})
+	}
+}
+
+func TestJsonNoDefGrpAllowsProxyAndAutoNames(t *testing.T) {
+	t.Run("custom groups named proxy and auto", func(t *testing.T) {
+		setupSubDB(t)
+		seedMultiAddrClient(t, "multi", `[{"server":"192.0.2.1","server_port":443,"remark":"-jp"}]`)
+		setSubJsonNoDefGrp(t, true)
+		setSubJsonExt(t, `{}`)
+
+		tmpl := `{
+			"outbound_groups": [
+				{"type":"selector","tag":"proxy","outbounds":["auto","direct","all"],"default":"auto"},
+				{"type":"urltest","tag":"auto","outbounds":["all"],"interval":"5m"}
+			]
+		}`
+		if err := saveSubJsonExt(t, tmpl); err != nil {
+			t.Fatalf("custom proxy/auto groups must be accepted when subJsonNoDefGrp is true: %v", err)
+		}
+		raw, outbounds, route := subJson(t, "multi")
+		if got := outbounds["proxy"]; got.Type != "selector" || !reflect.DeepEqual(got.Members, []string{"auto", "direct", "multi-in-jp"}) || got.Default != "auto" {
+			t.Errorf("custom proxy group = %+v", got)
+		}
+		if got := outbounds["auto"]; got.Type != "urltest" || got.Interval != "5m" || !reflect.DeepEqual(got.Members, []string{"multi-in-jp"}) {
+			t.Errorf("custom auto group = %+v", got)
+		}
+		if route["final"] != "proxy" {
+			t.Errorf("route.final = %v, want %q", route["final"], "proxy")
+		}
+		buildSingBox(t, raw)
+	})
+
+	t.Run("routes named proxy and auto are not renamed", func(t *testing.T) {
+		setupSubDB(t)
+		db := database.GetDB()
+		var ids []uint
+		for i, tag := range []string{"proxy", "auto", "direct"} {
+			in := &model.Inbound{
+				Type:    "vless",
+				Tag:     tag,
+				Addrs:   json.RawMessage(`[]`),
+				OutJson: json.RawMessage(`{"type":"vless","tag":"` + tag + `","server":"192.0.2.` + string(rune('1'+i)) + `","server_port":443}`),
+				Options: json.RawMessage(`{}`),
+			}
+			if err := db.Create(in).Error; err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, in.Id)
+		}
+		rawIds, _ := json.Marshal(ids)
+		if err := db.Create(&model.Client{
+			Enable: true, Name: "named", Config: json.RawMessage(clientVlessConfig),
+			Inbounds: rawIds, Links: json.RawMessage(`[]`),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		setSubJsonNoDefGrp(t, true)
+
+		raw, outbounds, route := subJson(t, "named")
+		if outbounds["proxy"].Type != "vless" || outbounds["proxy-2"].Tag != "" {
+			t.Fatalf("route named proxy must not be renamed:\n%s", raw)
+		}
+		if outbounds["auto"].Type != "vless" || outbounds["auto-2"].Tag != "" {
+			t.Fatalf("route named auto must not be renamed:\n%s", raw)
+		}
+		if outbounds["direct"].Type != "direct" || outbounds["direct-2"].Type != "vless" {
+			t.Fatalf("only direct must remain reserved and rename colliding route:\n%s", raw)
+		}
+		if route["final"] != "proxy" {
+			t.Errorf("route.final = %v, want %q", route["final"], "proxy")
+		}
+		buildSingBox(t, raw)
+	})
+}
+
+func TestJsonNoDefGrpSaveChecks(t *testing.T) {
+	t.Run("rejects proxy and auto members when enabled", func(t *testing.T) {
+		setupSubDB(t)
+		setSubJsonNoDefGrp(t, true)
+		setSubJsonExt(t, `{}`)
+
+		for name, tmpl := range map[string]string{
+			"proxy member": `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["proxy","direct"]}]}`,
+			"auto member":  `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["auto","direct"]}]}`,
+			"direct tag":   `{"outbound_groups":[{"type":"selector","tag":"direct","outbounds":["all"]}]}`,
+			"all tag":      `{"outbound_groups":[{"type":"selector","tag":"All","outbounds":["direct"]}]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				err := saveSubJsonExt(t, tmpl)
+				if err == nil {
+					t.Fatal("save should have been refused")
+				}
+				if strings.Contains(name, "member") && strings.Contains(err.Error(), "proxy, auto") {
+					t.Errorf("error should list only valid built-ins (direct, block, all), got: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("toggling subJsonNoDefGrp validates stored template", func(t *testing.T) {
+		setupSubDB(t)
+		setSubJsonNoDefGrp(t, false)
+		setSubJsonExt(t, `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["proxy","direct"]}]}`)
+
+		// Turning on without subJsonExt in payload must still reject stored reference to proxy.
+		if err := saveSettings(t, map[string]string{"subJsonNoDefGrp": "true"}); err == nil {
+			t.Fatal("toggling subJsonNoDefGrp to true must refuse stored template referencing proxy")
+		}
+		// Sending the same unchanged template alongside subJsonNoDefGrp=true must also reject.
+		if err := saveSettings(t, map[string]string{
+			"subJsonNoDefGrp": "true",
+			"subJsonExt":      `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["proxy","direct"]}]}`,
+		}); err == nil {
+			t.Fatal("toggling subJsonNoDefGrp to true with unchanged template referencing proxy must be refused")
+		}
+		// Fixing the template in the same save must succeed.
+		customProxy := `{"outbound_groups":[{"type":"selector","tag":"proxy","outbounds":["all"]},{"type":"selector","tag":"g","outbounds":["proxy","direct"]}]}`
+		if err := saveSettings(t, map[string]string{
+			"subJsonNoDefGrp": "true",
+			"subJsonExt":      customProxy,
+		}); err != nil {
+			t.Fatalf("atomic toggle + custom proxy group should succeed: %v", err)
+		}
+		// Toggling back to false while custom proxy group is stored must be refused.
+		if err := saveSettings(t, map[string]string{"subJsonNoDefGrp": "false"}); err == nil {
+			t.Fatal("toggling subJsonNoDefGrp back to false must refuse stored custom group named proxy")
+		}
+	})
+
+	t.Run("toggling to true on empty template succeeds", func(t *testing.T) {
+		setupSubDB(t)
+		setSubJsonNoDefGrp(t, false)
+		setSubJsonExt(t, ``)
+		if err := saveSettings(t, map[string]string{"subJsonNoDefGrp": "true"}); err != nil {
+			t.Fatalf("empty template must allow toggling subJsonNoDefGrp: %v", err)
+		}
+		enabled, err := (&service.SettingService{}).GetSubJsonNoDefGrp()
+		if err != nil || !enabled {
+			t.Fatalf("GetSubJsonNoDefGrp() = (%v, %v), want (true, nil)", enabled, err)
+		}
+	})
+
+	t.Run("unchanged toggle keeps legacy template unchecked", func(t *testing.T) {
+		setupSubDB(t)
+		setSubJsonNoDefGrp(t, false)
+		setSubJsonExt(t, `{bad`)
+		if err := saveSettings(t, map[string]string{"subJsonNoDefGrp": "false", "subJsonExt": `{bad`}); err != nil {
+			t.Fatalf("unchanged toggle and template must not fail: %v", err)
+		}
+	})
 }

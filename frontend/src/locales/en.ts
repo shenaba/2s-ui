@@ -381,6 +381,7 @@ export default {
     subUriPathBlocked: "Save failed: Subscription URI path does not match Default Path",
     pageSub: "Subscription Page",
     jsonSub: "JSON Subscription",
+    jsonNoDefGrp: "Disable Default Groups",
     toDirect: "Route to Direct",
     toBlock: "Route to Block",
     timestamp: "Timestamp",

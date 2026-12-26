@@ -145,6 +145,10 @@
     <SettingsGroup v-else-if="tab === 'jsonSub'">
       <div style="font-size: 12.5px; color: var(--text-3); padding: 12px 0 14px;">{{ $t('ui.jsonExtDesc') }}</div>
 
+      <div style="display: flex; gap: 26px; padding-bottom: 16px; flex-wrap: wrap;">
+        <SwitchLabel v-model="jsonNoDefGrp" :label="$t('setting.jsonNoDefGrp')" />
+      </div>
+
       <div class="field-grid">
         <ChipSelect v-model="ruleToDirect" :options="geoList" :label="$t('setting.toDirect')" :placeholder="$t('ui.selectHint')" />
         <ChipSelect v-model="ruleToBlock" :options="geoList" :label="$t('setting.toBlock')" :placeholder="$t('ui.selectHint')" />
@@ -519,6 +523,7 @@ const settings = ref({
   subRealityMLKEM: "true",
   subURI: "",
   subJsonExt: "",
+  subJsonNoDefGrp: "false",
   subJsonExcludePkgUrls: "",
   subJsonExcludePkgInterval: "1",
   subClashExt: "",
@@ -1199,6 +1204,11 @@ const proxyBlocked = computed(() => {
  * =================================================================== */
 
 const subJsonExt = ref<any>({})
+
+const jsonNoDefGrp = computed({
+  get: () => { return settings.value.subJsonNoDefGrp == "true" },
+  set: (v: boolean) => { settings.value.subJsonNoDefGrp = v ? "true" : "false" }
+})
 
 const levels = ["trace", "debug", "info", "warn", "error", "fatal", "panic"]
 const dnsTypes = ['udp', 'tcp', 'local', 'tls', 'quic', 'h3']

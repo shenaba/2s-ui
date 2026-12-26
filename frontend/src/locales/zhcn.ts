@@ -379,6 +379,7 @@ export default {
     subUriPathBlocked: "保存失败:订阅 URI 的路径与默认路径不一致",
     pageSub: "订阅页",
     jsonSub: "JSON 订阅",
+    jsonNoDefGrp: "禁用默认分组",
     toDirect: "路由到直连",
     toBlock: "路由到阻止",
     timestamp: "时间戳",

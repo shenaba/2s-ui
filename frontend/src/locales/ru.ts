@@ -380,6 +380,7 @@ export default {
     subUriPathBlocked: "Не сохранено: путь «URI подписки» не совпадает с «Путём по умолчанию»",
     pageSub: "Страница подписки",
     jsonSub: "JSON подписка",
+    jsonNoDefGrp: "Отключить группы по умолчанию",
     toDirect: "Маршрутизация на Direct",
     toBlock: "Маршрутизация на Block",
     timestamp: "Метка времени",

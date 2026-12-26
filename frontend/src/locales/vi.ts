@@ -379,6 +379,7 @@ export default {
     subUriPathBlocked: "Lưu thất bại: đường dẫn «URI đăng ký» không khớp «Đường dẫn mặc định»",
     pageSub: "Trang đăng ký",
     jsonSub: "Đăng ký JSON",
+    jsonNoDefGrp: "Tắt nhóm mặc định",
     toDirect: "Chuyển hướng tới Trực tiếp",
     toBlock: "Chuyển hướng tới Chặn",
     timestamp: "Dấu thời gian",
