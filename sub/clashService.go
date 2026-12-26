@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -568,10 +569,19 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 	}
 	proxies, proxyTags = applyDialerProxies(proxies, proxyTags, dialerVia)
 
-	// Merge proxies and proxy groups if exist
+	// Parse the extension template as a yaml.Node so untouched mappings
+	// (such as dns.nameserver-policy, where Mihomo matches entries in order)
+	// keep their original key order instead of being sorted alphabetically
+	// through a map[string]interface{} round-trip.
+	var doc yaml.Node
 	var output map[string]interface{}
-	if err := yaml.Unmarshal([]byte(basicConfig), &output); err != nil {
+	if err := yaml.Unmarshal([]byte(basicConfig), &doc); err != nil {
 		logger.Warning("sub: the Clash extension config is not valid YAML: ", err)
+	} else if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode {
+		if err := doc.Decode(&output); err != nil {
+			logger.Warning("sub: the Clash extension config is not valid YAML: ", err)
+			output = nil
+		}
 	}
 	if output == nil {
 		// Valid YAML that is not a mapping -- a bare scalar, a list, or a
@@ -583,7 +593,11 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		// dns and rules blocks, and mihomo has nothing to route with without
 		// them. The operator's own config is what is unusable here, not ours.
 		logger.Warning("sub: the Clash extension config is not a YAML mapping, using the defaults")
-		if err := yaml.Unmarshal([]byte(basicClashConfig), &output); err != nil {
+		doc = yaml.Node{}
+		if err := yaml.Unmarshal([]byte(basicClashConfig), &doc); err != nil {
+			return "", err
+		}
+		if err := doc.Decode(&output); err != nil {
 			return "", err
 		}
 	}
@@ -594,15 +608,90 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		output["proxies"] = proxies
 	}
 
+	origRules, hasOrigRules := output["rules"].([]interface{})
+	var origSubRules map[string][]interface{}
+	if subRules, ok := output["sub-rules"].(map[string]interface{}); ok {
+		origSubRules = make(map[string][]interface{}, len(subRules))
+		for name, body := range subRules {
+			if rules, ok := body.([]interface{}); ok {
+				origSubRules[name] = rules
+			}
+		}
+	}
+
 	if err := buildProxyGroups(output, proxyTags, noDefGrp, sprtAll); err != nil {
 		return "", err
 	}
 
-	result, err := yaml.Marshal(output)
+	root := doc.Content[0]
+	if err := setYAMLMappingKey(root, "proxies", output["proxies"]); err != nil {
+		return "", err
+	}
+	if pg, ok := output["proxy-groups"]; ok {
+		if err := setYAMLMappingKey(root, "proxy-groups", pg); err != nil {
+			return "", err
+		}
+	}
+	if hasOrigRules {
+		if newRules, ok := output["rules"].([]interface{}); ok && !reflect.DeepEqual(origRules, newRules) {
+			if err := setYAMLMappingKey(root, "rules", newRules); err != nil {
+				return "", err
+			}
+		}
+	}
+	if subRules, ok := output["sub-rules"].(map[string]interface{}); ok && len(origSubRules) > 0 {
+		subRulesNode := findYAMLMappingValue(root, "sub-rules")
+		for name, orig := range origSubRules {
+			if updated, ok := subRules[name].([]interface{}); ok && !reflect.DeepEqual(orig, updated) {
+				if subRulesNode != nil && subRulesNode.Kind == yaml.MappingNode {
+					if err := setYAMLMappingKey(subRulesNode, name, updated); err != nil {
+						return "", err
+					}
+				} else {
+					if err := setYAMLMappingKey(root, "sub-rules", subRules); err != nil {
+						return "", err
+					}
+					break
+				}
+			}
+		}
+	}
+
+	result, err := yaml.Marshal(&doc)
 	if err != nil {
 		return "", err
 	}
 	return string(result), nil
+}
+
+func findYAMLMappingValue(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Kind == yaml.ScalarNode && mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func setYAMLMappingKey(mapping *yaml.Node, key string, value interface{}) error {
+	var valNode yaml.Node
+	if err := valNode.Encode(value); err != nil {
+		return err
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Kind == yaml.ScalarNode && mapping.Content[i].Value == key {
+			mapping.Content[i+1] = &valNode
+			return nil
+		}
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&valNode,
+	)
+	return nil
 }
 
 // applyDialerProxies gives each proxy in via its dialer-proxy. One whose target
