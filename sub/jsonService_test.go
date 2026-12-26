@@ -1552,3 +1552,167 @@ func TestNodeNaiveUsesStoredClientConfig(t *testing.T) {
 		}
 	}
 }
+
+// Top-level sing-box 1.14 blocks (services, ntp, certificate) in subJsonExt
+// must be forwarded intact into the generated subscription and accepted by the
+// embedded sing-box core.
+func TestGetJsonForwardsServicesNtpAndCertificate(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "sub114", "")
+	setSubJsonExt(t, "")
+
+	template := `{
+		"dns": {
+			"servers": [
+				{"tag": "local", "type": "local"}
+			],
+			"final": "local"
+		},
+		"default_domain_resolver": "local",
+		"http_clients": [
+			{"tag": "proxy-http", "detour": "proxy"}
+		],
+		"ntp": {
+			"enabled": true,
+			"server": "time.apple.com",
+			"server_port": 123,
+			"interval": "30m"
+		},
+		"certificate": {
+			"store": "chrome"
+		},
+		"services": [
+			{
+				"type": "api",
+				"tag": "api-in",
+				"listen": "127.0.0.1",
+				"listen_port": 9090,
+				"secret": "test-secret",
+				"dashboard": {
+					"enabled": true,
+					"path": "dashboard",
+					"http_client": "proxy-http"
+				}
+			}
+		]
+	}`
+	if err := saveSubJsonExt(t, template); err != nil {
+		t.Fatalf("saveSubJsonExt: %v", err)
+	}
+
+	raw, _, err := (&JsonService{}).GetJson("sub114", "json")
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+
+	var cfg map[string]interface{}
+	if err := json.Unmarshal([]byte(*raw), &cfg); err != nil {
+		t.Fatalf("unmarshal generated config: %v", err)
+	}
+
+	services, ok := cfg["services"].([]interface{})
+	if !ok || len(services) != 1 {
+		t.Fatalf("expected 1 forwarded service, got %v", cfg["services"])
+	}
+	apiSvc, _ := services[0].(map[string]interface{})
+	if apiSvc["type"] != "api" || apiSvc["tag"] != "api-in" ||
+		apiSvc["listen"] != "127.0.0.1" || apiSvc["listen_port"] != float64(9090) ||
+		apiSvc["secret"] != "test-secret" {
+		t.Fatalf("api service fields altered: %v", apiSvc)
+	}
+	dashboard, _ := apiSvc["dashboard"].(map[string]interface{})
+	if dashboard["enabled"] != true || dashboard["path"] != "dashboard" || dashboard["http_client"] != "proxy-http" {
+		t.Fatalf("api service dashboard altered: %v", dashboard)
+	}
+
+	ntpCfg, ok := cfg["ntp"].(map[string]interface{})
+	if !ok || ntpCfg["enabled"] != true || ntpCfg["server"] != "time.apple.com" ||
+		ntpCfg["server_port"] != float64(123) || ntpCfg["interval"] != "30m" {
+		t.Fatalf("ntp block altered or missing: %v", cfg["ntp"])
+	}
+
+	certCfg, ok := cfg["certificate"].(map[string]interface{})
+	if !ok || certCfg["store"] != "chrome" {
+		t.Fatalf("certificate block altered or missing: %v", cfg["certificate"])
+	}
+
+	buildSingBox(t, *raw)
+
+	// Omitting dashboard.http_client and http_clients must also forward and build cleanly.
+	templateWithoutHTTPClients := `{
+		"dns": {
+			"servers": [
+				{"tag": "local", "type": "local"}
+			],
+			"final": "local"
+		},
+		"default_domain_resolver": "local",
+		"ntp": {
+			"enabled": true,
+			"server": "time.apple.com"
+		},
+		"certificate": {
+			"store": "chrome"
+		},
+		"services": [
+			{
+				"type": "api",
+				"tag": "api-in",
+				"listen": "127.0.0.1",
+				"listen_port": 9091,
+				"secret": "test-secret",
+				"dashboard": {
+					"enabled": true
+				}
+			}
+		]
+	}`
+	if err := saveSubJsonExt(t, templateWithoutHTTPClients); err != nil {
+		t.Fatalf("saveSubJsonExt (without http_clients): %v", err)
+	}
+	rawNoClient, _, err := (&JsonService{}).GetJson("sub114", "json")
+	if err != nil {
+		t.Fatalf("GetJson (without http_clients): %v", err)
+	}
+	var cfgNoClient map[string]interface{}
+	if err := json.Unmarshal([]byte(*rawNoClient), &cfgNoClient); err != nil {
+		t.Fatalf("unmarshal generated config (without http_clients): %v", err)
+	}
+	if _, hasHTTPClients := cfgNoClient["http_clients"]; hasHTTPClients {
+		t.Fatalf("http_clients should not be injected when template omits it and has no remote rule_set: %v", cfgNoClient["http_clients"])
+	}
+	if _, hasServices := cfgNoClient["services"]; !hasServices {
+		t.Fatalf("services missing when http_clients omitted")
+	}
+	buildSingBox(t, *rawNoClient)
+}
+
+// When subJsonExt omits services, ntp, and certificate, none of those top-level
+// keys may be emitted in the generated JSON.
+func TestGetJsonOmitsUnsetServicesNtpAndCertificate(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "subplain", "")
+
+	for name, template := range map[string]string{
+		"no template":     "",
+		"other keys only": `{"final": "proxy", "rules": [{"action": "sniff"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setSubJsonExt(t, template)
+
+			raw, _, err := (&JsonService{}).GetJson("subplain", "json")
+			if err != nil {
+				t.Fatalf("GetJson: %v", err)
+			}
+			var cfg map[string]interface{}
+			if err := json.Unmarshal([]byte(*raw), &cfg); err != nil {
+				t.Fatalf("unmarshal generated config: %v", err)
+			}
+			for _, key := range []string{"services", "ntp", "certificate"} {
+				if v, exists := cfg[key]; exists {
+					t.Errorf("unexpected top-level key %q emitted: %v", key, v)
+				}
+			}
+		})
+	}
+}
