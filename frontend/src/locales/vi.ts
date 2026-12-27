@@ -725,7 +725,7 @@ export default {
       transportHint: "Mỗi listener chỉ chạy một kiểu truyền tải. Để cung cấp cả hai, hãy thêm một inbound mieru khác trên cùng cổng với kiểu còn lại.",
       trafficPattern: "Mẫu lưu lượng",
       trafficPatternHint: "Không bắt buộc. Chuỗi base64 do công cụ của mieru xuất ra. Nó thay đổi đặc trưng lưu lượng trên đường truyền, nên client phải dùng cùng một chuỗi; panel sẽ thêm nó vào mọi cấu hình client được tạo.",
-      userHint: "Bắt buộc gợi ý người dùng",
+      userHint: "Máy khách phải gửi gợi ý người dùng. Hãy dùng Mieru mới hơn 3.30.1 hoặc Mihomo mới hơn 1.19.23.",
       multiplexing: "Ghép kênh",
       multiplexingDefault: "Mặc định của client",
     },

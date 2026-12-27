@@ -66,7 +66,6 @@ type Inbound struct {
 	listener  *listener.Listener
 	transport string
 	pattern   *mierupb.TrafficPattern
-	hint      bool
 
 	// users is the name set the Mux currently accepts, read on every new
 	// session to close the gap between a removal and a Bind -- see
@@ -117,7 +116,6 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		logger:    logger,
 		transport: transport,
 		pattern:   pattern,
-		hint:      options.UserHintIsMandatory,
 		sessions:  usersession.NewRegistry(),
 	}
 	in.listener = listener.New(listener.Options{
@@ -215,8 +213,7 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		return E.Cause(err, "mieru: traffic pattern")
 	}
 	mux.SetTrafficPattern(pattern).
-		SetServerUsers(serverUsers(h.currentUsers())).
-		SetServerUserHintIsMandatory(h.hint)
+		SetServerUsers(serverUsers(h.currentUsers()))
 
 	// The address only tells the Mux which transport to open; listenerFactory
 	// ignores it and binds what the ListenOptions say.
