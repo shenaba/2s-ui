@@ -187,6 +187,7 @@ export interface AnyTls extends InboundBasics {
 export interface Mieru extends InboundBasics {
   transport?: "TCP" | "UDP"
   traffic_pattern?: string
+  /** @deprecated Mieru 3.41 always requires a user hint. */
   user_hint_is_mandatory?: boolean
 }
 export interface TUIC extends InboundBasics, QuicFields {

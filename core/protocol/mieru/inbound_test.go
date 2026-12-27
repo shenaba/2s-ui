@@ -17,6 +17,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/json/badoption"
 	N "github.com/sagernet/sing/common/network"
 
@@ -350,6 +351,16 @@ func TestMieruUDPRemovesUsers(t *testing.T) {
 	if conn, err := dial(newClient(t, TransportUDP, port, "alice", "alice-pass")); err == nil {
 		conn.Close()
 		t.Fatal("a removed user opened a new UDP session")
+	}
+}
+
+func TestMieruAcceptsLegacyUserHintSetting(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		raw := []byte(`{"listen_port":1234,"user_hint_is_mandatory":` + value + `}`)
+		var options InboundOptions
+		if err := json.UnmarshalContextDisallowUnknownFields(t.Context(), raw, &options); err != nil {
+			t.Errorf("user_hint_is_mandatory=%s: %v", value, err)
+		}
 	}
 }
 

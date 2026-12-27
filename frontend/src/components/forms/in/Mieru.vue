@@ -3,6 +3,7 @@
     <SectionLabel v-if="direction != 'out_json'" style="margin-bottom: 12px;">Mieru</SectionLabel>
     <!-- Inbound -->
     <template v-if="direction == 'in'">
+      <MHint style="margin-bottom: 15px;">{{ $t('types.mieru.userHint') }}</MHint>
       <Field :label="$t('types.mieru.transport')">
         <Select class="mono" v-model="transport">
           <option v-for="t in ['TCP', 'UDP']" :key="t" :value="t">{{ t }}</option>
@@ -13,9 +14,6 @@
         <input class="input mono" v-model="trafficPattern" :placeholder="$t('none')" />
       </Field>
       <MHint>{{ $t('types.mieru.trafficPatternHint') }}</MHint>
-      <div style="margin-bottom: 15px;">
-        <SwitchLabel v-model="userHint" :label="$t('types.mieru.userHint')" />
-      </div>
     </template>
     <!-- client side (out_json) -->
     <template v-else>
@@ -34,7 +32,6 @@ import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
-import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import MHint from '@/components/ui/MHint.vue'
 
 const props = defineProps<{ data: any; direction?: string }>()
@@ -57,11 +54,6 @@ const trafficPattern = computed({
     const trimmed = v.trim()
     props.data.traffic_pattern = trimmed.length > 0 ? trimmed : undefined
   },
-})
-
-const userHint = computed({
-  get: (): boolean => props.data.user_hint_is_mandatory ?? false,
-  set: (v: boolean) => { props.data.user_hint_is_mandatory = v ? true : undefined },
 })
 
 const multiplexing = computed({

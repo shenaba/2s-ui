@@ -725,7 +725,7 @@ export default {
       transportHint: "一個監聽只跑一種傳輸。要同時提供 TCP 和 UDP，就在同一連接埠再加一個使用另一種傳輸的 mieru 入站。",
       trafficPattern: "流量模式",
       trafficPatternHint: "選填。填 mieru 工具匯出的 base64 字串。它會改變流量在線路上的特徵，用戶端必須使用同一個；面板會把它寫進所有產生的用戶端設定。",
-      userHint: "要求用戶端傳送使用者提示",
+      userHint: "用戶端必須傳送使用者提示。請使用高於 3.30.1 的 Mieru 或高於 1.19.23 的 Mihomo。",
       multiplexing: "多工",
       multiplexingDefault: "用戶端預設",
     },

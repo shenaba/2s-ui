@@ -27,9 +27,8 @@ type InboundOptions struct {
 	Users          []User `json:"users,omitempty"`
 	Transport      string `json:"transport,omitempty"`
 	TrafficPattern string `json:"traffic_pattern,omitempty"`
-	// UserHintIsMandatory makes the server refuse a client that does not send
-	// a user hint, which lets it skip trying every user's key in turn. mieru
-	// clients from 3.x send one.
+	// Deprecated: Mieru 3.41 always requires a user hint. Keep the field so
+	// the strict config decoder accepts inbounds saved by older panels.
 	UserHintIsMandatory bool `json:"user_hint_is_mandatory,omitempty"`
 }
 

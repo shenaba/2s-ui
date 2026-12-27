@@ -744,7 +744,7 @@ export default {
       transportHint: "A listener runs one transport. To offer both, add a second mieru inbound on the same port with the other one.",
       trafficPattern: "Traffic pattern",
       trafficPatternHint: "Optional. The base64 string mieru's tooling exports. It changes how the traffic looks on the wire, so clients must use the same one; the panel adds it to every generated client config.",
-      userHint: "Require user hint",
+      userHint: "Clients must send a user hint. Use a version of Mieru newer than 3.30.1 or Mihomo newer than 1.19.23.",
       multiplexing: "Multiplexing",
       multiplexingDefault: "Client default",
     },
