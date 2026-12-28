@@ -34,7 +34,8 @@ export default {
     core: "Sing-Box 錯誤",
     invalidData: "無效數據",
     pickClients: "請至少勾選一個分組或用戶端，或將用戶端設為「無」。",
-    configChanged: "此頁面持有的是舊設定，已重新載入目前設定，請重新修改。",
+    configChanged: "設定已更新，請檢查修改後再儲存。",
+    configConflict: "伺服器上也修改了 {fields}，請選擇這些欄位要保留的版本。",
   },
   ws: {
     down: "連線已中斷",
@@ -139,6 +140,8 @@ export default {
     value: "價值",
   },
   actions: {
+    useServer: "使用伺服器版本",
+    keepDraft: "保留我的修改",
     clearChanges: "清除變更日誌",
     action: "操作",
     add: "添加",

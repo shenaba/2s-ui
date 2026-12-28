@@ -194,7 +194,8 @@ import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import MSwitchRow from '@/components/ui/MSwitchRow.vue'
 import MHint from '@/components/ui/MHint.vue'
-import { rule, actionKeys, routeOptionKeys } from '@/types/rules'
+import { rule, actionKeys } from '@/types/rules'
+import { ruleOptions } from '@/plugins/ruleOptions'
 
 const props = defineProps<{
   open: boolean
@@ -297,15 +298,7 @@ const strategies = [
 const form = ref<any>({ type: 'simple', mode: 'and', rules: [{}], invert: false, action: 'route', outbound: 'direct' })
 const seq = ref(0)
 
-// Other actions can edit the same fields (sniff also uses timeout). Restore
-// hidden options from the original rule only when saving its own action.
-const hiddenKeys: Partial<Record<rule['action'], readonly (keyof rule)[]>> = {
-  route: routeOptionKeys,
-  bypass: ['outbound', ...routeOptionKeys],
-  'route-options': ['network_strategy', 'fallback_delay'],
-  resolve: ['timeout', 'disable_cache', 'disable_optimistic_cache', 'rewrite_ttl', 'client_subnet'],
-}
-let original: Partial<rule> = {}
+let original: Record<string, unknown> = {}
 
 function init() {
   if (props.index !== -1) {
@@ -375,7 +368,7 @@ function kindOf(k: string): string {
 }
 
 function optionsFor(k: string): { title: string; value: string }[] {
-  let items: string[] = []
+  let items: string[]
   switch (k) {
     case 'inbound': items = props.inTags; break
     case 'auth_user': items = props.clients; break
@@ -447,13 +440,9 @@ const rowsFor = (r: any, k: string): number =>
 // ---- save ----
 function saveChanges() {
   let newRule = <any>{
+    ...ruleOptions(original, form.value.action),
     action: form.value.action,
     invert: form.value.invert ? form.value.invert : undefined,
-  }
-  if (original.action && original.action === newRule.action) {
-    for (const key of hiddenKeys[original.action] ?? []) {
-      if (key in original) newRule[key] = original[key]
-    }
   }
 
   // Filter action data

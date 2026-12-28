@@ -34,7 +34,8 @@ export default {
     core: "Sing-Box Error",
     invalidData: "Invalid Data",
     pickClients: "Tick at least one group or client, or set the clients to none.",
-    configChanged: "This page held an older config. The current one has been loaded: make your change again.",
+    configChanged: "The configuration changed. Review your edits before saving again.",
+    configConflict: "These settings also changed on the server. Choose which version to keep for {fields}.",
   },
   // The push socket carries every live number and the config payload; when it is
   // down the UI has nothing to fall back on, so both states must say why.
@@ -141,6 +142,8 @@ export default {
     value: "Value",
   },
   actions: {
+    useServer: "Use server version",
+    keepDraft: "Keep my edits",
     clearChanges: "Clear change history",
     action: "Action",
     add: "Add",

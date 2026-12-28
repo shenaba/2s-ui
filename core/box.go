@@ -107,6 +107,20 @@ func Context(
 	return ctx
 }
 
+// These endpoints allocate a userspace network stack in the constructor.
+// Initialize registers cleanup without entering the network start stages.
+// Use this only for a box that never reached Start.
+func releaseUnstartedEndpoints(ctx context.Context, endpoints *endpointManager, logger log.ContextLogger) {
+	for _, endpoint := range endpoints.Endpoints() {
+		switch endpoint.Type() {
+		case C.TypeWireGuard, C.TypeOpenConnect, C.TypeOpenVPNClient, C.TypeOpenVPNServer:
+			scope := adapter.NewScope(ctx, logger)
+			_ = endpoint.Start(adapter.StartStateInitialize, scope)
+			_ = scope.Close()
+		}
+	}
+}
+
 func NewBox(options Options) (*Box, error) {
 	createdAt := time.Now()
 	ctx := options.Context
@@ -207,6 +221,12 @@ func NewBox(options Options) (*Box, error) {
 	// The four managers the panel changes at runtime are its own, not
 	// sing-box's: see managers.go.
 	endpointManager := newEndpointManager(logFactory.NewLogger("endpoint"), endpointRegistry)
+	built := false
+	defer func() {
+		if !built {
+			releaseUnstartedEndpoints(ctx, endpointManager, logFactory.Logger())
+		}
+	}()
 	inboundManager := newInboundManager(logFactory.NewLogger("inbound"), inboundRegistry, endpointManager)
 	outboundManager := newOutboundManager(logFactory.NewLogger("outbound"), outboundRegistry, endpointManager, routeOptions.Final)
 	// What the route rules name cannot leave this box: the next one would
@@ -289,8 +309,8 @@ func NewBox(options Options) (*Box, error) {
 	// need only the DNS servers above and the router, and either can fail
 	// (a rule-set or evaluate tag a DNS rule names, a missing server). Every
 	// failure here has to come before the endpoints below are built, since a
-	// built wireguard endpoint cannot be freed and the watchdog retries a
-	// failing config every few seconds. Neither looks an outbound up:
+	// user-space network stack is expensive even if immediately closed on
+	// failure. Neither looks an outbound up:
 	// dnsRouter.Initialize builds the rules without starting them, and
 	// preferred_by resolves its outbounds in the rule's Start.
 	err = dnsTransportManager.Initialize(func() (adapter.DNSTransport, error) {
@@ -497,6 +517,7 @@ func NewBox(options Options) (*Box, error) {
 	router.AppendTracker(statsTracker)
 	router.AppendTracker(connTracker)
 
+	built = true
 	return &Box{
 		ctx:                 ctx,
 		network:             networkManager,

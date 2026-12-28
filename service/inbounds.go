@@ -22,6 +22,8 @@ import (
 
 type InboundService struct {
 	ClientService
+	// Set only on a private copy used when checking a proposed configuration.
+	sampleUsers bool
 }
 
 func (s *InboundService) Get(ids string) (*[]map[string]interface{}, error) {
@@ -548,10 +550,16 @@ func (s *InboundService) fetchUsers(db *gorm.DB, inboundType string, condition s
 		// config so this uses the same shared account as subscription exports.
 		column = "clients.config"
 	}
+	limit := ""
+	// One account is enough to construct the listener for a routing check.
+	// Mixed can skip rows without usable credentials, so sample after decoding.
+	if s.sampleUsers && inboundType != "mixed" {
+		limit = " LIMIT 1"
+	}
 	err := db.Raw(
 		fmt.Sprintf(`SELECT %[1]s FROM clients
 		WHERE enable = true AND (expiry <= 0 OR expiry >= ?) AND %[2]s AND %[1]s IS NOT NULL`,
-			column, condition), append([]any{time.Now().Unix()}, args...)...).Scan(&users).Error
+			column, condition)+limit, append([]any{time.Now().Unix()}, args...)...).Scan(&users).Error
 	if err != nil {
 		return nil, err
 	}
@@ -593,6 +601,9 @@ func (s *InboundService) fetchUsers(db *gorm.DB, inboundType string, condition s
 			user = strings.ReplaceAll(user, "xtls-rprx-vision", "")
 		}
 		usersJson = append(usersJson, json.RawMessage(user))
+		if s.sampleUsers {
+			break
+		}
 	}
 	return usersJson, nil
 }

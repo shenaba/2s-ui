@@ -9,6 +9,7 @@
 
   <CertProviderDrawer
     :open="providerDrawer.open"
+    :loading="providerSaving"
     :index="providerDrawer.index"
     :data="providerDrawer.data"
     :tags="providerTags"
@@ -94,6 +95,7 @@
 
 <script lang="ts" setup>
 import { computed, ref } from 'vue'
+import { push } from 'notivue'
 import { useI18n } from 'vue-i18n'
 import Data from '@/store/modules/data'
 import { Inbound } from '@/types/inbounds'
@@ -164,7 +166,7 @@ const confirmDelete = async () => {
   // config can have, so it is what marks the pending delete as a provider's.
   if (del.value.id === -1) {
     deleting.value = true
-    const ok = await removeProvider(pendingProvider.value)
+    const ok = await saveProviders(pendingProvider.value)
     if (ok) del.value.visible = false
     deleting.value = false
     return
@@ -179,22 +181,10 @@ const confirmDelete = async () => {
 // ---------------- certificate providers ----------------
 // They live in the base config, so every change is written back through the
 // config object as a whole, the same way the rules page does it.
-const appConfig = computed((): any => dataStore.config)
-
-// Reading must not write. This page shares the config object with Basics, which
-// compares it against a snapshot to decide whether there is anything to save --
-// seeding the key here would make merely opening the TLS page show unsaved
-// changes over there. The list is created only when something is added to it.
 const providers = computed((): certProvider[] => {
-  const list = appConfig.value.certificate_providers
+  const list = dataStore.config.certificate_providers
   return Array.isArray(list) ? list : []
 })
-
-const providerList = (): certProvider[] => {
-  const config = appConfig.value
-  if (!Array.isArray(config.certificate_providers)) config.certificate_providers = []
-  return config.certificate_providers
-}
 
 const providerTags = computed((): string[] => providers.value.map((p) => p.tag))
 
@@ -218,64 +208,49 @@ const providerRows = (item: any): EntityRow[] => [
 
 const providerSaving = ref(false)
 const providerDrawer = ref({ open: false, index: -1, data: '' })
-const pendingProvider = ref(-1)
-
+const pendingProvider = ref('')
 const openProviderDrawer = (index: number) => {
-  providerDrawer.value.index = index
-  providerDrawer.value.data = index == -1 ? '' : JSON.stringify(providers.value[index])
-  providerDrawer.value.open = true
+  if (providerSaving.value) return
+  providerDrawer.value = { index, open: true, data: index < 0 ? '' : JSON.stringify(providers.value[index]) }
 }
 
-// Every provider edit has to be applied to the config object before it can be
-// saved, since the whole config is what gets sent. So each one snapshots the
-// list first and puts it back when the save fails: the config object is shared
-// with the Basics page, which diffs it against its own snapshot to decide
-// whether there is anything to save, so a change left behind after a failed
-// save would be committed later by an unrelated Save over there. Retrying also
-// has to start from the same list, or a second attempt appends a second copy.
-const snapshotProviders = (): certProvider[] =>
-  <certProvider[]>JSON.parse(JSON.stringify(providerList()))
-
-const saveProviders = async (snapshot: certProvider[]): Promise<boolean> => {
-  providerSaving.value = true
-  const success = await Data().save('config', 'set', appConfig.value)
-  providerSaving.value = false
-
-  if (!success) {
-    const list = providerList()
-    list.splice(0, list.length, ...snapshot)
+// A provider has no row ID. Match the exact item the operator opened even
+// if a push reordered the list. A failed save must never roll a snapshot
+// back into the shared store over a newer server version.
+const saveProviders = async (original: string, data?: certProvider): Promise<boolean> => {
+  if (providerSaving.value || !dataStore.lastLoad) return false
+  const list = [...providers.value]
+  const index = original ? list.findIndex(item => JSON.stringify(item) === original) : -1
+  if (original && index < 0) {
+    push.warning({ message: t('error.configChanged'), duration: 8000 })
+    return false
   }
-  return success
+  if (data) {
+    if (index < 0) list.push(data)
+    else list[index] = data
+  } else if (index >= 0) list.splice(index, 1)
+  else return false
+
+  providerSaving.value = true
+  try {
+    return await dataStore.save('config', 'set', { ...dataStore.config, certificate_providers: list })
+  } finally {
+    providerSaving.value = false
+  }
 }
 
 const saveProvider = async (data: certProvider) => {
-  const snapshot = snapshotProviders()
-  const index = providerDrawer.value.index
-  const list = providerList()
-  if (index == -1) list.push(data)
-  else list[index] = data
-
-  const success = await saveProviders(snapshot)
-  if (success) providerDrawer.value.open = false
+  if (await saveProviders(providerDrawer.value.data, data)) providerDrawer.value.open = false
 }
 
 const cloneProvider = async (index: number) => {
-  const snapshot = snapshotProviders()
-  const copy = <certProvider>JSON.parse(JSON.stringify(providers.value[index]))
+  const copy = { ...providers.value[index] }
   while (providerTags.value.includes(copy.tag)) copy.tag += '-copy'
-  providerList().push(copy)
-  await saveProviders(snapshot)
+  await saveProviders('', copy)
 }
 
 const askDeleteProvider = (index: number) => {
-  pendingProvider.value = index
+  pendingProvider.value = JSON.stringify(providers.value[index])
   del.value = { visible: true, id: -1 }
-}
-
-const removeProvider = async (index: number): Promise<boolean> => {
-  if (index < 0) return false
-  const snapshot = snapshotProviders()
-  providerList().splice(index, 1)
-  return await saveProviders(snapshot)
 }
 </script>

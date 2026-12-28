@@ -34,7 +34,8 @@ export default {
     core: "Lỗi Sing-Box",
     invalidData: "Dữ liệu khỏ hợp lệ",
     pickClients: "Hãy chọn ít nhất một nhóm hoặc khách hàng, hoặc đặt khách hàng thành không có.",
-    configChanged: "Trang này đang giữ cấu hình cũ. Đã tải cấu hình hiện tại, hãy thực hiện lại thay đổi.",
+    configChanged: "Cấu hình đã thay đổi. Hãy kiểm tra lại trước khi lưu.",
+    configConflict: "Máy chủ cũng đã thay đổi {fields}. Hãy chọn phiên bản cần giữ.",
   },
   ws: {
     down: "Mất kết nối",
@@ -139,6 +140,8 @@ export default {
     value: "Giá trị",
   },
   actions: {
+    useServer: "Dùng bản trên máy chủ",
+    keepDraft: "Giữ thay đổi của tôi",
     clearChanges: "Xóa nhật ký thay đổi",
     action: "Hành động",
     add: "Thêm",

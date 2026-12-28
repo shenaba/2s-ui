@@ -34,7 +34,8 @@ export default {
     core: "Sing-Box 错误",
     invalidData: "无效数据",
     pickClients: "请至少勾选一个分组或客户端，或将客户端设为“无”。",
-    configChanged: "此页面持有的是旧配置，已重新载入当前配置，请重新修改。",
+    configChanged: "配置已更新，请检查修改后再保存。",
+    configConflict: "服务器上也修改了 {fields}，请选择这些字段要保留的版本。",
   },
   ws: {
     down: "连接已断开",
@@ -139,6 +140,8 @@ export default {
     value: "值",
   },
   actions: {
+    useServer: "使用服务器版本",
+    keepDraft: "保留我的修改",
     clearChanges: "清空变更日志",
     action: "操作",
     add: "添加",

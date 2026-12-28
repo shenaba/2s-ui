@@ -164,9 +164,7 @@ func (c *Core) StartIf(sbConfig []byte, allowed func() bool) error {
 	if err != nil {
 		return common.NewErrorf("unmarshal sing-box config: %v", err)
 	}
-	// NewBox refuses the same, but only after building every inbound and
-	// endpoint, and a built wireguard endpoint cannot be freed: the watchdog
-	// retrying such a config would leak one per attempt (ruleTargets.go).
+	// Fail before allocating the endpoint network stacks on every retry.
 	// The messages name "route rule #n" or "dns rule #n" themselves, so no
 	// prefix: one naming a router pointed DNS failures at the route settings.
 	if err = checkBuiltRuleActions(opt); err != nil {
@@ -192,6 +190,7 @@ func (c *Core) StartIf(sbConfig []byte, allowed func() bool) error {
 	cause := context.Cause(ctx)
 	c.mu.Unlock()
 	if cause != nil {
+		releaseUnstartedEndpoints(ctx, instance.endpoint, instance.logger)
 		_ = instance.Close()
 		return cause
 	}

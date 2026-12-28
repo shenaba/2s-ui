@@ -33,10 +33,12 @@
       <Btn variant="primary" sm @click="showDnsRuleDrawer(-1)">
         <Ico name="plus" :size="15" /> {{ $t('ui.addDnsRule') }}
       </Btn>
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged" @click="saveConfig">
+      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0" @click="saveConfig">
         <Ico name="check" :size="15" /> {{ $t('actions.save') }}
       </Btn>
     </div>
+
+    <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
 
     <!-- No config arrived: say why instead of leaving a blank page under a
          spinning save button. -->
@@ -123,15 +125,16 @@
             style="display: flex;"
             draggable="true"
             @dragstart="onDragStart(index)"
+            @dragend="onDragEnd"
             @dragover.prevent
             @drop="onDrop(index)"
           >
             <RuleCard
               style="flex: 1;"
               :n="index + 1"
-              :logical="item.type != undefined"
+              :logical="item.type === 'logical'"
               :mode="item.mode"
-              :action="item.action"
+              :action="item.action || 'route'"
               :target-key="$t('dns.server')"
               :target="item.server"
               :rules="matcherCount(item)"
@@ -157,13 +160,13 @@
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
-import { computed, onBeforeMount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import Data from '@/store/modules/data'
 import DnsServerDrawer from '@/layouts/drawers/dns/DnsServerDrawer.vue'
 import DnsRuleDrawer from '@/layouts/drawers/dns/DnsRuleDrawer.vue'
-import { Config } from '@/types/config'
 import { actionDnsRuleKeys, dnsRule } from '@/types/dns'
-import { FindDiff } from '@/plugins/utils'
+import { useConfigDraft } from '@/plugins/useConfigDraft'
+import ConfigConflict from '@/components/ConfigConflict.vue'
 import { useReorder } from '@/plugins/useReorder'
 import { dnsColor } from '@/plugins/colors'
 import Btn from '@/components/ui/Btn.vue'
@@ -177,55 +180,8 @@ import RuleCard from '@/components/ui/RuleCard.vue'
 import CardBtn from '@/components/ui/CardBtn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 
-const oldConfig = ref(<any>{})
-const loading = ref(false)
-const ready = ref(false)
-const failed = ref(false)
-
-const appConfig = computed((): Config => {
-  return <Config>Data().config
-})
-
-const init = () => {
-  // fix old configs
-  if (!appConfig.value.dns) appConfig.value.dns = { servers: [], rules: [] }
-  if (!appConfig.value.dns.servers) appConfig.value.dns.servers = []
-  if (!appConfig.value.dns.rules) appConfig.value.dns.rules = []
-
-  oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  ready.value = true
-  failed.value = false
-  loading.value = false
-}
-
-onBeforeMount(async () => {
-  loading.value = true
-  // Never touch the config without real data: the "fix old configs" writes
-  // below mutate the live object, so on an empty one they would seed a config
-  // that a save then writes over the panel's real one.
-  if (!await Data().waitReady()) {
-    loading.value = false
-    failed.value = true
-    return
-  }
-  init()
-})
-
-// waitReady gives up after 15s, but the socket's reconnect backoff can put a
-// successful attempt past that. Without this the page keeps claiming it cannot
-// load the configuration while the rest of the panel is live again.
-watch(() => Data().lastLoad, (lu) => { if (lu > 0 && failed.value) init() })
-
-const unchanged = computed(() => FindDiff.deepCompare(appConfig.value.dns, oldConfig.value.dns))
-
-const saveConfig = async () => {
-  loading.value = true
-  const success = await Data().save('config', 'set', appConfig.value)
-  if (success) {
-    oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  }
-  loading.value = false
-}
+const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
+  useConfigDraft(Data(), 'dns', () => dnsDrawer.value.open || dnsRuleDrawer.value.open || del.value.open)
 
 const tsTags = computed((): string[] => {
   return Data().endpoints?.filter((e: any) => e.type == 'tailscale').map((e: any) => e.tag)
@@ -336,7 +292,7 @@ const optimisticTimeout = computed({
 
 /* ---------------- dns server / rule drawers ---------------- */
 const matcherCount = (item: any): number =>
-  item.rules ? item.rules.length : Object.keys(item).filter((r) => !actionDnsRuleKeys.includes(r)).length
+  item.rules ? item.rules.length : Object.keys(item).filter((r) => r !== 'type' && !actionDnsRuleKeys.includes(r)).length
 
 const dnsDrawer = ref({ open: false, index: -1, data: '' })
 const showDnsDrawer = (index: number) => {
@@ -374,5 +330,5 @@ const confirmDelete = () => {
 }
 
 /* ---------------- ordering (drag & drop + move buttons) ---------------- */
-const { onDragStart, onDrop, move: moveRule } = useReorder(() => dnsRules.value)
+const { onDragStart, onDragEnd, onDrop, move: moveRule } = useReorder(() => dnsRules.value)
 </script>

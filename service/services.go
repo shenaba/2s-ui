@@ -62,7 +62,7 @@ func (s *ServicesService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 	return servicesJson, nil
 }
 
-func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) error {
+func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) (bool, error) {
 	var err error
 
 	switch act {
@@ -70,51 +70,74 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 		var srv model.Service
 		err = srv.UnmarshalJSON(data)
 		if err != nil {
-			return err
+			return false, err
+		}
+		if act == "new" {
+			// An imported ID must not overwrite a referenced service.
+			srv.Id = 0
 		}
 		if _, err := srv.EnsureAPISecret(); err != nil {
-			return err
+			return false, err
 		}
 		if srv.Type == C.TypeCCM || srv.Type == C.TypeOCM {
-			return common.NewErrorf("%s service was removed in sing-box 1.14.10", strings.ToUpper(srv.Type))
+			return false, common.NewErrorf("%s service was removed in sing-box 1.14.10", strings.ToUpper(srv.Type))
 		}
 
 		if srv.TlsId > 0 {
 			err = tx.Model(model.Tls{}).Where("id = ?", srv.TlsId).Find(&srv.Tls).Error
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 
 		err = tagFree(tx, model.Service{}, "service", srv.Tag, srv.Id)
 		if err != nil {
-			return err
+			return false, err
 		}
 
-		var oldTag string
+		var old model.Service
 		if act == "edit" {
-			err = tx.Model(model.Service{}).Select("tag").Where("id = ?", srv.Id).Find(&oldTag).Error
+			err = tx.Preload("Tls").Where("id = ?", srv.Id).Find(&old).Error
 			if err != nil {
-				return err
+				return false, err
+			}
+		}
+		if act == "edit" && (old.Tag != srv.Tag || old.Type != srv.Type) {
+			if _, err = tagUse(tx, "service", old.Tag, true); err != nil {
+				return false, err
 			}
 		}
 		err = tx.Save(&srv).Error
 		if err != nil {
-			return err
+			return false, err
+		}
+		if act == "edit" && old.Tag == srv.Tag {
+			raw, err := srv.MarshalJSON()
+			if err != nil {
+				return false, err
+			}
+			if box := corePtr.GetInstance(); box != nil && sameConfig(old.MarshalJSON, raw) {
+				if _, ok := box.Service().Get(srv.Tag); ok {
+					return false, nil
+				}
+			}
+			if held, err := checkHeldEdit(tx, "service", srv.Tag); err != nil || held {
+				return held, err
+			}
 		}
 		if corePtr.IsRunning() {
 			configData, err := srv.MarshalJSON()
 			if err != nil {
-				return err
+				return false, err
 			}
 			// See InboundService.Save.
-			if act == "edit" && oldTag != srv.Tag {
-				err = corePtr.RenameService(oldTag, configData)
+			if act == "edit" && old.Tag != srv.Tag {
+				err = corePtr.RenameService(old.Tag, configData)
 			} else {
 				err = corePtr.AddService(configData)
 			}
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 
@@ -122,22 +145,25 @@ func (s *ServicesService) Save(tx *gorm.DB, act string, data json.RawMessage) er
 		var tag string
 		err = json.Unmarshal(data, &tag)
 		if err != nil {
-			return err
+			return false, err
+		}
+		if _, err = tagUse(tx, "service", tag, true); err != nil {
+			return false, err
 		}
 		err = tx.Where("tag = ?", tag).Delete(model.Service{}).Error
 		if err != nil {
-			return err
+			return false, err
 		}
 		if corePtr.IsRunning() {
 			err = corePtr.RemoveService(tag)
 			if err != nil && err != os.ErrInvalid {
-				return err
+				return false, err
 			}
 		}
 	default:
-		return common.NewErrorf("unknown action: %s", act)
+		return false, common.NewErrorf("unknown action: %s", act)
 	}
-	return nil
+	return false, nil
 }
 
 func (s *ServicesService) RestartServices(tx *gorm.DB, ids []uint) error {

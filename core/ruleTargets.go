@@ -2,7 +2,6 @@ package core
 
 import (
 	"slices"
-	"strings"
 
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -20,9 +19,8 @@ import (
 // That matters more here than to sing-box, for three reasons, and each has its
 // answer below:
 //   - Upstream runs both at the end of NewBox, after every inbound and
-//     endpoint has been built, and a wireguard endpoint builds its gVisor
-//     stack in its constructor with no way to free it before Start. A config
-//     failing them, retried by the watchdog, would leak one per attempt. So
+//     endpoint has been built. Avoid creating and tearing down a gVisor
+//     stack on every watchdog retry of a bad configuration.
 //     Core.Start runs checkRuleActions on the parsed config before NewBox
 //     builds anything, and box.go initializes the DNS router -- which can fail
 //     on more than a missing server -- before the endpoints.
@@ -170,11 +168,11 @@ func checkRuleActions(opt option.Options, outbounds []string, endpoints []string
 	if len(problems) == 0 {
 		return nil
 	}
-	messages := make([]string, len(problems))
+	messages := make(ReferenceErrors, len(problems))
 	for i, it := range problems {
-		messages[i] = it.message
+		messages[i] = E.New(it.message)
 	}
-	return E.New(strings.Join(messages, "; "))
+	return messages
 }
 
 // checkBuiltRuleActions runs checkRuleActions on a whole config, before NewBox

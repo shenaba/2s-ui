@@ -1,5 +1,3 @@
-import { ref } from 'vue'
-
 // Drag-and-drop plus move-up/down for the rule lists on Rules and Dns.
 //
 // Takes a getter and only ever splices. Both callers pass a readonly computed
@@ -9,18 +7,18 @@ import { ref } from 'vue'
 // Ref<any[]> parameter would accept those computeds at compile time and hide
 // exactly that, which is why this is a getter.
 export function useReorder(list: () => any[]) {
-  const draggedItemIndex = ref<number | null>(null)
+  let drag: { rows: any[], index: number } | undefined
 
-  const onDragStart = (index: number) => { draggedItemIndex.value = index }
+  const onDragStart = (index: number) => { drag = { rows: list(), index } }
+  const onDragEnd = () => { drag = undefined }
 
   const onDrop = (index: number) => {
-    if (draggedItemIndex.value !== null) {
-      const arr = list()
-      const draggedItem = arr[draggedItemIndex.value]
-      arr.splice(draggedItemIndex.value, 1)
-      arr.splice(index, 0, draggedItem)
-      draggedItemIndex.value = null
-    }
+    // A server push can replace the list between dragstart and drop.
+    const from = drag
+    onDragEnd()
+    if (!from || from.rows !== list()) return
+    const [item] = from.rows.splice(from.index, 1)
+    from.rows.splice(index, 0, item)
   }
 
   const move = (index: number, dir: number) => {
@@ -32,5 +30,5 @@ export function useReorder(list: () => any[]) {
     arr.splice(to, 0, item)
   }
 
-  return { onDragStart, onDrop, move }
+  return { onDragStart, onDragEnd, onDrop, move }
 }

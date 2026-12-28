@@ -73,6 +73,10 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		if err != nil {
 			return false, err
 		}
+		if act == "new" {
+			// An imported ID must not overwrite a referenced endpoint.
+			endpoint.Id = 0
+		}
 		if endpoint.TlsId > 0 {
 			err = tx.Model(model.Tls{}).Where("id = ?", endpoint.TlsId).Find(&endpoint.Tls).Error
 			if err != nil {
@@ -141,6 +145,17 @@ func (s *EndpointService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		err = tx.Save(&endpoint).Error
 		if err != nil {
 			return false, err
+		}
+		if act == "edit" && old.Tag == endpoint.Tag {
+			raw, err := endpoint.MarshalJSON()
+			if err != nil {
+				return false, err
+			}
+			if !sameConfig(old.MarshalJSON, raw) {
+				if held, err := checkHeldEdit(tx, "endpoint", old.Tag); err != nil || held {
+					return held, err
+				}
+			}
 		}
 		if corePtr.IsRunning() {
 			configData, err := endpoint.MarshalJSON()

@@ -58,10 +58,12 @@
           </button>
         </template>
       </Pop>
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged" @click="saveConfig">
+      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0" @click="saveConfig">
         <Ico name="check" :size="15" /> {{ $t('actions.save') }}
       </Btn>
     </div>
+
+    <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
 
     <!-- No config arrived: say why instead of leaving a blank page under a
          spinning save button. -->
@@ -133,15 +135,16 @@
             style="display: flex;"
             draggable="true"
             @dragstart="onDragStart(index)"
+            @dragend="onDragEnd"
             @dragover.prevent
             @drop="onDrop(index)"
           >
             <RuleCard
               style="flex: 1;"
               :n="index + 1"
-              :logical="item.type != undefined"
+              :logical="item.type === 'logical'"
               :mode="item.mode"
-              :action="item.action"
+              :action="item.action || 'route'"
               :target-key="$t('objects.outbound')"
               :target="item.outbound"
               :rules="matcherCount(item)"
@@ -167,14 +170,14 @@
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
-import { computed, onBeforeMount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import Data from '@/store/modules/data'
 import RuleDrawer from '@/layouts/drawers/route/RuleDrawer.vue'
 import RulesetDrawer from '@/layouts/drawers/route/RulesetDrawer.vue'
 import RuleImportModal from '@/layouts/drawers/route/RuleImportModal.vue'
-import { Config } from '@/types/config'
 import { actionKeys, ruleset } from '@/types/rules'
-import { FindDiff } from '@/plugins/utils'
+import { useConfigDraft } from '@/plugins/useConfigDraft'
+import ConfigConflict from '@/components/ConfigConflict.vue'
 import { useReorder } from '@/plugins/useReorder'
 import { downloadVia } from '@/plugins/httpClient'
 import { useI18n } from 'vue-i18n'
@@ -190,66 +193,14 @@ import RuleCard from '@/components/ui/RuleCard.vue'
 import CardBtn from '@/components/ui/CardBtn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 
-const oldConfig = ref({})
-const loading = ref(false)
-const ready = ref(false)
-const failed = ref(false)
-
-const appConfig = computed((): Config => {
-  return <Config>Data().config
-})
-
-const init = () => {
-  oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  ready.value = true
-  failed.value = false
-  loading.value = false
-}
-
-onBeforeMount(async () => {
-  loading.value = true
-  // Never render the form without real data: it edits the live config object,
-  // so an empty one would let a save wipe the panel's whole configuration.
-  if (!await Data().waitReady()) {
-    loading.value = false
-    failed.value = true
-    return
-  }
-  init()
-})
-
-// waitReady gives up after 15s, but the socket's reconnect backoff can put a
-// successful attempt past that. Without this the page keeps claiming it cannot
-// load the configuration while the rest of the panel is live again.
-watch(() => Data().lastLoad, (lu) => { if (lu > 0 && failed.value) init() })
-
-const unchanged = computed(() => FindDiff.deepCompare(appConfig.value, oldConfig.value))
-
-const saveConfig = async () => {
-  loading.value = true
-  const success = await Data().save('config', 'set', appConfig.value)
-  if (success) {
-    oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  }
-  loading.value = false
-}
+const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
+  useConfigDraft(Data(), 'route', () => ruleDrawer.value.open || rulesetDrawer.value.open || del.value.open || importModal.value.open)
 
 const clients = computed((): string[] => Data().clients.map((c: any) => c.name))
 const route = computed((): any => appConfig.value.route ?? {})
 
-const rules = computed((): any[] => {
-  const data = route.value
-  if (!data) return []
-  if (!('rules' in data) || !Array.isArray(data.rules)) data.rules = []
-  return data.rules
-})
-
-const rulesets = computed((): any[] => {
-  const data = route.value
-  if (!data) return []
-  if (!('rule_set' in data) || !Array.isArray(data.rule_set)) data.rule_set = []
-  return data.rule_set
-})
+const rules = computed((): any[] => route.value.rules ?? [])
+const rulesets = computed((): any[] => route.value.rule_set ?? [])
 
 const rulesetTags = computed((): string[] => rulesets.value.map((rs: any) => rs.tag))
 
@@ -334,7 +285,7 @@ const autoDetect = computed({
 
 /* ---------------- rule / ruleset drawers ---------------- */
 const matcherCount = (item: any): number =>
-  item.rules ? item.rules.length : Object.keys(item).filter((r) => !actionKeys.includes(r)).length
+  item.rules ? item.rules.length : Object.keys(item).filter((r) => r !== 'type' && !actionKeys.includes(r)).length
 
 const ruleDrawer = ref({ open: false, index: -1, data: '' })
 const showRuleDrawer = (index: number) => {
@@ -372,7 +323,7 @@ const confirmDelete = () => {
 }
 
 /* ---------------- ordering (drag & drop + move buttons) ---------------- */
-const { onDragStart, onDrop, move: moveRule } = useReorder(() => rules.value)
+const { onDragStart, onDragEnd, onDrop, move: moveRule } = useReorder(() => rules.value)
 
 /* ---------------- import (rules JSON / rulesets URL list) ---------------- */
 const importModal = ref<{ open: boolean; mode: 'rules' | 'rulesets' }>({ open: false, mode: 'rules' })

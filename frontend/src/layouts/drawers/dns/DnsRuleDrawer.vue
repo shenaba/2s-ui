@@ -63,13 +63,8 @@
         <!-- Deprecated in sing-box 1.14 and removed in 1.16, and it stops the
              core outright once any rule sets ip_version or query_type. Shown
              only for a rule that already carries one, so it can be cleared
-             without offering it to a rule that does not.
-             sing-box reads a strategy on route-options too, but saveChanges
-             rebuilds the rule per action and that branch does not carry one, so
-             this stays on route: the select would otherwise take a value the
-             save throws away. Clearing an imported route-options strategy needs
-             no control -- saving the rule at all drops it. -->
-        <Field v-if="form.action === 'route' && hadStrategy" :label="$t('rule.strategy')" :hint="$t('dns.rule.legacyStrategy')">
+             without offering it to a rule that does not. -->
+        <Field v-if="form.action === original.action && hadStrategy" :label="$t('rule.strategy')" :hint="$t('dns.rule.legacyStrategy')">
           <Select v-model="routeStrategy">
             <option value="">{{ $t('ui.none') }}</option>
             <option v-for="s in strategies" :key="s.value" :value="s.value">{{ s.title }}</option>
@@ -213,6 +208,7 @@ import SectionLabel from '@/components/ui/SectionLabel.vue'
 import MSwitchRow from '@/components/ui/MSwitchRow.vue'
 import MHint from '@/components/ui/MHint.vue'
 import { dnsRule, actionDnsRuleKeys } from '@/types/dns'
+import { ruleOptions } from '@/plugins/ruleOptions'
 
 const props = defineProps<{
   open: boolean
@@ -294,14 +290,18 @@ const predefinedRcode = [
 const form = ref<any>({ type: 'simple', mode: 'and', rules: [{}], invert: false, action: 'route', server: 'local' })
 const seq = ref(0)
 
+let original: Record<string, unknown> = {}
+
 function init() {
   if (props.index !== -1) {
     const newData = JSON.parse(props.data)
-    if (newData.type) {
+    newData.action ||= 'route'
+    if (newData.type === 'logical') {
       form.value = newData
     } else {
       const f: any = { type: 'simple', mode: 'and', rules: <dnsRule[]>[{}] }
       Object.keys(newData).forEach((key) => {
+        if (key === 'type') return
         if (actionDnsRuleKeys.includes(key)) {
           f[key] = newData[key]
         } else {
@@ -320,6 +320,7 @@ function init() {
       server: props.serverTags[0] ?? 'local',
     }
   }
+  original = isNew.value ? {} : { ...form.value }
   hadStrategy.value = !!form.value.strategy
   seq.value++
 }
@@ -429,7 +430,7 @@ function kindOf(k: string): string {
 }
 
 function optionsFor(k: string): { title: string; value: string }[] {
-  let items: string[] = []
+  let items: string[]
   switch (k) {
     case 'inbound': items = props.inTags; break
     case 'auth_user': items = props.clients; break
@@ -492,6 +493,7 @@ const rowsFor = (r: any, k: string): number =>
 // ---- save (identical payload shaping to the legacy modal) ----
 function saveChanges() {
   let newRule = <any>{
+    ...ruleOptions(original, form.value.action),
     action: form.value.action,
     invert: form.value.invert ? form.value.invert : undefined,
     race: form.value.race ? true : undefined,
@@ -499,9 +501,12 @@ function saveChanges() {
 
   // The options every query-issuing action shares.
   const queryOptions = () => {
+    if (form.value.action === original.action && hadStrategy.value) {
+      newRule.strategy = form.value.strategy || undefined
+    }
     newRule.disable_cache = form.value.disable_cache ? true : undefined
     newRule.disable_optimistic_cache = form.value.disable_optimistic_cache ? true : undefined
-    newRule.rewrite_ttl = form.value.rewrite_ttl > 0 ? form.value.rewrite_ttl : undefined
+    newRule.rewrite_ttl = form.value.rewrite_ttl === 0 || form.value.rewrite_ttl > 0 ? form.value.rewrite_ttl : undefined
     newRule.timeout = form.value.timeout?.length > 0 ? form.value.timeout : undefined
     newRule.remove_client_subnet = form.value.remove_client_subnet ? true : undefined
     newRule.client_subnet =
@@ -512,7 +517,6 @@ function saveChanges() {
   switch (newRule.action) {
     case 'route':
       newRule.server = form.value.server
-      newRule.strategy = form.value.strategy?.length > 0 ? form.value.strategy : undefined
       newRule.speculative = form.value.speculative ? true : undefined
       queryOptions()
       break
@@ -533,14 +537,17 @@ function saveChanges() {
       newRule.method = form.value.method?.length > 0 ? form.value.method : undefined
       newRule.no_drop = form.value.no_drop ? true : undefined
       break
-    case 'predefined':
+    case 'predefined': {
       newRule.rcode = form.value.rcode?.length > 0 ? form.value.rcode : undefined
-      if (form.value.rcode === 'NOERROR') {
-        newRule.answer = form.value.answer
-        newRule.ns = form.value.ns
-        newRule.extra = form.value.extra
+      // Records of other response codes are hidden. Preserve them while
+      // editing that response, and discard them if its code changes.
+      const keepRecords = form.value.rcode === 'NOERROR' ||
+        (original.action === 'predefined' && form.value.rcode === original.rcode)
+      for (const key of ['answer', 'ns', 'extra']) {
+        newRule[key] = keepRecords ? form.value[key] : undefined
       }
       break
+    }
   }
 
   // Add rules

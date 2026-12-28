@@ -1,6 +1,7 @@
 <template>
   <MDrawer
     :open="open"
+    :loading="loading"
     icon="tls"
     color="var(--amber)"
     :title="isNew ? $t('ui.certProviderNew') : form.tag"
@@ -10,24 +11,26 @@
     @close="$emit('close')"
     @save="saveChanges"
   >
-    <div class="grid2">
-      <Field :label="$t('type')">
-        <Select v-model="providerType">
-          <option v-for="t in types" :key="t.value" :value="t.value">{{ t.title }}</option>
-        </Select>
-      </Field>
-      <!-- The tag is how a TLS config points at this provider, so it has to be
-           set and unique; a dangling reference stops the core from starting. -->
-      <Field :label="$t('objects.tag')" :hint="tagError">
-        <input class="input mono" v-model="form.tag" />
+    <div :inert="loading">
+      <div class="grid2">
+        <Field :label="$t('type')">
+          <Select v-model="providerType">
+            <option v-for="t in types" :key="t.value" :value="t.value">{{ t.title }}</option>
+          </Select>
+        </Field>
+        <!-- The tag is how a TLS config points at this provider, so it has to be
+             set and unique; a dangling reference stops the core from starting. -->
+        <Field :label="$t('objects.tag')" :hint="tagError">
+          <input class="input mono" v-model="form.tag" />
+        </Field>
+      </div>
+
+      <Acme v-if="form.type === 'acme'" :data="form" />
+      <OriginCa v-else-if="form.type === 'cloudflare-origin-ca'" :data="form" />
+      <Field v-else :label="$t('tls.provider.endpoint')" :hint="$t('tls.provider.endpointHint')">
+        <input class="input mono" v-model="tailscaleEndpoint" />
       </Field>
     </div>
-
-    <Acme v-if="form.type === 'acme'" :data="form" />
-    <OriginCa v-else-if="form.type === 'cloudflare-origin-ca'" :data="form" />
-    <Field v-else :label="$t('tls.provider.endpoint')" :hint="$t('tls.provider.endpointHint')">
-      <input class="input mono" v-model="tailscaleEndpoint" />
-    </Field>
   </MDrawer>
 </template>
 
@@ -45,6 +48,7 @@ import { certProvider, CertProviderType, createCertProvider } from '@/types/tls'
 
 const props = defineProps<{
   open: boolean
+  loading: boolean
   index: number
   data: string
   tags: string[]
@@ -94,10 +98,9 @@ const tailscaleEndpoint = computed({
 const tagError = computed((): string => {
   const tag = form.value.tag?.trim() ?? ''
   if (tag.length === 0) return i18n.global.t('error.invalidData') + ': ' + i18n.global.t('objects.tag')
-  const taken = props.index === -1
-    ? props.tags
-    : props.tags.filter((_, i) => i !== props.index)
-  if (taken.includes(tag)) return i18n.global.t('error.dplData') + ': ' + i18n.global.t('objects.tag')
+  // A concurrent update may have moved this provider to another index.
+  const original = isNew.value ? undefined : JSON.parse(props.data).tag
+  if (tag !== original && props.tags.includes(tag)) return i18n.global.t('error.dplData') + ': ' + i18n.global.t('objects.tag')
   return ''
 })
 

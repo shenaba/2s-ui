@@ -134,6 +134,17 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		if err != nil {
 			return false, err
 		}
+		if act == "edit" && old.Tag == outbound.Tag {
+			raw, err := outbound.MarshalJSON()
+			if err != nil {
+				return false, err
+			}
+			if !sameConfig(old.MarshalJSON, raw) {
+				if held, err := checkHeldEdit(tx, "outbound", old.Tag); err != nil || held {
+					return held, err
+				}
+			}
+		}
 		if corePtr.IsRunning() {
 			configData, err := outbound.MarshalJSON()
 			if err != nil {

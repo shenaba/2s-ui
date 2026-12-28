@@ -28,23 +28,6 @@ func ConfigStamp(config string) string {
 // the stored one.
 var ErrConfigChanged = errors.New("the config was changed since this page loaded it: reload the page and make the change again")
 
-// checkConfigBase returns ErrConfigChanged unless base stamps the config
-// stored in tx. An empty base skips the check, for callers that predate it
-// (apiv2 scripts, the Telegram bot, an older SPA).
-func (s *SettingService) checkConfigBase(tx *gorm.DB, base string) error {
-	if base == "" {
-		return nil
-	}
-	current, err := readBaseConfig(tx)
-	if err != nil {
-		return err
-	}
-	if ConfigStamp(current) != base {
-		return ErrConfigChanged
-	}
-	return nil
-}
-
 // readBaseConfig is shared by the page load and the transactional stale-page
 // check. Missing config rows use the same installation profile in both paths.
 func readBaseConfig(db *gorm.DB) (string, error) {

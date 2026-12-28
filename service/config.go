@@ -185,15 +185,9 @@ func (s *ConfigService) validateBaseConfig(data json.RawMessage) error {
 	return nil
 }
 
-// checkBaseRuleActions is the one check of a base config that needs the
-// tables: since sing-box 1.14.6 a rule naming an outbound or DNS server the
-// core lacks fails the whole restart, where it used to fail only what it
-// matched. Save runs it inside its transaction, unlike validateBaseConfig: the
-// database takes the write lock at BEGIN (_txlock=immediate), so reading the
-// tags there is what keeps a concurrent delete of an outbound -- which reads
-// the stored rules inside its own transaction (refuseRuleNamedTag) -- from
-// passing its check against this save's old rules while this one passes
-// against its old tags.
+// Check rule targets independently of the complete build. An unreadable
+// protocol row can stop that build before it gets to the rules. Read the
+// tags in the transaction so a concurrent rename cannot invalidate them.
 func checkBaseRuleActions(tx *gorm.DB, data json.RawMessage) error {
 	rawConfig, err := baseForCore(data)
 	if err != nil {
@@ -206,8 +200,18 @@ func checkBaseRuleActions(tx *gorm.DB, data json.RawMessage) error {
 	if err = tx.Model(model.Endpoint{}).Pluck("tag", &endpointTags).Error; err != nil {
 		return err
 	}
-	if err = corePtr.CheckRuleActions(rawConfig, outboundTags, endpointTags); err != nil {
-		return common.NewErrorf("invalid config: %v", err)
+	if fault := corePtr.CheckRuleActions(rawConfig, outboundTags, endpointTags); fault != nil {
+		before, err := readBaseConfig(tx)
+		if err != nil {
+			return err
+		}
+		previous, err := baseForCore([]byte(before))
+		if err == nil {
+			fault = core.NewConfigError(corePtr.CheckRuleActions(previous, outboundTags, endpointTags), fault)
+		}
+		if fault != nil {
+			return common.NewErrorf("invalid config: %v", fault)
+		}
 	}
 	return nil
 }
@@ -233,6 +237,9 @@ func baseForCore(data []byte) ([]byte, error) {
 // the transaction's own view. A stored base the core cannot read is left to
 // the start to report rather than blocking every delete.
 func refuseRuleNamedTag(tx *gorm.DB, kind string, tag string) error {
+	if _, err := tagUse(tx, kind, tag, true); err != nil {
+		return err
+	}
 	var stored []string
 	if err := tx.Model(model.Setting{}).Where("key = ?", "config").Pluck("value", &stored).Error; err != nil {
 		return err
@@ -666,7 +673,7 @@ type SaveResult struct {
 
 // Save applies one object's change. configBase is the ConfigStamp of the base
 // config the caller's page was loaded with: a config save from a page that went
-// stale is refused (see checkConfigBase). Empty skips that check.
+// stale is refused (see prepareConfig). Empty skips that check.
 func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (result *SaveResult, err error) {
 	var savedIds []uint
 	// Set for every successful config save, even if the audit log is off.
@@ -682,6 +689,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	var afterCommit func()
 	// A batch can fail after a previous listener has already changed.
 	var partialApply bool
+	var checked *configCheck
 
 	// Judged before the transaction: neither needs it, and the write lock BEGIN
 	// takes would hold the stats flush and every other save behind them.
@@ -690,6 +698,10 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			return nil, err
 		}
 		if err = s.validateBaseConfig(data); err != nil {
+			return nil, err
+		}
+		checked, err = prepareConfig(data, configBase)
+		if err != nil {
 			return nil, err
 		}
 		interruptCoreStart()
@@ -827,13 +839,13 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 	case "outbounds":
 		restartCore, err = s.OutboundService.Save(tx, act, data)
 	case "services":
-		err = s.ServicesService.Save(tx, act, data)
+		restartCore, err = s.ServicesService.Save(tx, act, data)
 	case "endpoints":
 		restartCore, err = s.EndpointService.Save(tx, act, data)
 	case "config":
 		// Inside the transaction, which is what makes it a compare-and-set:
 		// _txlock=immediate holds every other writer until this one commits.
-		err = s.SettingService.checkConfigBase(tx, configBase)
+		err = checked.confirm(tx, data)
 		if err != nil {
 			return nil, err
 		}

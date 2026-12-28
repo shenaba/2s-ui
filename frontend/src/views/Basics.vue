@@ -2,10 +2,12 @@
   <div class="page-stack fade-up" style="gap: 14px; max-width: 880px;">
     <!-- toolbar -->
     <div v-if="!failed" class="toolbar" style="justify-content: center;">
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged" @click="saveConfig">
+      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0" @click="saveConfig">
         <Ico name="check" :size="15" /> {{ $t('actions.save') }}
       </Btn>
     </div>
+
+    <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
 
     <!-- No config arrived: say why instead of leaving a blank page under a
          spinning save button. -->
@@ -248,10 +250,11 @@
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
-import { computed, onBeforeMount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import Data from '@/store/modules/data'
-import { Config, Ntp } from '@/types/config'
-import { FindDiff } from '@/plugins/utils'
+import { Ntp } from '@/types/config'
+import { useConfigDraft } from '@/plugins/useConfigDraft'
+import ConfigConflict from '@/components/ConfigConflict.vue'
 import { textField } from '@/plugins/formField'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
@@ -266,20 +269,14 @@ import CardBtn from '@/components/ui/CardBtn.vue'
 import HttpClientDrawer from '@/layouts/drawers/basics/HttpClientDrawer.vue'
 import { HttpClient } from '@/types/httpClient'
 
-const oldConfig = ref({})
-const loading = ref(false)
-const ready = ref(false)
-const failed = ref(false)
-
-const appConfig = computed((): Config => {
-  return <Config>Data().config
-})
+const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
+  useConfigDraft(Data(), 'basics', () => httpClientDrawer.value.open)
 
 // ---------------- HTTP clients ----------------
 // They live at the top level of the config, beside log and dns, and are saved
 // with the rest of this page rather than on their own.
 // Reading must not write: this computed is evaluated during render, after
-// init() has snapshotted oldConfig, so seeding the key here would leave the two
+// the draft has been initialized, so seeding the key here would leave the two
 // differing by one key and light up the Save button on a page nobody edited.
 // The list is created only when something is actually added to it.
 const httpClients = computed((): HttpClient[] => {
@@ -314,46 +311,6 @@ const saveHttpClient = (data: HttpClient) => {
 }
 
 const delHttpClient = (index: number) => { httpClientList().splice(index, 1) }
-
-const init = () => {
-  oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  ready.value = true
-  failed.value = false
-  loading.value = false
-}
-
-onBeforeMount(async () => {
-  loading.value = true
-  // Never render the form without real data: it edits the live config object,
-  // so an empty one would let a save wipe the panel's whole configuration.
-  // Show the offline notice instead — a bare spinner reads as "still loading"
-  // forever, and the usual cause (a proxy not forwarding Upgrade) is something
-  // only the operator can fix.
-  if (!await Data().waitReady()) {
-    loading.value = false
-    failed.value = true
-    return
-  }
-  init()
-})
-
-// waitReady gives up after 15s, but the socket's reconnect backoff can put a
-// successful attempt past that. Without this the page keeps claiming it cannot
-// load the configuration while the rest of the panel is live again.
-watch(() => Data().lastLoad, (lu) => { if (lu > 0 && failed.value) init() })
-
-const unchanged = computed(() => {
-  return FindDiff.deepCompare(appConfig.value, oldConfig.value)
-})
-
-const saveConfig = async () => {
-  loading.value = true
-  const success = await Data().save('config', 'set', appConfig.value)
-  if (success) {
-    oldConfig.value = JSON.parse(JSON.stringify(Data().config))
-  }
-  loading.value = false
-}
 
 const inboundTags = computed((): string[] => Data().inboundTags)
 
