@@ -1,13 +1,13 @@
 // Matches card order on the dashboard (top to bottom, left to right within rows):
-// Top overview (resources / server / key metrics) -> charts (traffic / protocol mix / network throughput) -> target stats -> activity
+// Managed nodes -> top overview (resources / server / key metrics) -> charts (traffic / protocol mix / network throughput) -> target stats -> activity
 export const TILES = [
+  { id: 'nodes', k: 'nodesTile' },
   { id: 'resources', k: 'systemResources' },
   { id: 'server', k: 'server' },
   { id: 'keymetrics', k: 'keymetrics' },
   { id: 'traffic', k: 'traffic' },
   { id: 'protocol', k: 'protocolMix' },
   { id: 'network', k: 'networkThroughput' },
-  { id: 'nodes', k: 'nodesTile' },
   { id: 'targetStats', k: 'targetStats' },
   { id: 'activity', k: 'activity' },
 ]

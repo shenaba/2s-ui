@@ -353,6 +353,8 @@ export default {
   nodeNew: "نود جدید",
   nodeSub: "اتصال یک پنل 2S-UI دیگر",
   nodesTile: "نودها",
+  nodeChecked: "آخرین بررسی",
+  nodeStale: "داده‌های قدیمی",
   nodesTileSub: "نمای کلی پنل‌های مدیریت‌شده",
   view: "نمایش",
   nodeImportTitle: "ورود درون‌آیی‌های نود",
