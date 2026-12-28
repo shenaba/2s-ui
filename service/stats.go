@@ -331,7 +331,7 @@ func FlushStats() {
 // and the wipe SettingService.Save does was written over by the next flush. It
 // also left the way back (0 to a positive value) dead until the same restart.
 func (s *StatsService) SaveStatsForCurrentSettings(bucketSeconds int64) error {
-	trafficAge, err := (&SettingService{}).GetTrafficAge()
+	trafficAge, err := refreshAccessHistory()
 	if err != nil {
 		return err
 	}
@@ -822,7 +822,7 @@ func purgeStatsHistory(tx *gorm.DB) error {
 // start-up is what makes "0 keeps no history" true for those panels without
 // asking the operator to re-save a setting they never touched.
 func (s *StatsService) PurgeTrafficHistoryIfDisabled() error {
-	trafficAge, err := (&SettingService{}).GetTrafficAge()
+	trafficAge, err := refreshAccessHistory()
 	if err != nil {
 		return err
 	}

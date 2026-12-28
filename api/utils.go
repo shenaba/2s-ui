@@ -195,7 +195,7 @@ func checkLogin(c *gin.Context) {
 		c.Next()
 		return
 	}
-	if c.GetHeader("X-Requested-With") == "XMLHttpRequest" {
+	if c.GetHeader("X-Requested-With") == "XMLHttpRequest" || c.Param("getAction") == "accessRecords" {
 		// 401, not 200. The body is unchanged, so anything matching on the
 		// message still works -- but a client should not have to match on
 		// English prose to find out that its session expired, and the panel is
