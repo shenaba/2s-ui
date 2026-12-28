@@ -12,8 +12,9 @@
     @close="bulkVisible = false"
   />
   <ApplyOutboundModal
-    v-if="applyTarget"
-    :outbound="applyTarget"
+    v-if="applyTarget !== undefined"
+    :outbounds="policies"
+    :initial-id="applyTarget"
     :nodes="enabledNodes"
     @close="applyTarget = undefined"
   />
@@ -43,6 +44,9 @@
       >
         <Ico name="chart" :size="15" /> {{ $t('actions.testAll') }}
       </Btn>
+      <Btn v-if="enabledNodes.length && policies.length" sm @click="applyTarget = null">
+        <Ico name="server" :size="15" /> {{ $t('node.syncOutbounds') }}
+      </Btn>
       <UrlTestTarget />
     </div>
 
@@ -69,7 +73,7 @@
             border
             :title="$t('node.applyOutbound')"
             :aria-label="$t('node.applyOutbound')"
-            @click="applyTarget = { id: item.id, tag: item.tag }"
+            @click="applyTarget = item.id"
           />
           <CardBtn
             icon="bolt"
@@ -152,7 +156,10 @@ const openDrawer = (id: number) => {
 }
 
 const bulkVisible = ref(false)
-const applyTarget = ref<Pick<Outbound, 'id' | 'tag'>>()
+// undefined closes the dialog, null opens the batch picker.
+const applyTarget = ref<number | null>()
+const policies = computed(() => outbounds.value.filter(o => o.type === 'http' || o.type === 'socks')
+  .map(({ id, type, tag }) => ({ id, type, tag })))
 const enabledNodes = computed<Node[]>(() => dataStore.nodes.filter(node => node.enable))
 
 const stats = ref({ visible: false, resource: 'outbound', tag: '' })
