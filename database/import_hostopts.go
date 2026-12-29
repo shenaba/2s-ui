@@ -18,7 +18,7 @@ import (
 // An uploaded database is written by whoever made the file, not by the
 // operator who restores it, and the restart that follows an import starts the
 // core on it without anyone having looked at it. sing-box options that start a
-// program or write files on the host must therefore not come from the file:
+// program, serve a host directory or write files must not come from the file:
 // they are removed from the imported rows, and the operator can put them back
 // by hand after the restore. Options the operator saves later are untouched.
 var (
@@ -161,7 +161,15 @@ func stripImportedHostOptions(tx *gorm.DB) ([]string, error) {
 	}
 	for _, inbound := range inbounds {
 		if err := clean(&model.Inbound{}, inbound.Id, "options", inbound.Options, "inbound "+inbound.Tag, func(options map[string]interface{}) []string {
-			return dropKeys(options, tlsHostOptions, true)
+			keys := dropKeys(options, tlsHostOptions, true)
+			// An inline type may override the column. Check every inbound.
+			for key, value := range options {
+				if strings.EqualFold(key, "masquerade") && fileMasquerade(value) {
+					delete(options, key)
+					keys = append(keys, key)
+				}
+			}
+			return keys
 		}); err != nil {
 			return nil, err
 		}
@@ -200,6 +208,23 @@ func stripImportedHostOptions(tx *gorm.DB) ([]string, error) {
 		}
 	}
 	return removed, nil
+}
+
+// Hysteria2 accepts both a URL and a typed object. A proxy or fixed
+// response can safely stay, even when its contents mention a file URL.
+func fileMasquerade(value any) bool {
+	switch v := value.(type) {
+	case string:
+		scheme, _, found := strings.Cut(v, ":")
+		return found && strings.EqualFold(scheme, "file")
+	case map[string]any:
+		for key, field := range v {
+			if kind, ok := field.(string); ok && strings.EqualFold(key, "type") && strings.EqualFold(kind, "file") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stripService removes the host options of one service, whatever its type.
