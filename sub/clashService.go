@@ -568,10 +568,19 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 	}
 	proxies, proxyTags = applyDialerProxies(proxies, proxyTags, dialerVia)
 
-	// Merge proxies and proxy groups if exist
+	// Parse the extension template as a yaml.Node so untouched mappings
+	// (such as dns.nameserver-policy, where Mihomo matches entries in order)
+	// keep their original key order instead of being sorted alphabetically
+	// through a map[string]interface{} round-trip.
+	var doc yaml.Node
 	var output map[string]interface{}
-	if err := yaml.Unmarshal([]byte(basicConfig), &output); err != nil {
+	if err := yaml.Unmarshal([]byte(basicConfig), &doc); err != nil {
 		logger.Warning("sub: the Clash extension config is not valid YAML: ", err)
+	} else if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode {
+		if err := doc.Decode(&output); err != nil {
+			logger.Warning("sub: the Clash extension config is not valid YAML: ", err)
+			output = nil
+		}
 	}
 	if output == nil {
 		// Valid YAML that is not a mapping -- a bare scalar, a list, or a
@@ -583,7 +592,11 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		// dns and rules blocks, and mihomo has nothing to route with without
 		// them. The operator's own config is what is unusable here, not ours.
 		logger.Warning("sub: the Clash extension config is not a YAML mapping, using the defaults")
-		if err := yaml.Unmarshal([]byte(basicClashConfig), &output); err != nil {
+		doc = yaml.Node{}
+		if err := yaml.Unmarshal([]byte(basicClashConfig), &doc); err != nil {
+			return "", err
+		}
+		if err := doc.Decode(&output); err != nil {
 			return "", err
 		}
 	}
@@ -598,11 +611,60 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		return "", err
 	}
 
-	result, err := yaml.Marshal(output)
+	// Encode the complete merged data, then restore declaration order.
+	// Splicing nodes into the original document can strand aliases whose
+	// anchors were in a replaced section and expose private template comments.
+	var rendered yaml.Node
+	if err := rendered.Encode(output); err != nil {
+		return "", err
+	}
+	restoreClashOrder(&rendered, doc.Content[0])
+	result, err := yaml.Marshal(&rendered)
 	if err != nil {
 		return "", err
 	}
 	return string(result), nil
+}
+
+// Match existing keys in template order, leaving generated keys at the end
+// in their deterministic encoded order. Decoding has already expanded aliases.
+func restoreClashOrder(dst, src *yaml.Node) {
+	if src.Kind == yaml.AliasNode {
+		src = src.Alias
+	}
+	if src == nil || dst.Kind != src.Kind {
+		return
+	}
+	switch src.Kind {
+	case yaml.SequenceNode:
+		for i := range min(len(dst.Content), len(src.Content)) {
+			restoreClashOrder(dst.Content[i], src.Content[i])
+		}
+	case yaml.MappingNode:
+		type key struct{ tag, value string }
+		indices := make(map[key]int, len(dst.Content)/2)
+		for i := 0; i < len(dst.Content); i += 2 {
+			k := dst.Content[i]
+			indices[key{k.ShortTag(), k.Value}] = i
+		}
+		ordered := make([]*yaml.Node, 0, len(dst.Content))
+		for i := 0; i < len(src.Content); i += 2 {
+			k := src.Content[i]
+			id := key{k.ShortTag(), k.Value}
+			if j, found := indices[id]; found {
+				restoreClashOrder(dst.Content[j+1], src.Content[i+1])
+				ordered = append(ordered, dst.Content[j], dst.Content[j+1])
+				delete(indices, id)
+			}
+		}
+		for i := 0; i < len(dst.Content); i += 2 {
+			k := dst.Content[i]
+			if _, left := indices[key{k.ShortTag(), k.Value}]; left {
+				ordered = append(ordered, k, dst.Content[i+1])
+			}
+		}
+		dst.Content = ordered
+	}
 }
 
 // applyDialerProxies gives each proxy in via its dialer-proxy. One whose target
