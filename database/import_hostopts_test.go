@@ -123,3 +123,49 @@ func TestStripImportedHostOptionsEverywhere(t *testing.T) {
 		t.Errorf("a second run removed %v", removed)
 	}
 }
+
+func TestImportFileMasquerade(t *testing.T) {
+	logger.InitLogger(logging.ERROR)
+	t.Setenv("SUI_DB_FOLDER", t.TempDir())
+	if err := InitDB(config.GetDBPath()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = CloseDBForTest() })
+	db := GetDB()
+	for _, tc := range []struct {
+		tag, options string
+		remove       bool
+	}{
+		{"directory", `{"masquerade":{"type":"file","directory":"fixture"}}`, true},
+		{"url", `{"masquerade":"file:///fixture"}`, true},
+		{"scheme", `{"Masquerade":"FILE:/fixture"}`, true},
+		{"inline", `{"type":"hysteria2","MASQUERADE":{"Type":"File","directory":"fixture"}}`, true},
+		{"proxy", `{"masquerade":"https://example.org/"}`, false},
+		{"proxy-object", `{"masquerade":{"type":"proxy","url":"https://example.org/"}}`, false},
+		{"text", `{"masquerade":{"type":"string","content":"file:///fixture"}}`, false},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			row := model.Inbound{Type: "hysteria2", Tag: tc.tag, Options: json.RawMessage(tc.options)}
+			if tc.tag == "inline" {
+				row.Type = "direct"
+			}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			removed, err := stripImportedHostOptions(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&row, row.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.remove {
+				if len(removed) != 1 || !strings.Contains(strings.ToLower(removed[0]), "inbound "+tc.tag+": masquerade") || bytes.Contains(bytes.ToLower(row.Options), []byte("masquerade")) {
+					t.Fatalf("stored %s, preview %v", row.Options, removed)
+				}
+			} else if len(removed) != 0 || string(row.Options) != tc.options {
+				t.Fatalf("changed safe option %s, preview %v", row.Options, removed)
+			}
+		})
+	}
+}
