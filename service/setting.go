@@ -112,6 +112,7 @@ var defaultValueMap = map[string]string{
 	"loginFailWindow":    "5",
 	"loginBanDuration":   "15",
 	"trafficAge":         "30",
+	accessHistoryKey:     "false",
 	changesLogKey:        "true",
 	changesAgeKey:        "0",
 	"statsBucketSeconds": "60",
@@ -131,6 +132,7 @@ var defaultValueMap = map[string]string{
 	"subShowInfo":        "false",
 	"subURI":             "",
 	"subJsonExt":         "",
+	"subJsonNoDefGrp":    "false",
 	"subClashExt":        "",
 	"subClashNoDefGrp":   "false",
 	"subClashSprtAll":    "false",
@@ -226,7 +228,7 @@ func (s *SettingService) GetAllSetting() (*map[string]string, error) {
 			// These controls have read-time defaults and a transactional
 			// insert-on-write. A settings GET must not race a first save by
 			// seeding the old default over the new operator choice.
-			if key == changesLogKey || key == changesAgeKey {
+			if key == changesLogKey || key == changesAgeKey || key == accessHistoryKey {
 				allSetting[key] = defaultValue
 				continue
 			}
@@ -968,6 +970,25 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	subAcme := postedOrStored(tx, settings, "subCertMode") == "acme"
 	webNginx := postedOrStored(tx, settings, "webNginx") == "true"
 	subNginx := postedOrStored(tx, settings, "subNginx") == "true"
+
+	// Validate subJsonExt against the effective subJsonNoDefGrp whenever the
+	// template changed or the default-groups toggle flipped. Leaving an
+	// untouched template unchecked when neither changed keeps an older settings
+	// page (or apiv2 caller posting every key) from failing unrelated saves
+	// over a legacy template that predates these checks.
+	prevSubJsonNoDefGrp, _ := strconv.ParseBool(postedOrStored(tx, nil, "subJsonNoDefGrp"))
+	subJsonNoDefGrp, _ := strconv.ParseBool(postedOrStored(tx, settings, "subJsonNoDefGrp"))
+	effectiveSubJsonExt, hasSubJsonExt := settings["subJsonExt"]
+	subJsonExtChanged := hasSubJsonExt && !subJsonExtUnchanged(tx, effectiveSubJsonExt)
+	if subJsonExtChanged || subJsonNoDefGrp != prevSubJsonNoDefGrp {
+		if !hasSubJsonExt {
+			effectiveSubJsonExt = postedOrStored(tx, nil, "subJsonExt")
+		}
+		if err = ValidateSubJsonExtWithOptions(effectiveSubJsonExt, subJsonNoDefGrp); err != nil {
+			return err
+		}
+	}
+
 	for key, obj := range settings {
 		// A write-only credential arrives empty on every save that did not
 		// retype it -- GetAllSetting never sent the stored value out, so the
@@ -998,15 +1019,6 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 		}
 		if key == "subCustomHeaders" {
 			if _, err = ParseSubCustomHeaders(obj); err != nil {
-				return err
-			}
-		}
-		// Only a template that changed: an older settings page (and any apiv2
-		// caller copying it) sends every key on every save, and the page keeps a stored template it cannot parse as it is, so
-		// checking an unchanged one would refuse a port change over a template
-		// written before these checks existed.
-		if key == "subJsonExt" && !subJsonExtUnchanged(tx, obj) {
-			if err = ValidateSubJsonExt(obj); err != nil {
 				return err
 			}
 		}
@@ -1066,8 +1078,8 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
-		if key == changesLogKey && obj != "true" && obj != "false" {
-			return common.NewError("invalid changesLog: enter true or false")
+		if (key == changesLogKey || key == accessHistoryKey) && obj != "true" && obj != "false" {
+			return common.NewErrorf("invalid %s: enter true or false", key)
 		}
 		if key == changesAgeKey {
 			days, err := changeRetentionDays(obj)
@@ -1080,10 +1092,10 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 		if write.Error != nil {
 			return write.Error
 		}
-		// These two policies are not seeded by the settings GET. Insert
+		// These policies are not seeded by the settings GET. Insert
 		// a missing policy in this same transaction; other settings retain
 		// their existing write behavior.
-		if write.RowsAffected == 0 && (key == changesLogKey || key == changesAgeKey) {
+		if write.RowsAffected == 0 && (key == changesLogKey || key == changesAgeKey || key == accessHistoryKey) {
 			if err := tx.Create(&model.Setting{Key: key, Value: obj}).Error; err != nil {
 				return err
 			}
@@ -1172,6 +1184,13 @@ func checkCertPairs(tx *gorm.DB, posted map[string]string) error {
 
 func (s *SettingService) GetSubJsonExt() (string, error) {
 	return s.getString("subJsonExt")
+}
+
+// GetSubJsonNoDefGrp reports whether the default "proxy"/"auto" outbounds
+// should be omitted from a JSON subscription. When true, only "direct" (and
+// "block" when referenced) are injected alongside any custom outbound_groups.
+func (s *SettingService) GetSubJsonNoDefGrp() (bool, error) {
+	return s.getBool("subJsonNoDefGrp")
 }
 
 func (s *SettingService) GetSubClashExt() (string, error) {

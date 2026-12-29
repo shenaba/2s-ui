@@ -88,28 +88,36 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 ## sing-box 订阅分组
 
-「设置 → JSON 订阅」的模板里可以写顶层 `outbound_groups`，为 `?format=json` 订阅添加 sing-box 的 `selector` / `urltest` 分组，`rules` 的 `outbound` 和 `final` 可以指向这些组。成员写法与 Clash 模板的 `proxy-groups` 一致，由面板按每个订阅者展开。
+「设置 → JSON 订阅」的模板里可以写顶层 `outbound_groups`，为 `?format=json` 订阅添加 sing-box 的 `selector` / `urltest` 分组，也可直接声明自定义标签的 `direct` / `block` 出站，`rules` 的 `outbound` 和 `final` 可以指向它们。分组成员写法与 Clash 模板的 `proxy-groups` 一致，由面板按每个订阅者展开。
 
 <details>
   <summary>成员写法与示例</summary>
 
 - `all`（不区分大小写）展开为该订阅者的全部节点。与 Clash 模板不同，这里不需要打开开关，`all` 总会展开；
 - `filter` 是正则，匹配到的节点追加到成员之后。要选单个节点，写 `^节点名$`；
-- 其余成员只能是其他分组或 `proxy`、`auto`、`direct`、`block`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
-- `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`。
+- 其余成员只能是 `outbound_groups` 中的其他条目或 `proxy`、`auto`、`direct`、`block`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
+- `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`；
+- `type: "direct"` 和 `type: "block"` 可直接声明自定义标签的直连或阻断出站（无需用单成员 `selector` 包装），支持标准 sing-box 选项（如 `direct` 的 `domain_resolver`），可被其他分组、`rules[].outbound` 和 `final` 引用。
 
 ```json
 {
   "outbound_groups": [
+    { "type": "direct", "tag": "直连" },
+    { "type": "block", "tag": "广告拦截" },
     { "type": "urltest", "tag": "自动选择", "outbounds": ["all"], "interval": "10m" },
     { "type": "selector", "tag": "日本", "filter": "日本|JP" },
-    { "type": "selector", "tag": "视频", "outbounds": ["自动选择", "日本", "direct"], "default": "自动选择" }
+    { "type": "selector", "tag": "视频", "outbounds": ["自动选择", "日本", "直连"], "default": "自动选择" }
   ],
-  "rules": [{ "action": "route", "domain_suffix": ["youtube.com"], "outbound": "视频" }]
+  "rules": [
+    { "action": "route", "domain_suffix": ["youtube.com"], "outbound": "视频" },
+    { "action": "route", "domain_suffix": ["ads.example.com"], "outbound": "广告拦截" }
+  ]
 }
 ```
 
-展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。自定义分组 `block` 保留原名并优先匹配。没有同名分组时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
+展开后成员为空的 `selector` / `urltest` 组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作条目标签；节点与条目同名时，节点会被改名。自定义条目 `block` 保留原名并优先匹配。没有同名条目时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
+
+在「JSON 订阅」页打开 **禁用默认分组**（`subJsonNoDefGrp`）后，订阅不再自动注入内置的 `proxy` 与 `auto` 出站，只保留自定义 `outbound_groups`（以及 `direct`，以及被引用时的 `block`）。启用该选项后，`proxy` 与 `auto` 不再作为保留标签或内置分组成员；未显式指定 `final` 时，`route.final` 会依次回退到第一个自定义分组、第一个代理节点或 `direct`。
 
 </details>
 
@@ -286,6 +294,14 @@ rm /usr/bin/s-ui
 `links`）。其余数据请通过 `apiv2/clients` 等读取端点获取。
 
 </details>
+
+### 访问记录
+
+在主控打开**访问记录**，可以按用户、部分域名或目标 IP、节点、出站和时间组合筛选。时间按浏览器所在时区显示。每条记录代表一次 TCP 连接或 UDP 会话的路由选择，连接关闭后仍可查询。一条连接可能承载多次请求，记录无法证明目标网站已响应。
+
+访问记录默认关闭。请在主控和需要查询的节点上分别开启「设置」中的「访问记录」。每个开启记录的面板在内存中最多保留最近 24 小时的 5 万条记录，面板重启或关闭此选项会清空记录，不影响流量统计。将流量历史保留时间设为 0 会清空并停用本节点的记录，在主控上设为 0 还会停止跨节点查询。记录包含时间、用户、域名或脱敏的目标 IP 网段（/24 或 /48）、入站、出站和协议。客户端 IP、网址路径和请求内容不会写入访问记录。
+
+若部分节点离线或版本过旧，主控会标注缺失的节点并显示其余结果。跨节点查询最多可翻阅最新的 2,000 条匹配记录。可缩小筛选范围或选定单个节点查看更多。登录后可通过 `api/accessRecords` 汇总已启用的节点。使用令牌访问 `apiv2/accessRecords` 仅返回本节点记录。
 
 ## 路由与 DNS
 

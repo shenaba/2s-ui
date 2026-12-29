@@ -93,6 +93,7 @@
       <SRow :label="$t('setting.trafficAge')" :hint="$t('setting.trafficAgeHint')">
         <input class="input mono" type="number" min="0" v-model.number="trafficAge" />
       </SRow>
+      <ToggleRow v-model="accessHistory" :label="$t('ui.title.accessRecords')" :desc="$t('ui.access.retention')" />
       <ToggleRow v-model="changesLog" :label="$t('setting.changesLog')" :desc="$t('setting.changesLogHint')" />
       <SRow :label="$t('setting.changesAge')" :hint="$t('setting.changesAgeHint')">
         <input class="input mono" type="number" min="0" step="1" v-model.number="changesAge" />
@@ -144,6 +145,10 @@
     <!-- ===================== JSON sub ===================== -->
     <SettingsGroup v-else-if="tab === 'jsonSub'">
       <div style="font-size: 12.5px; color: var(--text-3); padding: 12px 0 14px;">{{ $t('ui.jsonExtDesc') }}</div>
+
+      <div style="display: flex; gap: 26px; padding-bottom: 16px; flex-wrap: wrap;">
+        <SwitchLabel v-model="jsonNoDefGrp" :label="$t('setting.jsonNoDefGrp')" />
+      </div>
 
       <div class="field-grid">
         <ChipSelect v-model="ruleToDirect" :options="geoList" :label="$t('setting.toDirect')" :placeholder="$t('ui.selectHint')" />
@@ -500,6 +505,7 @@ const settings = ref({
   loginFailWindow: "5",
   loginBanDuration: "15",
   trafficAge: "30",
+  accessHistory: "false",
   changesLog: "true",
   changesAge: "0",
   timeLocation: "Asia/Tehran",
@@ -519,6 +525,7 @@ const settings = ref({
   subRealityMLKEM: "true",
   subURI: "",
   subJsonExt: "",
+  subJsonNoDefGrp: "false",
   subJsonExcludePkgUrls: "",
   subJsonExcludePkgInterval: "1",
   subClashExt: "",
@@ -1050,6 +1057,11 @@ const webPort = computed({
   set: (v: number) => { settings.value.webPort = v > 0 ? v.toString() : "2095" }
 })
 
+const accessHistory = computed({
+  get: () => settings.value.accessHistory === "true",
+  set: (v: boolean) => { settings.value.accessHistory = String(v) },
+})
+
 const changesLog = computed({
   get: () => settings.value.changesLog !== "false",
   set: (v: boolean) => { settings.value.changesLog = v ? "true" : "false" },
@@ -1199,6 +1211,11 @@ const proxyBlocked = computed(() => {
  * =================================================================== */
 
 const subJsonExt = ref<any>({})
+
+const jsonNoDefGrp = computed({
+  get: () => { return settings.value.subJsonNoDefGrp == "true" },
+  set: (v: boolean) => { settings.value.subJsonNoDefGrp = v ? "true" : "false" }
+})
 
 const levels = ["trace", "debug", "info", "warn", "error", "fatal", "panic"]
 const dnsTypes = ['udp', 'tcp', 'local', 'tls', 'quic', 'h3']

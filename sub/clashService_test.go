@@ -1087,3 +1087,184 @@ func TestClashRealityMLKEMStaleOutJsonKey(t *testing.T) {
 		t.Errorf("a proxy carrying a key the Tls record no longer names was marked: %v (%v)", got, opts)
 	}
 }
+
+// Mihomo evaluates dns.nameserver-policy entries in declaration order.
+// Round-tripping subClashExt through map[string]interface{} and yaml.Marshal
+// sorted every YAML mapping alphabetically, putting "rule-set:fakeipfilter_!cn"
+// ahead of "rule-set:fakeipfilter_cn" ('!' < 'c') and moving
+// "rule-set:local_domains" after both ('l' > 'f').
+func TestClashPreservesNameserverPolicyOrder(t *testing.T) {
+	setupSubDB(t)
+
+	const template = `mode: rule
+dns:
+  enable: true
+  nameserver-policy:
+    "use-application-dns.net": "rcode://name_error"
+    "rule-set:local_domains":
+      - "https://dns.alidns.com/dns-query"
+    "rule-set:fakeipfilter_cn":
+      - "https://dns.alidns.com/dns-query"
+    "rule-set:fakeipfilter_!cn":
+      - "https://8.8.8.8/dns-query#Proxy"
+    "+.cn":
+      - "https://dns.alidns.com/dns-query"
+proxies:
+  - {name: static-node, type: socks5, server: 192.0.2.9, port: 1080}
+proxy-groups:
+  - name: Custom
+    type: select
+    proxies: [missing-node, generated-node, static-node]
+rules:
+  - DOMAIN-SUFFIX,gone.example,missing-node
+  - DOMAIN-SUFFIX,keep.example,Custom
+  - MATCH,Proxy
+sub-rules:
+  zeta:
+    - DOMAIN,gone.example,missing-node
+    - MATCH,Custom
+  alpha:
+    - MATCH,DIRECT
+`
+
+	outbounds := []map[string]interface{}{{
+		"type": "trojan", "tag": "generated-node",
+		"server": "192.0.2.1", "server_port": float64(443), "password": "secret",
+	}}
+	raw, err := (&ClashService{}).ConvertToClashMeta(&outbounds, template)
+	if err != nil {
+		t.Fatalf("ConvertToClashMeta: %v", err)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("unmarshal rendered YAML into yaml.Node: %v\n%s", err, raw)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		t.Fatalf("rendered YAML root is not a mapping:\n%s", raw)
+	}
+	root := doc.Content[0]
+
+	mappingKeys := func(n *yaml.Node) []string {
+		if n == nil || n.Kind != yaml.MappingNode {
+			return nil
+		}
+		keys := make([]string, 0, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			keys = append(keys, n.Content[i].Value)
+		}
+		return keys
+	}
+
+	findYAMLMappingValue := func(mapping *yaml.Node, key string) *yaml.Node {
+		t.Helper()
+		for i := 0; i < len(mapping.Content); i += 2 {
+			if mapping.Content[i].Value == key {
+				return mapping.Content[i+1]
+			}
+		}
+		t.Fatalf("missing key %s", key)
+		return nil
+	}
+	dnsNode := findYAMLMappingValue(root, "dns")
+	policyNode := findYAMLMappingValue(dnsNode, "nameserver-policy")
+	gotPolicyKeys := mappingKeys(policyNode)
+	wantPolicyKeys := []string{
+		"use-application-dns.net",
+		"rule-set:local_domains",
+		"rule-set:fakeipfilter_cn",
+		"rule-set:fakeipfilter_!cn",
+		"+.cn",
+	}
+	if !reflect.DeepEqual(gotPolicyKeys, wantPolicyKeys) {
+		t.Errorf("dns.nameserver-policy key order = %v, want %v\nrendered:\n%s", gotPolicyKeys, wantPolicyKeys, raw)
+	}
+
+	gotSubRuleKeys := mappingKeys(findYAMLMappingValue(root, "sub-rules"))
+	wantSubRuleKeys := []string{"zeta", "alpha"}
+	if !reflect.DeepEqual(gotSubRuleKeys, wantSubRuleKeys) {
+		t.Errorf("sub-rules key order = %v, want %v\nrendered:\n%s", gotSubRuleKeys, wantSubRuleKeys, raw)
+	}
+
+	// Verify proxies, proxy-groups, rules, and sub-rules were still properly merged and pruned.
+	var cfg struct {
+		Proxies []struct {
+			Name string `yaml:"name"`
+		} `yaml:"proxies"`
+		Groups []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+		Rules    []string            `yaml:"rules"`
+		SubRules map[string][]string `yaml:"sub-rules"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("unmarshal rendered YAML: %v", err)
+	}
+
+	gotProxies := make([]string, 0, len(cfg.Proxies))
+	for _, p := range cfg.Proxies {
+		gotProxies = append(gotProxies, p.Name)
+	}
+	if !reflect.DeepEqual(gotProxies, []string{"static-node", "generated-node"}) {
+		t.Errorf("proxies = %v, want [static-node generated-node]", gotProxies)
+	}
+
+	var customGroup []string
+	for _, g := range cfg.Groups {
+		if g.Name == "Custom" {
+			customGroup = g.Proxies
+		}
+	}
+	if !reflect.DeepEqual(customGroup, []string{"generated-node", "static-node"}) {
+		t.Errorf("Custom group proxies = %v, want [generated-node static-node]", customGroup)
+	}
+
+	wantRules := []string{"DOMAIN-SUFFIX,keep.example,Custom", "MATCH,Proxy"}
+	if !reflect.DeepEqual(cfg.Rules, wantRules) {
+		t.Errorf("rules = %v, want %v", cfg.Rules, wantRules)
+	}
+	if !reflect.DeepEqual(cfg.SubRules["zeta"], []string{"MATCH,Custom"}) {
+		t.Errorf("sub-rules.zeta = %v, want [MATCH,Custom]", cfg.SubRules["zeta"])
+	}
+	if !reflect.DeepEqual(cfg.SubRules["alpha"], []string{"MATCH,DIRECT"}) {
+		t.Errorf("sub-rules.alpha = %v, want [MATCH,DIRECT]", cfg.SubRules["alpha"])
+	}
+}
+
+func TestClashTemplateAliasAcrossRewrittenKeys(t *testing.T) {
+	setupSubDB(t)
+	const template = `# internal note
+mode: rule
+rules: &common
+  - DOMAIN,missing.example,missing
+  - MATCH,DIRECT
+sub-rules:
+  first: *common
+  second: *common
+proxies:
+  - name: static
+    type: socks5
+    server: &addr 192.0.2.9
+    port: 1080
+hosts:
+  static.example: *addr
+`
+	raw, err := (&ClashService{}).ConvertToClashMeta(&[]map[string]interface{}{}, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "internal note") {
+		t.Error("template comments reached the subscriber")
+	}
+	var cfg struct {
+		Hosts    map[string]string
+		SubRules map[string][]string `yaml:"sub-rules"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("rendered template has a dangling alias: %v", err)
+	}
+	if cfg.Hosts["static.example"] != "192.0.2.9" || !reflect.DeepEqual(cfg.SubRules["first"], []string{"MATCH,DIRECT"}) || !reflect.DeepEqual(cfg.SubRules["first"], cfg.SubRules["second"]) {
+		t.Fatalf("unexpected alias expansion: %+v", cfg)
+	}
+}

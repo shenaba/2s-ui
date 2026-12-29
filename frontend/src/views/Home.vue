@@ -8,14 +8,51 @@
     <div class="toolbar">
       <Btn sm @click="backupOpen = true"><Ico name="copy" :size="15" /> {{ $t('main.backup.title') }}</Btn>
       <Btn sm @click="logsOpen = true"><Ico name="list" :size="15" /> {{ $t('basic.log.title') }}</Btn>
+      <Btn sm @click="$router.push('/access-records')"><Ico name="history" :size="15" /> {{ $t('ui.nav.accessRecords') }}</Btn>
       <Btn sm @click="usageOpen = true"><Ico name="chart" :size="15" /> {{ $t('main.stats.title') }}</Btn>
       <div class="grow" />
       <TilesMenu :show="tiles" @toggle="toggleTile" @reset="resetTiles" />
     </div>
 
+    <!-- managed nodes (hidden entirely until at least one node exists) -->
+    <DPanel v-if="tiles.nodes && data.nodes.length" :title="$t('ui.nodesTile')" :sub="$t('ui.nodesTileSub')" :pad="0">
+      <template #right>
+        <Btn variant="subtle" sm @click="$router.push('/nodes')">{{ $t('ui.viewAll') }} <Ico name="chevron" :size="14" /></Btn>
+      </template>
+      <div class="node-list">
+        <div v-for="row in nodeRows" :key="row.node.id" class="node-row">
+          <div class="node-identity">
+            <div class="node-heading">
+              <strong :title="row.node.name">{{ row.node.name }}</strong>
+              <Chip :color="row.color" :dot="row.state === 'online'">{{ row.label }}</Chip>
+            </div>
+            <div v-if="row.node.dirty" class="node-sync">{{ $t('node.syncDirty') }}</div>
+            <div class="node-address" dir="ltr">{{ row.node.baseUrl.replace(/^https?:\/\//, '') }}</div>
+          </div>
+          <div>
+            <div class="srv-k">{{ $t('ui.cpu') }}</div>
+            <strong class="mono" dir="ltr">{{ row.cpu }}</strong>
+          </div>
+          <div>
+            <div class="srv-k">{{ $t('ui.memory') }}</div>
+            <strong class="mono" dir="ltr">{{ row.memory }}</strong>
+            <span v-if="row.usage" class="node-usage mono" dir="ltr">{{ row.usage }}</span>
+          </div>
+          <div>
+            <div class="srv-k">{{ $t('node.latency') }}</div>
+            <strong class="mono">{{ row.latency }}</strong>
+          </div>
+          <div>
+            <div class="srv-k">{{ $t('ui.nodeChecked') }}</div>
+            <strong :style="{ color: row.state === 'stale' ? 'var(--amber)' : undefined }">{{ row.checked }}</strong>
+          </div>
+        </div>
+      </div>
+    </DPanel>
+
     <!-- top overview: resources / server / key metrics -->
     <div v-if="topCount > 0" class="top-grid" :style="{ '--top-cols': topCount }">
-      <DPanel v-if="tiles.resources" :title="$t('ui.systemResources')">
+      <DPanel v-if="tiles.resources" :title="$t('ui.systemResources')" :sub="data.nodes.length ? sys.hostName : undefined">
         <div class="res-grid">
           <Gauge :label="$t('ui.cpu')" :value="gCpu.pct" color="var(--brand)" :size="76" />
           <Gauge :label="$t('ui.memory')" :value="gMem.pct" color="var(--cyan)" :sub="gMem.sub" :size="76" />
@@ -157,25 +194,6 @@
       </DPanel>
     </div>
 
-    <!-- managed nodes (hidden entirely until at least one node exists) -->
-    <DPanel v-if="tiles.nodes && data.nodes.length" :title="$t('ui.nodesTile')" :sub="$t('ui.nodesTileSub')" :pad="0">
-      <template #right>
-        <Btn variant="subtle" sm @click="$router.push('/nodes')">{{ $t('ui.viewAll') }} <Ico name="chevron" :size="14" /></Btn>
-      </template>
-      <div>
-        <div
-          v-for="(n, i) in data.nodes"
-          :key="n.id"
-          :style="{ display: 'flex', alignItems: 'center', gap: '11px', padding: '11px 20px', borderTop: i ? '1px solid var(--line)' : 'none' }"
-        >
-          <span :style="{ width: '8px', height: '8px', borderRadius: '50%', background: nodeDotColor(n), flex: 'none', boxShadow: `0 0 0 4px color-mix(in srgb, ${nodeDotColor(n)} 18%, transparent)` }" />
-          <span style="font-weight: 700; font-size: 13px;">{{ n.name }}</span>
-          <span dir="ltr" style="font-size: 11.5px; color: var(--text-3); min-width: 0; overflow: hidden; text-overflow: ellipsis;">{{ String(n.baseUrl).replace(/^https?:\/\//, '') }}</span>
-          <span class="mono" dir="ltr" style="margin-inline-start: auto; font-size: 11.5px;" :style="{ color: nodeRightColor(n) }">{{ nodeRightLabel(n) }}</span>
-        </div>
-      </div>
-    </DPanel>
-
     <!-- target sites traffic (global) -->
     <DPanel v-if="tiles.targetStats" :title="$t('ui.targetStats')" :sub="$t('ui.targetSitesSub')">
       <template #right>
@@ -237,6 +255,7 @@ import LogsModal from '@/layouts/drawers/LogsModal.vue'
 import BackupModal from '@/layouts/drawers/BackupModal.vue'
 import UsageStatsModal from '@/layouts/drawers/UsageStatsModal.vue'
 import TargetStatsTable from '@/components/stats/TargetStatsTable.vue'
+import { useNodeStatus } from './useNodeStatus'
 import { loadTiles, saveTiles, defaultTiles } from './dashboard/tiles'
 
 const { t, te, locale } = useI18n({ useScope: 'global' })
@@ -256,29 +275,7 @@ const allHidden = computed(() => Object.values(tiles).every((v) => !v))
 watch([topCount, mainCount], () => { nextTick(requestChartRelayout) })
 
 /* ---------- nodes tile ---------- */
-const nodeStateOf = (n: any): string => {
-  if (!n.enable) return 'disabled'
-  return data.nodesStatus[n.id]?.state ?? 'pending'
-}
-const nodeDotColor = (n: any): string => {
-  switch (nodeStateOf(n)) {
-    case 'online': return 'var(--emerald)'
-    case 'core-stopped': return 'var(--amber)'
-    case 'offline': return 'var(--rose)'
-    default: return 'var(--text-3)'
-  }
-}
-const nodeRightLabel = (n: any): string => {
-  switch (nodeStateOf(n)) {
-    case 'online': return (data.nodesStatus[n.id]?.latency ?? 0) + ' ' + t('date.ms')
-    case 'core-stopped': return t('node.status.coreStopped')
-    case 'offline': return t('node.status.offline')
-    case 'disabled': return t('disable')
-    default: return t('node.status.pending')
-  }
-}
-const nodeRightColor = (n: any): string =>
-  nodeStateOf(n) === 'online' ? 'var(--text-2)' : nodeDotColor(n)
+const { rows: nodeRows } = useNodeStatus()
 
 /* ---------- modals ---------- */
 const logsOpen = ref(false)
@@ -502,6 +499,25 @@ const setMaintenance = async (enable: boolean) => {
 .srv-k { font-size: 10.5px; color: var(--text-3); margin-bottom: 3px; }
 .srv-v { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srv-status { display: flex; align-items: center; gap: 10px; padding: 13px 20px; border-top: 1px solid var(--line); }
+.node-sync { color: var(--amber); font-size: 12px; margin-top: 3px; }
+.node-list { container-type: inline-size; }
+.node-row {
+  display: grid; grid-template-columns: minmax(0, 2fr) 0.6fr 2fr 0.9fr 1fr;
+  align-items: center; gap: 12px; padding: 13px 20px; font-size: 12.5px;
+}
+.node-row + .node-row { border-top: 1px solid var(--line); }
+.node-row > div { min-width: 0; overflow-wrap: anywhere; }
+.node-heading { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.node-heading strong, .node-address { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-address, .node-usage { color: var(--text-3); font-size: 11.5px; }
+.node-address { margin-top: 3px; }
+.node-usage { display: inline-block; margin-inline-start: 6px; }
+@container (max-width: 720px) {
+  .node-row { grid-template-columns: 1fr 1.6fr; padding: 14px 16px; }
+  .node-identity { grid-column: 1 / -1; }
+  .node-heading { justify-content: space-between; }
+  .node-usage { display: block; margin: 3px 0 0; }
+}
 .main-grid { display: grid; grid-template-columns: repeat(var(--main-cols, 3), minmax(0, 1fr)); gap: 18px; }
 /* minmax(0, 1fr): bare 1fr min is auto; fixed width of ECharts SVG would expand columns and prevent shrinking (#15) */
 .net-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }

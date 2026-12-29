@@ -49,6 +49,7 @@ export const ICONS: Record<string, string> = {
   server: '<rect x="3.5" y="4" width="17" height="6" rx="2" /><rect x="3.5" y="14" width="17" height="6" rx="2" /><path d="M7 7h.01M7 17h.01M16 7h2M16 17h2" />',
   pause: '<rect x="7" y="5" width="3" height="14" rx="1" /><rect x="14" y="5" width="3" height="14" rx="1" />',
   list: '<path d="M8 6h13M8 12h13M8 18h13" /><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" />',
+  history: '<path d="M3.5 4v5h5M3.8 9a8.7 8.7 0 1 1 .1 6.3M12 7.5V12l3 2" />',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" />',
   eyeOff: '<path d="M10.6 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.4 17.4 0 0 1-2.4 3.2M14.1 14.1a3 3 0 1 1-4.2-4.2" /><path d="M5.4 5.4 2.5 12s3.5 6.5 9.5 6.5a9.6 9.6 0 0 0 4.6-1.2" transform="translate(0 0)" /><path d="M3 3l18 18" />',
   key: '<circle cx="8" cy="15" r="4.5" /><path d="m11.2 11.8 8.3-8.3M17 6l2.5 2.5M14 9l2 2" />',

@@ -15,6 +15,7 @@ import (
 	"github.com/shenaba/2s-ui/config"
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
+	"github.com/shenaba/2s-ui/internal/accesshistory"
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service"
 	"github.com/shenaba/2s-ui/service/notify"
@@ -314,6 +315,23 @@ func (a *ApiService) GetOnlineIps(c *gin.Context) {
 		return
 	}
 	jsonObj(c, gin.H{"ips": service.OnlineIPsOf(name)}, nil)
+}
+
+// GetAccessRecords returns one page. Only an authenticated web request can
+// ask the other nodes. The token endpoint always answers for this node alone.
+func (a *ApiService) GetAccessRecords(c *gin.Context, cluster bool) {
+	c.Header("Cache-Control", "no-store")
+	f, err := accesshistory.Parse(c.Request.URL.Query())
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	if cluster && f.Limit > 200 {
+		jsonMsg(c, "", errors.New("invalid limit"))
+		return
+	}
+	result, err := a.NodeService.AccessRecords(f, cluster)
+	jsonObj(c, result, err)
 }
 
 // GetSessions lists live connections (resource=user|inbound|outbound, tag).
