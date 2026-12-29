@@ -7,9 +7,9 @@ require (
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/coder/websocket v1.8.17
 	github.com/enfein/mieru/v3 v3.41.0
-	github.com/gin-contrib/gzip v1.2.11
-	github.com/gin-contrib/sessions v1.1.6
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-contrib/gzip v1.2.12
+	github.com/gin-contrib/sessions v1.1.7
+	github.com/gin-gonic/gin v1.13.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-telegram/bot v1.32.0
 	github.com/gofrs/uuid/v5 v5.5.1
