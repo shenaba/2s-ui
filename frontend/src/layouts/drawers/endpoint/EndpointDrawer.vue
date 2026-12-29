@@ -1,5 +1,6 @@
 <template>
   <MDrawer
+    :key="formKey"
     :open="visible"
     icon="endpoint"
     :color="endpoint.type === 'tailscale' ? 'var(--violet)' : 'var(--cyan)'"
@@ -8,6 +9,7 @@
     :save-label="isNew ? $t('ui.create') : $t('actions.save')"
     :width="500"
     :loading="loading"
+    :save-disabled="exitNodeConflict || needsImportedVPNTrust"
     @close="$emit('close')"
     @save="saveChanges"
   >
@@ -35,12 +37,16 @@
       @refreshPeerKey="refreshWgPeerKey"
     />
     <Warp v-if="endpoint.type == epTypes.Warp" :data="endpoint" />
+    <MHint v-if="exitNodeConflict" role="alert" style="margin-bottom: 12px;">{{ $t('types.ts.exitNodeConflict') }}</MHint>
     <TailscaleVue v-if="endpoint.type == epTypes.Tailscale" :data="endpoint" />
     <EndpointTls v-if="HasTls.includes(endpoint.type)" :endpoint="endpoint" :tls-configs="tlsConfigs" />
     <MHint v-if="needsImportedVPNTrust">{{ $t('ui.epImportMissingTrust') }}</MHint>
     <OpenConnect v-if="endpoint.type == epTypes.OpenConnect" :data="endpoint" />
     <OpenVpn v-if="isOpenVpn" :data="endpoint" />
     <Dial v-if="!NoDial.includes(endpoint.type)" :dial="endpoint" />
+    <template #actions>
+      <JsonEdit kind="entity" :source="() => endpoint" :disabled="loading" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
@@ -53,6 +59,7 @@ import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
 import RandomUtil from '@/plugins/randomUtil'
 import { EpTypes, Endpoint, createEndpoint } from '@/types/endpoints'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
 import Segmented from '@/components/ui/Segmented.vue'
@@ -84,7 +91,16 @@ const isOpenVpn = computed((): boolean =>
 const endpoint = ref<Endpoint>(createEndpoint('wireguard', { tag: '' }))
 const loading = ref(false)
 
+// Some nested forms read their initial options only when mounted.
+const formKey = ref(0)
+function applyJson(data: Record<string, unknown>) {
+  endpoint.value = createEndpoint(endpoint.value.type, data)
+  formKey.value++
+}
+
 const isNew = computed(() => props.id === 0)
+const exitNodeConflict = computed(() => endpoint.value.type === EpTypes.Tailscale &&
+  !!endpoint.value.advertise_exit_node && !!endpoint.value.exit_node)
 const needsImportedVPNTrust = computed(() => {
   const ep = endpoint.value
   if (!isNew.value || !props.data || ep.type !== EpTypes.OpenVPNClient || ep.mode === 'static_key') return false
@@ -167,7 +183,7 @@ const endpointType = computed({
 })
 
 const saveChanges = async () => {
-  if (!props.visible || needsImportedVPNTrust.value) return
+  if (!props.visible || loading.value || needsImportedVPNTrust.value || exitNodeConflict.value) return
 
   // check duplicate tag
   const isDuplicatedTag = Data().checkTag('endpoint', endpoint.value.id, endpoint.value.tag)

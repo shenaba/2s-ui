@@ -20,8 +20,9 @@
     <div :key="seq"><slot /></div>
 
     <template #footer>
+      <slot name="actions" />
       <Btn style="flex: 1;" @click="$emit('close')">{{ $t('ui.cancel') }}</Btn>
-      <Btn variant="primary" style="flex: 1;" :loading="loading" @click="$emit('save')">
+      <Btn variant="primary" style="flex: 1;" :loading="loading" :disabled="saveDisabled" @click="$emit('save')">
         <Ico name="check" :size="16" /> {{ saveLabel ?? $t('actions.save') }}
       </Btn>
     </template>
@@ -43,6 +44,7 @@ const props = withDefaults(defineProps<{
   saveLabel?: string
   width?: number
   loading?: boolean
+  saveDisabled?: boolean
 }>(), {
   icon: 'outbound',
   color: 'var(--brand)',

@@ -127,6 +127,16 @@ watch(() => props.modelValue, () => nextTick(() => reveal('smooth')))
 // the track resizes with its container, the buttons with their labels (font
 // load, locale switch); options themselves can change (client groups)
 let ro: ResizeObserver | undefined
+let frame: number | undefined
+// Showing a scroll arrow triggers onUpdated, which observes the track
+// again. Keep that update out of the current resize delivery cycle.
+const scheduleMeasure = () => {
+  if (frame !== undefined) return
+  frame = requestAnimationFrame(() => {
+    frame = undefined
+    measure()
+  })
+}
 const observe = () => {
   const el = track.value
   if (!ro || !el) return
@@ -136,10 +146,13 @@ const observe = () => {
 }
 
 onMounted(() => {
-  ro = new ResizeObserver(() => measure())
+  ro = new ResizeObserver(scheduleMeasure)
   observe()
   reveal('auto')
 })
 onUpdated(observe)
-onBeforeUnmount(() => ro?.disconnect())
+onBeforeUnmount(() => {
+  ro?.disconnect()
+  if (frame !== undefined) cancelAnimationFrame(frame)
+})
 </script>

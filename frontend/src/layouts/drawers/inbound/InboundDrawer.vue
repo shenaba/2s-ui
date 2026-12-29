@@ -1,5 +1,6 @@
 <template>
   <MDrawer
+    :key="formKey"
     :open="visible"
     :width="500"
     icon="inbound"
@@ -143,6 +144,9 @@
         </div>
       </template>
     </template>
+    <template #actions>
+      <JsonEdit kind="inbound" :source="() => inbound" :disabled="loading" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
@@ -157,6 +161,7 @@ import { checkHopInterval } from '@/types/hysteria2'
 import { push } from 'notivue'
 import RandomUtil from '@/plugins/randomUtil'
 import { protoColor } from '@/plugins/colors'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
 import Segmented from '@/components/ui/Segmented.vue'
@@ -274,6 +279,17 @@ const originalTag = ref('')
 // sat on it to wherever the port was moved (#216).
 const originalPort = ref<number | undefined>(undefined)
 const initUsers = ref<InitUsers>({ model: 'none', values: [] })
+
+// Some nested forms read their initial options only when mounted.
+const formKey = ref(0)
+function applyJson(data: Record<string, unknown>) {
+  if (hasInData.value) {
+    data.addrs ??= []
+    data.out_json ??= {}
+  }
+  inbound.value = data
+  formKey.value++
+}
 
 const isNew = computed(() => props.id == 0)
 const hasInData = computed(() => HasInData.includes(inbound.value.type))
@@ -482,7 +498,7 @@ const saveChanges = async () => {
   const isDuplicatedTag = Data().checkTag('inbound', inbound.value.id, inbound.value.tag)
   if (isDuplicatedTag) return
   // the port hopping fields live in the generated client config
-  const hopError = checkHopInterval(inbound.value.out_json)
+  const hopError = !inbound.value.realm && checkHopInterval(inbound.value.out_json)
   if (hopError) {
     push.error({ message: t(hopError) })
     return

@@ -1,5 +1,6 @@
 <template>
   <MDrawer
+    :key="formKey"
     :open="visible"
     icon="services"
     color="var(--brand)"
@@ -31,6 +32,9 @@
     <HysteriaRealm v-if="srv.type == srvTypes.HysteriaRealm" :data="srv" />
     <InTLS v-if="HasTls.includes(srv.type)" :inbound="srv" :tlsConfigs="tlsConfigs" />
     <MHint v-if="srv.type == srvTypes.Resolved">{{ $t('ui.noFields') }}</MHint>
+    <template #actions>
+      <JsonEdit kind="entity" :source="() => srv" :disabled="loading" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
@@ -40,6 +44,7 @@ import { computed, ref, watch } from 'vue'
 import Data from '@/store/modules/data'
 import RandomUtil from '@/plugins/randomUtil'
 import { SrvTypes, Srv, createSrv } from '@/types/services'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
 import MHint from '@/components/ui/MHint.vue'
@@ -68,6 +73,13 @@ const NoListen = [SrvTypes.OOMKiller]
 
 const srv = ref<Srv>(createSrv('derp', { tag: '' }))
 const loading = ref(false)
+
+// Some nested forms read their initial options only when mounted.
+const formKey = ref(0)
+function applyJson(data: Record<string, unknown>) {
+  srv.value = createSrv(srv.value.type, data)
+  formKey.value++
+}
 
 const isNew = computed(() => props.id === 0)
 

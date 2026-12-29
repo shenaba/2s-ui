@@ -138,7 +138,10 @@
                 <input class="input mono" v-model="appConfig.experimental.cache_file.cache_id" />
               </Field>
             </div>
-            <div style="margin-top: 12px;"><SwitchLabel v-model="storeFakeip" :label="$t('basic.exp.storeFakeIp')" /></div>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px;">
+              <SwitchLabel v-model="storeFakeip" :label="$t('basic.exp.storeFakeIp')" />
+              <SwitchLabel v-model="storeDns" :label="$t('basic.exp.storeDns')" />
+            </div>
           </template>
 
           <!-- Clash API -->
@@ -218,7 +221,7 @@
            rule-sets, the API dashboard, certificate providers. Each is
            referenced by its tag. -->
       <div class="card panel">
-        <div class="panel-head">{{ $t('httpClient.title') }}</div>
+        <div class="panel-head">{{ $t('httpClient.title') }} <HttpClientDocs /></div>
         <div class="panel-body">
           <div class="toolbar" style="justify-content: flex-start; margin-bottom: 10px;">
             <Btn variant="primary" sm @click="showHttpClient(-1)">
@@ -266,6 +269,7 @@ import ChipSelect from '@/components/ui/ChipSelect.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import MHint from '@/components/ui/MHint.vue'
 import CardBtn from '@/components/ui/CardBtn.vue'
+import HttpClientDocs from '@/components/HttpClientDocs.vue'
 import HttpClientDrawer from '@/layouts/drawers/basics/HttpClientDrawer.vue'
 import { HttpClient } from '@/types/httpClient'
 
@@ -506,6 +510,10 @@ const enableCacheFile = computed({
   }
 })
 
+const storeDns = computed({
+  get: () => appConfig.value.experimental.cache_file?.store_dns ?? false,
+  set: (v: boolean) => { if (appConfig.value.experimental.cache_file) appConfig.value.experimental.cache_file.store_dns = v }
+})
 const storeFakeip = computed({
   get: () => appConfig.value.experimental.cache_file?.store_fakeip ?? false,
   set: (v: boolean) => { if (appConfig.value.experimental.cache_file) appConfig.value.experimental.cache_file.store_fakeip = v }

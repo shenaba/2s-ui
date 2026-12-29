@@ -31,23 +31,18 @@
        1.14 still reads the old ones, but only as a fallback, so the panel
        writes the new names only. -->
   <QuicFields :data="data" quic />
-  <template v-if="optionMPort">
-    <Field :label="$t('rule.portRange') + ' ' + $t('commaSeparated')">
-      <input class="input mono" v-model="serverPorts" />
-    </Field>
-    <Field :label="$t('ruleset.interval') + ' (' + $t('date.s') + ')'">
-      <input class="input mono" type="number" min="0" v-model.number="hopInterval" />
-    </Field>
-  </template>
+  <PortHopping v-if="optionMPort" :data="data" />
 </template>
 
 <script lang="ts" setup>
+import { setPortHopping } from '@/types/hysteria2'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Pop from '@/components/ui/Pop.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
+import PortHopping from '../PortHopping.vue'
 import Network from '../Network.vue'
 import QuicFields from '../QuicFields.vue'
 
@@ -55,15 +50,7 @@ const props = defineProps<{ data: any }>()
 
 const optionMPort = computed({
   get: (): boolean => props.data.server_ports != undefined,
-  set: (v: boolean) => { props.data.server_ports = v ? [] : undefined },
-})
-const serverPorts = computed({
-  get: () => props.data.server_ports?.join(',') ?? '',
-  set: (v: string) => { props.data.server_ports = v.length > 0 ? v.split(',') : undefined },
-})
-const hopInterval = computed({
-  get: () => props.data.hop_interval ? parseInt(props.data.hop_interval.replace('s', '')) : 0,
-  set: (v: number) => { props.data.hop_interval = v > 0 ? v + 's' : undefined },
+  set: (v: boolean) => setPortHopping(props.data, v),
 })
 const downMbps = computed({
   get: () => props.data.down_mbps ? props.data.down_mbps : 0,

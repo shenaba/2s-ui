@@ -1,5 +1,6 @@
 <template>
   <MDrawer
+    :key="formKey"
     :open="visible"
     icon="outbound"
     :color="outColor(outbound.type)"
@@ -70,6 +71,9 @@
         <Btn variant="primary" :loading="loading" @click="linkConvert">{{ $t('submit') }}</Btn>
       </div>
     </div>
+    <template #actions>
+      <JsonEdit kind="entity" :source="() => outbound" :disabled="loading" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
@@ -84,6 +88,7 @@ import { outColor } from '@/plugins/colors'
 import { OutTypes, Outbound, createOutbound } from '@/types/outbounds'
 import { checkHopInterval } from '@/types/hysteria2'
 import { push } from 'notivue'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import Field from '@/components/ui/Field.vue'
@@ -134,6 +139,14 @@ const usesRealm = computed(() => (<any>outbound.value).realm != undefined)
 const tab = ref('basics')
 const link = ref('')
 const loading = ref(false)
+
+// Some nested forms read their initial options only when mounted.
+const formKey = ref(0)
+function applyJson(data: Record<string, unknown>) {
+  outbound.value = createOutbound(outbound.value.type, data)
+  tab.value = 'basics'
+  formKey.value++
+}
 
 const isNew = computed(() => props.id === 0)
 const subTitle = computed(() =>

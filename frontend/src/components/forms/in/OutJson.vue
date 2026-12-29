@@ -36,24 +36,22 @@
     <div v-if="type == inTypes.TUIC" style="display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 15px;">
       <SwitchLabel v-model="udpOverStream" label="UDP Over Stream" />
     </div>
-    <template v-if="type == inTypes.Hysteria || type == inTypes.Hysteria2">
-      <Field :label="$t('rule.portRange') + ' ' + $t('commaSeparated')">
-        <input class="input mono" v-model="server_ports" />
+    <template v-if="type == inTypes.Hysteria2">
+      <Field :label="$t('types.hy.bbrProfile')">
+        <Select v-model="bbrProfile">
+          <option value="">{{ $t('ui.none') }}</option>
+          <option v-for="profile in bbrProfiles" :key="profile" :value="profile">{{ profile }}</option>
+        </Select>
       </Field>
-      <!-- hop_interval_max is hysteria2-only: 1.14 picks each hop uniformly
-           from [hop_interval, hop_interval_max] instead of hopping on a fixed
-           beat. hysteria v1 has no such option, so it keeps the single field. -->
-      <div :class="{ grid2: type == inTypes.Hysteria2 }">
-        <Field :label="$t('ruleset.interval') + ' (' + $t('date.s') + ')'">
-          <input class="input mono" type="number" min="0" v-model.number="hop_interval" />
-        </Field>
-        <Field
-          v-if="type == inTypes.Hysteria2"
-          :label="$t('types.hy.hopIntervalMax') + ' (' + $t('date.s') + ')'"
-        >
-          <input class="input mono" type="number" min="0" v-model.number="hop_interval_max" />
-        </Field>
+      <div style="margin-bottom: 15px;">
+        <SwitchLabel v-model="disableChromeParrot" :label="$t('types.hy.disableChromeParrot')" />
       </div>
+    </template>
+    <template v-if="type == inTypes.Hysteria || (type == inTypes.Hysteria2 && !inData.realm)">
+      <div style="margin-bottom: 15px;">
+        <SwitchLabel v-model="portHopping" :label="$t('rule.portRange')" />
+      </div>
+      <PortHopping v-if="portHopping" :data="inData.out_json" :with-max="type == inTypes.Hysteria2" />
     </template>
     <template v-if="type == inTypes.Shadowsocks">
       <Field label="Plugin">
@@ -79,6 +77,8 @@
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
 import { computed } from 'vue'
+import PortHopping from '../out/PortHopping.vue'
+import { bbrProfiles, setPortHopping } from '@/types/hysteria2'
 import { InTypes } from '@/types/inbounds'
 import Field from '@/components/ui/Field.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
@@ -160,23 +160,23 @@ const udpRelayMode = computed({
   },
 })
 
-const server_ports = computed({
-  get: (): string => props.inData.out_json.server_ports?.join(',') ?? '',
-  set: (v: string) => { props.inData.out_json.server_ports = v.length > 0 ? v.split(',') : undefined },
+const portHopping = computed({
+  get: () => ['server_ports', 'hop_interval', 'hop_interval_max'].some(key => props.inData.out_json[key] != null),
+  set: (enabled: boolean) => setPortHopping(props.inData.out_json, enabled),
 })
-
-const hop_interval = computed({
-  get: (): number =>
-    props.inData.out_json.hop_interval ? parseInt(props.inData.out_json.hop_interval.replace('s', '')) : 0,
-  set: (v: number) => { props.inData.out_json.hop_interval = v > 0 ? v + 's' : undefined },
+const bbrProfile = computed({
+  get: () => props.inData.out_json.bbr_profile ?? '',
+  set: (value: string) => {
+    if (value) props.inData.out_json.bbr_profile = value
+    else delete props.inData.out_json.bbr_profile
+  },
 })
-
-const hop_interval_max = computed({
-  get: (): number =>
-    props.inData.out_json.hop_interval_max
-      ? parseInt(props.inData.out_json.hop_interval_max.replace('s', ''))
-      : 0,
-  set: (v: number) => { props.inData.out_json.hop_interval_max = v > 0 ? v + 's' : undefined },
+const disableChromeParrot = computed({
+  get: () => props.inData.out_json.disable_chrome_parrot === true,
+  set: (value: boolean) => {
+    if (value) props.inData.out_json.disable_chrome_parrot = true
+    else delete props.inData.out_json.disable_chrome_parrot
+  },
 })
 
 // These two ride in out_json rather than the inbound itself: sing-box has no

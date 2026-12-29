@@ -160,7 +160,7 @@ src/
 
 | 组件 | Props | Emits | Slots | 说明 |
 |---|---|---|---|---|
-| `MDrawer` | `open` `icon?` `color?` `title?` `sub?` `saveLabel?` `width=500` `loading?` | `close` `save` | default | **实体编辑弹窗**:带图标头 + Cancel/Save 脚;每次打开自动 remount 内容 |
+| `MDrawer` | `open` `icon?` `color?` `title?` `sub?` `saveLabel?` `width=500` `loading?` `saveDisabled?` | `close` `save` | default, actions（底部附加操作） | **实体编辑弹窗**:带图标头 + Cancel/Save 脚;每次打开自动 remount 内容 |
 | `Drawer` | `open` `width=460` | `close` | `title` default `footer` | 通用弹窗外壳(自定义头/脚时用） |
 | `Modal` | `open` `title?` `width=720` | `close` | default `footer` | 居中模态 |
 | `DeleteConfirm` | `open` `loading?` | `close` `confirm` | — | 删除确认框(9 个列表页共用):标题/正文/危险色全部内置,只接状态。本地删除(Rules/Dns)不传 `loading` |
