@@ -101,7 +101,7 @@ const props = defineProps<{
 }>()
 defineEmits<{ close: [] }>()
 
-const keys = ['inbounds', 'outbounds', 'clients', 'route', 'tls', 'experimental']
+const keys = ['inbounds', 'outbounds', 'clients', 'route', 'tls', 'experimental', 'config', 'rules', 'dnsservers', 'dnsrules']
 
 const loading = ref(false)
 const clearing = ref(false)

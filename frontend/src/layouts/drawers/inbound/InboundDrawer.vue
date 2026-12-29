@@ -9,9 +9,11 @@
     :sub="subTitle"
     :save-label="isNew ? $t('ui.createReload') : $t('ui.saveReload')"
     :loading="loading"
+    :save-disabled="tuicConflict"
     @close="$emit('close')"
     @save="saveChanges"
   >
+    <MHint v-if="tuicConflict" role="alert" style="margin-bottom: 12px;">{{ $t('types.tuic.udpConflict') }}</MHint>
     <div v-if="loading" style="padding: 40px 0; text-align: center; color: var(--text-3); font-size: 13px;">
       {{ $t('loading') }}
     </div>
@@ -158,6 +160,7 @@ import Data from '@/store/modules/data'
 import { InTypes, ProxyProtocolTypes, InboundTypesWithUsers, createInbound, Addr, followListenPort } from '@/types/inbounds'
 import { InitUsers, bindableClients, initUsersIncomplete, resolveInitUsers } from '@/types/clients'
 import { checkHopInterval } from '@/types/hysteria2'
+import { hasTuicUdpConflict } from '@/types/outbounds'
 import { push } from 'notivue'
 import RandomUtil from '@/plugins/randomUtil'
 import { protoColor } from '@/plugins/colors'
@@ -291,6 +294,7 @@ function applyJson(data: Record<string, unknown>) {
   formKey.value++
 }
 
+const tuicConflict = computed(() => hasTuicUdpConflict(inbound.value.type, inbound.value.out_json))
 const isNew = computed(() => props.id == 0)
 const hasInData = computed(() => HasInData.includes(inbound.value.type))
 const hasTls = computed(() => HasTls.includes(inbound.value.type))
@@ -493,7 +497,7 @@ const add_addr = () => {
 }
 
 const saveChanges = async () => {
-  if (!props.visible || loading.value) return
+  if (!props.visible || loading.value || tuicConflict.value) return
   // check duplicate tag
   const isDuplicatedTag = Data().checkTag('inbound', inbound.value.id, inbound.value.tag)
   if (isDuplicatedTag) return

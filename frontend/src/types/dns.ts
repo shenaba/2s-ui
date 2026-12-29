@@ -1,6 +1,4 @@
 export interface Dns {
-  servers: DnsServer[]
-  rules: dnsRule[]
   final?: string
   strategy?: string
   // How long a query may take before it is given up on.

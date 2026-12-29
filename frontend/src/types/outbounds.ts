@@ -1,9 +1,9 @@
-import { oTls } from "./tls"
-import { oMultiplex } from "./multiplex"
-import { Transport } from "./transport"
-import { Dial } from "./dial"
-import { QuicFields } from './httpClient'
-import { BBRProfile, Hysteria2Obfs, Hysteria2Realm } from './hysteria2'
+import type { oTls } from "./tls"
+import type { oMultiplex } from "./multiplex"
+import type { Transport } from "./transport"
+import type { Dial } from "./dial"
+import type { QuicFields } from './httpClient'
+import type { BBRProfile, Hysteria2Obfs, Hysteria2Realm } from './hysteria2'
 
 export const OutTypes = {
   Direct: 'direct',
@@ -258,6 +258,11 @@ type InterfaceMap = {
 
 // Create union type from InterfaceMap
 export type Outbound = InterfaceMap[keyof InterfaceMap]
+
+// Both the outbound editor and an inbound's client template feed sing-box TUIC.
+export function hasTuicUdpConflict(type: string, options?: Record<string, unknown>) {
+  return type === OutTypes.TUIC && options?.udp_over_stream === true && !!options.udp_relay_mode
+}
 
 // Create defaultValues object dynamically
 const defaultValues: Record<OutType, Outbound> = {

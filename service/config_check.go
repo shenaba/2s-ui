@@ -216,7 +216,7 @@ func tagUse(tx *gorm.DB, kind, tag string, removing bool) (bool, error) {
 	if tag == "" {
 		return false, nil
 	}
-	base, err := readBaseConfig(tx)
+	base, err := runtimeBase(tx)
 	if err != nil {
 		return false, err
 	}
@@ -308,7 +308,7 @@ func checkHeldEdit(tx *gorm.DB, kind, tag string) (bool, error) {
 	if err != nil || !held {
 		return false, err
 	}
-	base, err := readBaseConfig(tx)
+	base, err := runtimeBase(tx)
 	if err != nil {
 		return false, err
 	}

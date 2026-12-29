@@ -187,7 +187,7 @@ func checkReferences(box *Box, options option.Options, rawConfig []byte) error {
 		}
 		return nil
 	})
-	servers := box.dnsTransport
+	servers := box.routing.current().transport
 	_ = eachDNSRule(options, func(i int, rule option.DefaultDNSRule) error {
 		checkRuleSets("DNS", i, rule.RuleSet)
 		for _, tag := range rule.PreferredBy {
@@ -362,7 +362,7 @@ func checkNamed(path string, fields map[string]any, listens bool, box *Box, clie
 				tag, _ = child["server"].(string)
 			}
 			if tag != "" {
-				if _, found := box.dnsTransport.Transport(tag); !found {
+				if _, found := box.routing.current().transport.Transport(tag); !found {
 					report("%s: DNS server not found: %s", path, tag)
 				}
 			}

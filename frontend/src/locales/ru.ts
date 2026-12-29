@@ -143,6 +143,8 @@ export default {
     value: "Значение",
   },
   actions: {
+    sort: "Изменить порядок",
+    import: "Импортировать",
     applyForm: "Применить к форме",
     useServer: "Версия сервера",
     keepDraft: "Оставить мои правки",
@@ -573,6 +575,7 @@ export default {
       extArgs: "Дополнительные аргументы",
     },
     tuic: {
+      udpConflict: "Отключите UDP Over Stream или очистите поле UDP Relay Mode. TUIC не поддерживает оба режима одновременно.",
       congControl: "Контроль перегрузок",
       authTimeout: "Таймаут аутентификации",
       hb: "Сердцебиение",
@@ -825,6 +828,14 @@ export default {
     testUrlDefault: "URL проверки sing-box по умолчанию",
   },
   rule: {
+    name: "Имя правила (необязательно)",
+    conditions: "Условия",
+    any: "Любой запрос",
+    drag: "Перетащите для сортировки",
+    up: "Выше",
+    down: "Ниже",
+    empty: "Нет правил",
+    preserved: "Параметры, сохранённые в JSON",
     add: "Добавить правило",
     simple: "Простое",
     logical: "Логическое",

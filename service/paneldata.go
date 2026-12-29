@@ -251,6 +251,15 @@ func (s *PanelDataService) configHalf(hostname string) (map[string]interface{}, 
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if data["rules"], err = (&RouteRuleService{}).GetAll(); err != nil {
+		return nil, 0, 0, err
+	}
+	if data["dnsrules"], err = (&DnsRuleService{}).GetAll(); err != nil {
+		return nil, 0, 0, err
+	}
+	if data["dnsservers"], err = (&DnsServerService{}).GetAll(); err != nil {
+		return nil, 0, 0, err
+	}
 	data["config"] = json.RawMessage(config)
 	data["configStamp"] = ConfigStamp(config)
 	data["clients"] = clients

@@ -349,6 +349,28 @@ select one node to browse further. The authenticated `api/accessRecords` endpoin
 aggregates enabled nodes. A token request to `apiv2/accessRecords` returns only
 that node's history.
 
+## Routing and DNS
+
+**Back up the database before upgrading.** On first startup the panel moves
+`route.rules`, `dns.rules` and `dns.servers` into separate tables in their
+original order. Older versions cannot read those tables. Restore the pre-upgrade
+backup if you downgrade. For duplicate DNS tags, migration keeps the first
+entry and logs a warning. Check the DNS editor for any legacy server the panel
+could not convert. The core may need that entry corrected before it can start.
+
+Saving a rule, rule-set or DNS server applies it immediately. Dragging, using the
+arrow buttons and toggling a rule also save immediately. Disabled rules keep
+their place. The page's Save button applies the base settings. Saving a
+rule-set leaves those drafts alone. Ordinary rule changes apply to new
+connections while existing ones continue. Some configurations, including
+FakeIP and TUN route address sets, still require a core restart.
+
+API clients can read `apiv2/rules`, `apiv2/dnsrules` and `apiv2/dnsservers`
+or the corresponding fields in `apiv2/load`. Use the same object names with
+`apiv2/save`. Send the row's `id` and `stamp` when editing or deleting, and
+the original `from` and new `ids` arrays when sorting. The base `config`
+still holds `route.rule_set` and rejects the three lists moved to tables.
+
 ## Domains & Certificates
 
 Everything TLS lives in the **Domains & Certificates** tab of Panel Settings.

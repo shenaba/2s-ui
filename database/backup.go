@@ -70,6 +70,9 @@ func GetDb(exclude string) ([]byte, error) {
 	// two lists stay diffable.
 	err = backupDb.AutoMigrate(
 		&model.Setting{},
+		&model.RouteRule{},
+		&model.DnsRule{},
+		&model.DnsServer{},
 		&model.Tls{},
 		&model.Inbound{},
 		&model.Outbound{},
@@ -104,12 +107,36 @@ func GetDb(exclude string) ([]byte, error) {
 	var changes []model.Changes
 
 	// Perform scans and handle errors
-	if err := db.Model(&model.Setting{}).Scan(&settings).Error; err != nil {
+	// The rule sets in settings and the rules referencing them must come
+	// from one snapshot, including when an import commits during a backup.
+	var servers []model.DnsServer
+	var routeRules []model.RouteRule
+	var dnsRules []model.DnsRule
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for _, rows := range []any{&settings, &servers, &routeRules, &dnsRules} {
+			if err := tx.Find(rows).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
-	} else if len(settings) > 0 {
+	}
+	if len(settings) > 0 {
 		if err := backupDb.CreateInBatches(settings, backupBatchSize).Error; err != nil {
 			return nil, err
 		}
+	}
+	if len(servers) > 0 {
+		if err := backupDb.CreateInBatches(servers, backupBatchSize).Error; err != nil {
+			return nil, err
+		}
+	}
+	if err := backupRules(backupDb, routeRules, func(row model.RouteRule) (uint, bool) { return row.Id, row.Enable }); err != nil {
+		return nil, err
+	}
+	if err := backupRules(backupDb, dnsRules, func(row model.DnsRule) (uint, bool) { return row.Id, row.Enable }); err != nil {
+		return nil, err
 	}
 	if err := db.Model(&model.Tls{}).Scan(&tls).Error; err != nil {
 		return nil, err
@@ -373,4 +400,20 @@ func quickCheck(db *gorm.DB) error {
 		results = append(results[:3], "...")
 	}
 	return common.NewErrorf("Database integrity check failed: %s", strings.Join(results, "; "))
+}
+
+func backupRules[T any](dest *gorm.DB, rows []T, state func(T) (uint, bool)) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	var off []uint
+	for _, row := range rows {
+		if id, on := state(row); !on {
+			off = append(off, id)
+		}
+	}
+	if err := dest.CreateInBatches(rows, backupBatchSize).Error; err != nil {
+		return err
+	}
+	return keepDisabled(dest, new(T), off)
 }

@@ -143,6 +143,8 @@ export default {
     value: "Giá trị",
   },
   actions: {
+    sort: "Sắp xếp",
+    import: "Nhập",
     applyForm: "Áp dụng vào biểu mẫu",
     useServer: "Dùng bản trên máy chủ",
     keepDraft: "Giữ thay đổi của tôi",
@@ -572,6 +574,7 @@ export default {
       extArgs: "Đối số Bổ sung",
     },
     tuic: {
+      udpConflict: "Hãy tắt UDP Over Stream hoặc bỏ chọn UDP Relay Mode. TUIC không thể dùng cả hai cùng lúc.",
       congControl: "Kiểm soát Tắc nghẽn",
       authTimeout: "Thời gian chờ Xác thực",
       hb: "Nhịp tim",
@@ -824,6 +827,14 @@ export default {
     testUrlDefault: "URL kiểm tra mặc định của sing-box",
   },
   rule: {
+    name: "Tên quy tắc (tùy chọn)",
+    conditions: "Điều kiện",
+    any: "Khớp tất cả",
+    drag: "Kéo để sắp xếp",
+    up: "Di chuyển lên",
+    down: "Di chuyển xuống",
+    empty: "Chưa có quy tắc",
+    preserved: "Tùy chọn được giữ trong JSON",
     add: "Thêm Quy tắc",
     simple: "Đơn giản",
     logical: "Logic",

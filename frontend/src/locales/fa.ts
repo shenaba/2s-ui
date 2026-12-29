@@ -143,6 +143,8 @@ export default {
     value: "مقدار",
   },
   actions: {
+    sort: "مرتب‌سازی",
+    import: "وارد کردن",
     applyForm: "اعمال در فرم",
     useServer: "استفاده از نسخه سرور",
     keepDraft: "حفظ تغییرات من",
@@ -572,6 +574,7 @@ export default {
       extArgs: "آرگومان‌های اضافی",
     },
     tuic: {
+      udpConflict: "در TUIC نمی‌توان هر دو حالت را هم‌زمان به کار برد. UDP Over Stream را خاموش کنید یا انتخاب UDP Relay Mode را پاک کنید.",
       congControl: "کنترل ازدحام",
       authTimeout: "مهلت احراز هویت",
       hb: "ضربان قلب",
@@ -824,6 +827,14 @@ export default {
     testUrlDefault: "آدرس تست پیش‌فرض sing-box",
   },
   rule: {
+    name: "نام قانون (اختیاری)",
+    conditions: "شرایط",
+    any: "تطبیق با همه",
+    drag: "برای مرتب‌سازی بکشید",
+    up: "انتقال به بالا",
+    down: "انتقال به پایین",
+    empty: "هنوز قانونی وجود ندارد",
+    preserved: "گزینه‌های حفظ‌شده در JSON",
     add: "ایجاد قانون",
     simple: "ساده",
     logical: "منطقی",

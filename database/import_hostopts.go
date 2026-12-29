@@ -137,6 +137,20 @@ func stripImportedHostOptions(tx *gorm.DB) ([]string, error) {
 		}
 	}
 
+	if tx.Migrator().HasTable(&model.DnsServer{}) {
+		var servers []model.DnsServer
+		if err := tx.Select("id,tag,CAST(options AS BLOB) AS options").Find(&servers).Error; err != nil {
+			return nil, err
+		}
+		for _, server := range servers {
+			if err := clean(&model.DnsServer{}, server.Id, "options", server.Options, "DNS server "+server.Tag, func(options map[string]interface{}) []string {
+				return dropKeys(options, tlsHostOptions, true)
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	var tlsRows []model.Tls
 	if tx.Migrator().HasTable(&model.Tls{}) {
 		if err := tx.Select("id,name,CAST(server AS BLOB) AS server").Find(&tlsRows).Error; err != nil {

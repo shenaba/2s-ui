@@ -374,7 +374,7 @@ const ntpInterval = computed({
 })
 
 /* ---------------- ntp dial (mirrors the old shared Dial.vue) ---------------- */
-const dialDnsTags = computed((): string[] => Data().config.dns?.servers?.map((d: any) => d.tag) ?? [])
+const dialDnsTags = computed((): string[] => Data().dnsservers.map((d: any) => d.tag) ?? [])
 
 const connectTimeout = computed({
   get: () => appConfig.value.ntp?.connect_timeout ? parseInt(appConfig.value.ntp.connect_timeout.replace('s', '')) : 5,

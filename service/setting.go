@@ -67,6 +67,7 @@ var protectedSettings = map[string]bool{
 	"secret":               true,
 	"installId":            true,
 	"config":               true,
+	routingRowsKey:         true,
 	"version":              true,
 	"globalResetLast":      true,
 	"globalResetArmed":     true,
@@ -294,9 +295,14 @@ func (s *SettingService) ResetSettings() error {
 	db := database.GetDB()
 	// Clients survive a settings reset. Re-running their one-time sort on
 	// the next start would discard every priority set since the upgrade.
-	return db.Where("key NOT IN ?", []string{
-		database.MigratedClientOrderKey, database.RoutingDefaultsProfileKey,
-	}).Delete(model.Setting{}).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := clearRouting(tx); err != nil {
+			return err
+		}
+		return tx.Where("key NOT IN ?", []string{
+			database.MigratedClientOrderKey, database.RoutingDefaultsProfileKey,
+		}).Delete(model.Setting{}).Error
+	})
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {

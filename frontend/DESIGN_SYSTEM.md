@@ -131,7 +131,7 @@ src/
 |---|---|---|---|
 | `DPanel` | `title` `sub?` `pad=20` | `right` default | 面板卡(标题行 + 右槽 + 内容);`pad=0` 用于信息行列表 |
 | `EntityCard` | `title` `type?` `color?` `icon?` `rows:EntityRow[]` | `chip` `actions` | 实体卡(Outbounds/Services/TLS…);`rows` = `{k,v,mono?,color?}[]`;`#actions` 放 `CardBtn` |
-| `RuleCard` | `n` `logical?` `mode?` `action` `targetKey` `target?` `rules` `invert?` | `actions` | 编号规则卡(Rules/DNS),`@edit`/`@del` |
+| `RuleTable` | `rows` `dns?` `busy` | — | `components/RuleTable.vue` · `@edit` / `@remove` / `@sort` / `@toggle` |
 | `SettingsGroup` | `title?` `desc?` | default | Settings 卡片容器 |
 | `SRow` | `label` `hint?` | default | Settings 行(左标签 + 右控件,移动端纵排) |
 | `ToggleRow` | `modelValue` `label` `desc?` | — | Settings 开关行 |

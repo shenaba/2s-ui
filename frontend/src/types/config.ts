@@ -19,7 +19,6 @@ export interface Ntp extends Dial{
 }
 
 interface Route {
-  rules: RouteRule[] | RouteRuleLogical[]
   rule_set: RouteRuleSet[]
   final?: string,
   auto_detect_interface?: boolean
@@ -36,38 +35,6 @@ interface Route {
   // Tag of a shared client in http_clients, used by remote rule-sets that
   // name none of their own.
   default_http_client?: string
-}
-
-interface RouteRule       {
-  inbound?: string[] | string
-  ip_version?: 4 | 6,
-  network?: "tcp" | "udp" | "icmp"
-  auth_user?: string[]
-  protocol?: string[] | string
-  domain?: string[] | string
-  domain_suffix?: string[] | string
-  domain_keyword?: string[] | string
-  domain_regex?: string[] | string
-  source_ip_cidr?: string[] | string
-  source_ip_is_private?: boolean
-  ip_cidr?: string[] | string
-  ip_is_private?: boolean
-  source_port?: number[] | number
-  source_port_range?: string[] | string
-  port?: number[] | number
-  port_range?: string[] | string
-  clash_mode?: string
-  rule_set?: string[] | string
-  invert?: boolean
-  outbound: string
-}
-
-interface RouteRuleLogical {
-  type: "logical"
-  mode: "and" | "or"
-  rules: RouteRule[]
-  invert?: boolean
-  outbound: string
 }
 
 interface RouteRuleSet {

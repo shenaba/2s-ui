@@ -1,6 +1,7 @@
 <template>
   <MDrawer
     :open="open"
+    :loading="busy"
     icon="rules"
     :color="form.type === 'remote' ? 'var(--violet)' : 'var(--cyan)'"
     :title="isNew ? $t('ui.rsNew') : form.tag"
@@ -68,6 +69,7 @@ import { downloadClient, downloadOptions, downloadVia, initialDownloadVia, migra
 
 const props = defineProps<{
   open: boolean
+  busy: boolean
   index: number
   data: string
   outTags: string[]
@@ -76,14 +78,14 @@ const emit = defineEmits<{ close: []; save: [data: ruleset] }>()
 
 const isNew = computed(() => props.index === -1)
 
-const form = ref<ruleset>(<ruleset>{})
+const form = ref<ruleset>({ type: 'local', tag: '', format: 'binary' })
 
 function init() {
   if (props.index !== -1) {
     form.value = <ruleset>JSON.parse(props.data)
     migrateDownloadDetour(form.value)
   } else {
-    form.value = <ruleset>{ type: 'local', tag: 'rs-' + RandomUtil.randomSeq(3), format: 'binary' }
+    form.value = { type: 'local', tag: 'rs-' + RandomUtil.randomSeq(3), format: 'binary' }
   }
 }
 watch(() => props.open, (v) => { if (v) init() })

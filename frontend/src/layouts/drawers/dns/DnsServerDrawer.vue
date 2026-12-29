@@ -2,13 +2,14 @@
   <MDrawer
     :key="formKey"
     :open="open"
+    :loading="busy"
     icon="dns"
     :color="dnsColor(server.type)"
     :title="isNew ? $t('ui.dnssNew') : server.tag"
     :sub="$t('ui.dnssSub')"
     :save-label="isNew ? $t('ui.create') : $t('actions.save')"
     :width="500"
-    @close="$emit('close')"
+    @close="!busy && $emit('close')"
     @save="$emit('save', server)"
   >
     <div class="grid2">
@@ -119,7 +120,7 @@
       <Headers :data="server" />
     </template>
     <template #actions>
-      <JsonEdit kind="dns" :source="() => server" @apply="applyJson" />
+      <JsonEdit :disabled="busy" kind="dns" :source="() => server" @apply="applyJson" />
     </template>
   </MDrawer>
 </template>
@@ -144,6 +145,7 @@ import { DnsTypes, createDnsServer, DnsServer } from '@/types/dns'
 
 const props = defineProps<{
   open: boolean
+  busy?: boolean
   index: number
   data: string
   endpointTags: Record<string, string[]>

@@ -9,9 +9,11 @@
     :save-label="isNew ? $t('ui.create') : $t('actions.save')"
     :width="500"
     :loading="loading"
+    :save-disabled="tuicConflict"
     @close="$emit('close')"
     @save="saveChanges"
   >
+    <MHint v-if="tuicConflict" role="alert" style="margin-bottom: 12px;">{{ $t('types.tuic.udpConflict') }}</MHint>
     <Tabs v-model="tab" :tabs="tabs" />
 
     <!-- ===================== basics ===================== -->
@@ -85,8 +87,9 @@ import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
 import RandomUtil from '@/plugins/randomUtil'
 import { outColor } from '@/plugins/colors'
-import { OutTypes, Outbound, createOutbound } from '@/types/outbounds'
+import { OutTypes, Outbound, createOutbound, hasTuicUdpConflict } from '@/types/outbounds'
 import { checkHopInterval } from '@/types/hysteria2'
+import MHint from '@/components/ui/MHint.vue'
 import { push } from 'notivue'
 import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
@@ -148,6 +151,7 @@ function applyJson(data: Record<string, unknown>) {
   formKey.value++
 }
 
+const tuicConflict = computed(() => hasTuicUdpConflict(outbound.value.type, outbound.value))
 const isNew = computed(() => props.id === 0)
 const subTitle = computed(() =>
   outbound.value.type + (outbound.value.server ? ' · ' + outbound.value.server : ''))
@@ -184,7 +188,7 @@ const outboundType = computed({
 })
 
 const saveChanges = async () => {
-  if (!props.visible) return
+  if (!props.visible || loading.value || tuicConflict.value) return
   // check duplicate tag
   const isDuplicatedTag = Data().checkTag('outbound', props.id, outbound.value.tag)
   if (isDuplicatedTag) return

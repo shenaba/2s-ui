@@ -143,6 +143,8 @@ export default {
     value: "值",
   },
   actions: {
+    sort: "排序",
+    import: "导入",
     applyForm: "应用到表单",
     useServer: "使用服务器版本",
     keepDraft: "保留我的修改",
@@ -572,6 +574,7 @@ export default {
       extArgs: "额外参数",
     },
     tuic: {
+      udpConflict: "TUIC 不能同时使用两种 UDP 模式。请关闭 UDP Over Stream，或将 UDP Relay Mode 设为「无」。",
       congControl: "拥塞控制",
       authTimeout: "认证超时",
       hb: "心跳包",
@@ -843,6 +846,14 @@ export default {
     testUrlDefault: "sing-box 默认测试地址",
   },
   rule: {
+    name: "规则名称（可选）",
+    conditions: "匹配条件",
+    any: "全部匹配",
+    drag: "拖动排序",
+    up: "上移",
+    down: "下移",
+    empty: "暂无规则",
+    preserved: "以下选项保留在 JSON 中",
     add: "添加规则",
     simple: "简单",
     logical: "逻辑",
