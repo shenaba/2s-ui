@@ -159,7 +159,7 @@ var subInjectedTags = []string{"proxy", "auto", "direct"}
 
 const SubBlockOutboundTag = "block"
 
-// A custom group owns the name even when referenced before its declaration.
+// A custom outbound owns the name even when referenced before its declaration.
 // A rule or final can also name the built-in without any groups at all.
 func usesSubBlockOutbound(template map[string]interface{}, members map[string][]string) bool {
 	if _, custom := members[SubBlockOutboundTag]; custom {
@@ -184,10 +184,12 @@ func usesSubBlockOutbound(template map[string]interface{}, members map[string][]
 }
 
 // SubOutboundGroup is one entry of the template's outbound_groups: a sing-box
-// selector or urltest whose members the generator resolves per subscriber.
+// selector or urltest whose members the generator resolves per subscriber, or
+// a custom-tagged direct or block outbound passed through as written.
 type SubOutboundGroup struct {
-	Tag string
-	// Members as written: other groups, the injected tags, or "all". A route
+	Type string
+	Tag  string
+	// Members as written: other entries, the injected tags, or "all". A route
 	// is picked by Filter, never by name: its tag is built per subscriber
 	// (remarks, a "-2" for a collision), so a name in a shared template is a
 	// typo nobody would see.
@@ -242,6 +244,15 @@ func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
 		if err != nil {
 			return nil, common.NewErrorf("outbound_groups[%d]: %v", i, err)
 		}
+		if group.Type == "direct" {
+			_, server, err := parseSubDomainResolver(config["domain_resolver"])
+			if err != nil {
+				return nil, common.NewErrorf("outbound_groups[%d] domain_resolver: %v", i, err)
+			}
+			if server != "" && !slices.Contains(subDNSServerTags(template), server) {
+				return nil, common.NewErrorf("outbound_groups[%d] domain_resolver: %q is not one of the template's dns.servers", i, server)
+			}
+		}
 		if _, dup := members[group.Tag]; dup {
 			return nil, common.NewErrorf("outbound_groups: duplicate tag %q", group.Tag)
 		}
@@ -288,8 +299,9 @@ func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, err
 	// subscriber's sing-box reject the whole config.
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	group := SubOutboundGroup{Tag: tag}
-	switch config["type"] {
+	outboundType, _ := config["type"].(string)
+	group := SubOutboundGroup{Type: outboundType, Tag: tag}
+	switch outboundType {
 	case "selector":
 		var settings struct {
 			Type   string `json:"type"`
@@ -308,23 +320,51 @@ func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, err
 		}
 		err = decoder.Decode(&settings)
 		group.Members, group.Filter = settings.Outbounds, settings.Filter
+	case "direct":
+		var settings struct {
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
+			option.DirectOutboundOptions
+		}
+		err = decoder.Decode(&settings)
+		if err == nil {
+			// encoding/json does not run sing-box's UnmarshalJSONContext, and
+			// direct.NewOutbound rejects these at startup on the subscriber.
+			switch {
+			case settings.Detour != "":
+				err = common.NewError("detour is not supported in direct outbound")
+			case settings.OverrideAddress != "" || settings.OverridePort != 0:
+				err = common.NewError("override_address and override_port are not supported in direct outbound")
+			case settings.ProxyProtocol != 0:
+				err = common.NewError("proxy_protocol is not supported in direct outbound")
+			}
+		}
+	case "block":
+		var settings struct {
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
+			option.StubOptions
+		}
+		err = decoder.Decode(&settings)
 	default:
-		return SubOutboundGroup{}, common.NewErrorf("group %q: type must be selector or urltest", tag)
+		return SubOutboundGroup{}, common.NewErrorf("group %q: type must be selector, urltest, direct or block", tag)
 	}
 	if err != nil {
 		return SubOutboundGroup{}, common.NewErrorf("group %q: %v", tag, err)
 	}
-	for _, member := range group.Members {
-		if member == "" {
-			return SubOutboundGroup{}, common.NewErrorf("group %q: empty member", tag)
+	if group.Type == "selector" || group.Type == "urltest" {
+		for _, member := range group.Members {
+			if member == "" {
+				return SubOutboundGroup{}, common.NewErrorf("group %q: empty member", tag)
+			}
 		}
-	}
-	if len(group.Members) == 0 && group.Filter == "" {
-		return SubOutboundGroup{}, common.NewErrorf("group %q: needs outbounds, a filter, or both", tag)
-	}
-	if group.Filter != "" {
-		if _, err := regexp.Compile(group.Filter); err != nil {
-			return SubOutboundGroup{}, common.NewErrorf("group %q: invalid filter: %v", tag, err)
+		if len(group.Members) == 0 && group.Filter == "" {
+			return SubOutboundGroup{}, common.NewErrorf("group %q: needs outbounds, a filter, or both", tag)
+		}
+		if group.Filter != "" {
+			if _, err := regexp.Compile(group.Filter); err != nil {
+				return SubOutboundGroup{}, common.NewErrorf("group %q: invalid filter: %v", tag, err)
+			}
 		}
 	}
 	group.Config = make(map[string]interface{}, len(config))

@@ -88,28 +88,34 @@ English · Farsi · Vietnamese · Chinese (Simplified) · Chinese (Traditional) 
 
 ## sing-box 订阅分组
 
-「设置 → JSON 订阅」的模板里可以写顶层 `outbound_groups`，为 `?format=json` 订阅添加 sing-box 的 `selector` / `urltest` 分组，`rules` 的 `outbound` 和 `final` 可以指向这些组。成员写法与 Clash 模板的 `proxy-groups` 一致，由面板按每个订阅者展开。
+「设置 → JSON 订阅」的模板里可以写顶层 `outbound_groups`，为 `?format=json` 订阅添加 sing-box 的 `selector` / `urltest` 分组，也可直接声明自定义标签的 `direct` / `block` 出站，`rules` 的 `outbound` 和 `final` 可以指向它们。分组成员写法与 Clash 模板的 `proxy-groups` 一致，由面板按每个订阅者展开。
 
 <details>
   <summary>成员写法与示例</summary>
 
 - `all`（不区分大小写）展开为该订阅者的全部节点。与 Clash 模板不同，这里不需要打开开关，`all` 总会展开；
 - `filter` 是正则，匹配到的节点追加到成员之后。要选单个节点，写 `^节点名$`；
-- 其余成员只能是其他分组或 `proxy`、`auto`、`direct`、`block`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
-- `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`。
+- 其余成员只能是 `outbound_groups` 中的其他条目或 `proxy`、`auto`、`direct`、`block`，写错会在保存时报错。节点标签因订阅者而异，不能直接写在成员里；
+- `default` 指向某个节点而该订阅者没有时，会被省略；没有节点的订阅者也会跳过 `auto`；
+- `type: "direct"` 和 `type: "block"` 可直接声明自定义标签的直连或阻断出站（无需用单成员 `selector` 包装），支持标准 sing-box 选项（如 `direct` 的 `domain_resolver`），可被其他分组、`rules[].outbound` 和 `final` 引用。
 
 ```json
 {
   "outbound_groups": [
+    { "type": "direct", "tag": "直连" },
+    { "type": "block", "tag": "广告拦截" },
     { "type": "urltest", "tag": "自动选择", "outbounds": ["all"], "interval": "10m" },
     { "type": "selector", "tag": "日本", "filter": "日本|JP" },
-    { "type": "selector", "tag": "视频", "outbounds": ["自动选择", "日本", "direct"], "default": "自动选择" }
+    { "type": "selector", "tag": "视频", "outbounds": ["自动选择", "日本", "直连"], "default": "自动选择" }
   ],
-  "rules": [{ "action": "route", "domain_suffix": ["youtube.com"], "outbound": "视频" }]
+  "rules": [
+    { "action": "route", "domain_suffix": ["youtube.com"], "outbound": "视频" },
+    { "action": "route", "domain_suffix": ["ads.example.com"], "outbound": "广告拦截" }
+  ]
 }
 ```
 
-展开后成员为空的组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作组名；节点与组同名时，节点会被改名。自定义分组 `block` 保留原名并优先匹配。没有同名分组时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
+展开后成员为空的 `selector` / `urltest` 组会变成只含 `direct` 的选择组，保证引用它的规则仍然有效。`proxy`、`auto`、`direct`、`all` 不能用作条目标签；节点与条目同名时，节点会被改名。自定义条目 `block` 保留原名并优先匹配。没有同名条目时，在分组成员、`rules[].outbound` 或 `final` 中引用 `block` 会加入内置 `type: "block"` 出站，此时同名节点会被改名。默认 `proxy` 选择组不包含内置阻断出站。
 
 </details>
 

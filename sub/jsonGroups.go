@@ -11,10 +11,11 @@ import (
 // The JSON template's outbound_groups: selectors and urltests the operator
 // writes once, resolved per subscriber the way the Clash template's
 // proxy-groups are (buildProxyGroups) -- "all" for every selectable route, a
-// filter regex to pick routes by tag. The subscriber's sing-box has neither:
-// both are expanded here, and filter is never sent (service.SubOutboundGroup's
-// Config leaves it out), since sing-box rejects the whole config on a field it
-// does not know.
+// filter regex to pick routes by tag -- plus custom-tagged direct and block
+// outbounds passed through as written. The subscriber's sing-box has neither
+// "all" nor filter: both are expanded here, and filter is never sent
+// (service.SubOutboundGroup's Config leaves it out), since sing-box rejects
+// the whole config on a field it does not know.
 //
 // One template serves every subscriber, and each has its own routes, so what
 // one of them lacks is skipped rather than failing their fetch: "auto" for a
@@ -42,6 +43,14 @@ func appendOutboundGroups(outbounds []map[string]interface{}, groups []service.S
 		known[group.Tag] = true
 	}
 	for _, group := range groups {
+		if group.Type == "direct" || group.Type == "block" {
+			config := make(map[string]interface{}, len(group.Config))
+			for key, value := range group.Config {
+				config[key] = value
+			}
+			outbounds = append(outbounds, config)
+			continue
+		}
 		var members []string
 		for _, member := range expandAllProxyTag(group.Members, routes) {
 			if known[member] {

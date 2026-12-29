@@ -47,12 +47,13 @@ func seedEmptyClient(t *testing.T, subId string) {
 }
 
 type subOutbound struct {
-	Type     string   `json:"type"`
-	Tag      string   `json:"tag"`
-	Members  []string `json:"outbounds"`
-	Default  string   `json:"default"`
-	Interval string   `json:"interval"`
-	Filter   *string  `json:"filter"`
+	Type           string      `json:"type"`
+	Tag            string      `json:"tag"`
+	Members        []string    `json:"outbounds"`
+	Default        string      `json:"default"`
+	Interval       string      `json:"interval"`
+	Filter         *string     `json:"filter"`
+	DomainResolver interface{} `json:"domain_resolver"`
 }
 
 func subJson(t *testing.T, subId string) (string, map[string]subOutbound, map[string]interface{}) {
@@ -229,6 +230,163 @@ func TestJsonBlockRoutingTargets(t *testing.T) {
 	}
 }
 
+// Custom direct and block outbounds in outbound_groups ship as written -- with
+// their sing-box options intact and without degrading to a selector when a
+// subscriber has no routes -- and do not trigger injection of the built-in
+// "block" outbound unless "block" itself is referenced.
+func TestJsonOutboundGroupsDirectAndBlock(t *testing.T) {
+	const directBlockTemplate = `{
+		"dns": {
+			"servers": [{"type":"local","tag":"dns-direct"}]
+		},
+		"outbound_groups": [
+			{"type":"direct","tag":"🎯 Direct","domain_resolver":"dns-direct"},
+			{"type":"block","tag":"🚫 Block"},
+			{"type":"selector","tag":"选择","outbounds":["proxy","🎯 Direct","🚫 Block","all"],"default":"🎯 Direct"},
+			{"type":"selector","tag":"拦截","outbounds":["🚫 Block","🎯 Direct"],"default":"🚫 Block"}
+		],
+		"rules": [
+			{"action":"route","domain_suffix":["direct.example.org"],"outbound":"🎯 Direct"},
+			{"action":"route","domain_suffix":["ads.example.org"],"outbound":"🚫 Block"}
+		],
+		"final": "🎯 Direct"
+	}`
+
+	setupSubDB(t)
+	setSubJsonExt(t, `{}`)
+	if err := saveSubJsonExt(t, directBlockTemplate); err != nil {
+		t.Fatal(err)
+	}
+	seedMultiAddrClient(t, "multi", `[{"server":"192.0.2.1","server_port":443,"remark":"-jp"},
+		{"server":"192.0.2.2","server_port":443,"remark":"-us"}]`)
+	seedEmptyClient(t, "empty")
+
+	for _, tc := range []struct {
+		id         string
+		wantChoice []string
+	}{
+		{"multi", []string{"proxy", "🎯 Direct", "🚫 Block", "multi-in-jp", "multi-in-us"}},
+		{"empty", []string{"proxy", "🎯 Direct", "🚫 Block"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			raw, outbounds, route := subJson(t, tc.id)
+			if got := outbounds["🎯 Direct"]; got.Type != "direct" || got.DomainResolver != "dns-direct" || got.Members != nil {
+				t.Errorf("🎯 Direct: got %+v", got)
+			}
+			if got := outbounds["🚫 Block"]; got.Type != "block" || got.Members != nil {
+				t.Errorf("🚫 Block: got %+v", got)
+			}
+			if _, hasBuiltinBlock := outbounds["block"]; hasBuiltinBlock {
+				t.Errorf("built-in block outbound must not be injected when only custom block tag is referenced")
+			}
+			if got := outbounds["选择"]; got.Type != "selector" || got.Default != "🎯 Direct" || !reflect.DeepEqual(got.Members, tc.wantChoice) {
+				t.Errorf("选择: got %+v, want members %v", got, tc.wantChoice)
+			}
+			if got := outbounds["拦截"]; got.Type != "selector" || got.Default != "🚫 Block" || !reflect.DeepEqual(got.Members, []string{"🚫 Block", "🎯 Direct"}) {
+				t.Errorf("拦截: got %+v", got)
+			}
+			if route["final"] != "🎯 Direct" {
+				t.Errorf("route.final: want 🎯 Direct, got %v", route["final"])
+			}
+			rules, _ := route["rules"].([]interface{})
+			if len(rules) != 2 {
+				t.Fatalf("route.rules: want 2 rules, got %v", route["rules"])
+			}
+			buildSingBox(t, raw)
+		})
+	}
+
+	t.Run("final custom block and object domain_resolver", func(t *testing.T) {
+		const tmpl = `{
+			"dns": {
+				"servers": [{"type":"local","tag":"dns-direct"}]
+			},
+			"outbound_groups": [
+				{"type":"direct","tag":"🎯 Direct","domain_resolver":{"server":"dns-direct","strategy":"ipv4_only"}},
+				{"type":"block","tag":"🚫 Block"}
+			],
+			"final": "🚫 Block"
+		}`
+		if err := saveSubJsonExt(t, tmpl); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"multi", "empty"} {
+			raw, outbounds, route := subJson(t, id)
+			wantResolver := map[string]interface{}{"server": "dns-direct", "strategy": "ipv4_only"}
+			if got := outbounds["🎯 Direct"]; got.Type != "direct" || !reflect.DeepEqual(got.DomainResolver, wantResolver) || got.Members != nil {
+				t.Errorf("%s 🎯 Direct: got %+v", id, got)
+			}
+			if got := outbounds["🚫 Block"]; got.Type != "block" || got.Members != nil {
+				t.Errorf("%s 🚫 Block: got %+v", id, got)
+			}
+			if _, hasBuiltinBlock := outbounds["block"]; hasBuiltinBlock {
+				t.Errorf("%s: built-in block outbound must not be injected", id)
+			}
+			if route["final"] != "🚫 Block" {
+				t.Errorf("%s route.final: got %v", id, route["final"])
+			}
+			buildSingBox(t, raw)
+		}
+	})
+}
+
+// A custom type:"block" outbound named "block" owns the tag and emits a single
+// "block" outbound without colliding with the built-in injection path.
+func TestJsonOutboundGroupsCustomBlockTag(t *testing.T) {
+	const tmpl = `{
+		"outbound_groups": [
+			{"type":"block","tag":"block"},
+			{"type":"selector","tag":"choice","outbounds":["block","direct"],"default":"block"}
+		],
+		"rules": [{"action":"route","domain_suffix":["ads.example.org"],"outbound":"block"}],
+		"final": "block"
+	}`
+	setupSubDB(t)
+	setSubJsonExt(t, `{}`)
+	if err := saveSubJsonExt(t, tmpl); err != nil {
+		t.Fatal(err)
+	}
+	seedLocalIPv6Client(t, "local", "")
+	seedEmptyClient(t, "empty")
+
+	for _, id := range []string{"local", "empty"} {
+		t.Run(id, func(t *testing.T) {
+			raw, outbounds, route := subJson(t, id)
+			if got := outbounds["block"]; got.Type != "block" || got.Members != nil {
+				t.Fatalf("block: got %+v", got)
+			}
+			if got := outbounds["choice"]; got.Default != "block" || !reflect.DeepEqual(got.Members, []string{"block", "direct"}) {
+				t.Errorf("choice: got %+v", got)
+			}
+			if route["final"] != "block" {
+				t.Errorf("route.final: got %v", route["final"])
+			}
+			buildSingBox(t, raw)
+		})
+	}
+}
+
+// A route named like a custom direct or block outbound is renamed, just like
+// one colliding with a selector/urltest group tag.
+func TestJsonOutboundDirectBlockTagRenamesRoute(t *testing.T) {
+	for _, outboundType := range []string{"direct", "block"} {
+		t.Run(outboundType, func(t *testing.T) {
+			setupSubDB(t)
+			seedLocalIPv6Client(t, "local", "")
+			setSubJsonExt(t, `{"outbound_groups":[{"type":"`+outboundType+`","tag":"v6-in"}]}`)
+
+			raw, outbounds, _ := subJson(t, "local")
+			if outbounds["v6-in-2"].Type != "vless" {
+				t.Fatalf("the route should have been renamed v6-in-2\n%s", raw)
+			}
+			if got := outbounds["v6-in"]; got.Type != outboundType || got.Members != nil {
+				t.Errorf("v6-in: want type %q with no members, got %+v", outboundType, got)
+			}
+			buildSingBox(t, raw)
+		})
+	}
+}
+
 // A route named like a group is renamed, as one named like "proxy" is: two
 // outbounds on one tag would cost the subscriber the whole config.
 func TestJsonOutboundGroupTagRenamesRoute(t *testing.T) {
@@ -292,6 +450,31 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		"resolver no server":           `{"default_domain_resolver":{"strategy":"ipv4_only"}}`,
 		"resolver strategy":            `{"default_domain_resolver":{"server":"dns","strategy":"fastest"}}`,
 		"resolver typo":                `{"default_domain_resolver":{"server":"dns","stratgy":"ipv4_only"}}`,
+		"direct missing resolver":      `{"outbound_groups":[{"type":"direct","tag":"d","domain_resolver":"missing"}]}`,
+		"direct resolver typo":         `{"dns":{"servers":[{"type":"local","tag":"d"}]},"outbound_groups":[{"type":"direct","tag":"out","domain_resolver":{"server":"d","stratgy":"ipv4_only"}}]}`,
+		"direct reserved direct":       `{"outbound_groups":[{"type":"direct","tag":"direct"}]}`,
+		"direct reserved proxy":        `{"outbound_groups":[{"type":"direct","tag":"proxy"}]}`,
+		"direct reserved auto":         `{"outbound_groups":[{"type":"direct","tag":"auto"}]}`,
+		"direct reserved all":          `{"outbound_groups":[{"type":"direct","tag":"all"}]}`,
+		"block reserved direct":        `{"outbound_groups":[{"type":"block","tag":"direct"}]}`,
+		"block reserved proxy":         `{"outbound_groups":[{"type":"block","tag":"proxy"}]}`,
+		"block reserved auto":          `{"outbound_groups":[{"type":"block","tag":"auto"}]}`,
+		"block reserved all":           `{"outbound_groups":[{"type":"block","tag":"All"}]}`,
+		"direct outbounds field":       `{"outbound_groups":[{"type":"direct","tag":"d","outbounds":["proxy"]}]}`,
+		"direct filter field":          `{"outbound_groups":[{"type":"direct","tag":"d","filter":".*"}]}`,
+		"direct default field":         `{"outbound_groups":[{"type":"direct","tag":"d","default":"proxy"}]}`,
+		"direct unknown field":         `{"outbound_groups":[{"type":"direct","tag":"d","foo":"bar"}]}`,
+		"direct detour field":          `{"outbound_groups":[{"type":"direct","tag":"d","detour":"proxy"}]}`,
+		"direct override_address":      `{"outbound_groups":[{"type":"direct","tag":"d","override_address":"1.1.1.1"}]}`,
+		"direct override_port":         `{"outbound_groups":[{"type":"direct","tag":"d","override_port":443}]}`,
+		"block outbounds field":        `{"outbound_groups":[{"type":"block","tag":"b","outbounds":["proxy"]}]}`,
+		"block filter field":           `{"outbound_groups":[{"type":"block","tag":"b","filter":".*"}]}`,
+		"block default field":          `{"outbound_groups":[{"type":"block","tag":"b","default":"proxy"}]}`,
+		"block unknown field":          `{"outbound_groups":[{"type":"block","tag":"b","foo":"bar"}]}`,
+		"block domain_resolver":        `{"outbound_groups":[{"type":"block","tag":"b","domain_resolver":"dns"}]}`,
+		"default unlisted direct tag":  `{"outbound_groups":[{"type":"direct","tag":"🎯 Direct"},{"type":"selector","tag":"g","outbounds":["all"],"default":"🎯 Direct"}]}`,
+		"default unlisted block tag":   `{"outbound_groups":[{"type":"block","tag":"🚫 Block"},{"type":"selector","tag":"g","outbounds":["all"],"default":"🚫 Block"}]}`,
+		"duplicate direct and group":   `{"outbound_groups":[{"type":"direct","tag":"g"},{"type":"selector","tag":"g","outbounds":["direct"]}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := saveSubJsonExt(t, template)
@@ -310,8 +493,13 @@ func TestSubJsonExtSaveChecks(t *testing.T) {
 		"default block route": `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^block$","default":"block"}]}`,
 		"default a route":     `{"outbound_groups":[{"type":"selector","tag":"g","outbounds":["all"],"default":"some-route"}]}`,
 		// Tags are case-sensitive: only "all" is matched in any case.
-		"tag in other case": `{"outbound_groups":[{"type":"selector","tag":"Direct","outbounds":["direct","proxy"]}]}`,
-		"route by filter":   `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^v6-in$","default":"v6-in"}]}`,
+		"tag in other case":            `{"outbound_groups":[{"type":"selector","tag":"Direct","outbounds":["direct","proxy"]}]}`,
+		"route by filter":              `{"outbound_groups":[{"type":"selector","tag":"g","filter":"^v6-in$","default":"v6-in"}]}`,
+		"custom direct":                `{"outbound_groups":[{"type":"direct","tag":"🎯 Direct"}]}`,
+		"custom direct with options":   `{"dns":{"servers":[{"type":"local","tag":"dns-direct"}]},"outbound_groups":[{"type":"direct","tag":"🎯 Direct","domain_resolver":"dns-direct","routing_mark":123}]}`,
+		"custom block":                 `{"outbound_groups":[{"type":"block","tag":"🚫 Block"}]}`,
+		"custom block tag":             `{"outbound_groups":[{"type":"block","tag":"block"}]}`,
+		"selector with direct & block": `{"outbound_groups":[{"type":"direct","tag":"🎯 Direct"},{"type":"block","tag":"🚫 Block"},{"type":"selector","tag":"g","outbounds":["🎯 Direct","🚫 Block"],"default":"🎯 Direct"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := saveSubJsonExt(t, template); err != nil {
