@@ -16,7 +16,8 @@
       </Pop>
     </div>
     <div style="display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 15px;">
-      <SwitchLabel v-model="data.ignore_client_bandwidth" :label="$t('types.hy.ignoreBw')" />
+      <SwitchLabel :model-value="data.ignore_client_bandwidth ?? false" :label="$t('types.hy.ignoreBw')"
+        @update:model-value="data.ignore_client_bandwidth = $event" />
     </div>
     <div v-if="!data.ignore_client_bandwidth" class="grid2 fade-up">
       <Field :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'">

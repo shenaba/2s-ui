@@ -40,11 +40,13 @@
     <!-- Which tuning group applies is decided by the version: HTTP/1.1 has
          neither, HTTP/3 is QUIC, anything else is HTTP/2. -->
     <QuicFields v-if="fieldGroup != 'none'" :data="client" :quic="fieldGroup == 'quic'" />
+    <template #actions><HttpClientDocs /></template>
   </MDrawer>
 </template>
 
 <script lang="ts" setup>
 import { computed, ref, watch } from 'vue'
+import HttpClientDocs from '@/components/HttpClientDocs.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'

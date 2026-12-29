@@ -68,7 +68,7 @@ export interface Tailscale extends EndpointBasics, Dial {
   taildrop_directory?: string
   // Serving SSH over the tailnet, with the three things it can be told not to
   // offer.
-  ssh_server?: {
+  ssh_server?: boolean | {
     enabled?: boolean
     disable_pty?: boolean
     disable_sftp?: boolean

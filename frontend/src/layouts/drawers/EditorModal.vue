@@ -3,15 +3,18 @@
     <div style="display: flex; flex-direction: column; flex: 1;">
       <textarea
         ref="ta"
+        dir="ltr"
+        :aria-label="title"
         class="input mono editor-area"
         spellcheck="false"
         :value="draft"
         @input="draft = ($event.target as HTMLTextAreaElement).value"
       />
+      <div v-if="error" role="alert" style="padding: 10px 16px; color: var(--rose);">{{ error }}</div>
     </div>
     <template #footer>
       <Btn sm @click="$emit('close')">{{ $t('ui.cancel') }}</Btn>
-      <Btn variant="primary" sm @click="$emit('save', draft); $emit('close')">{{ $t('actions.save') }}</Btn>
+      <Btn variant="primary" sm @click="save">{{ saveLabel ?? $t('actions.save') }}</Btn>
     </template>
   </Modal>
 </template>
@@ -25,8 +28,16 @@ const props = defineProps<{
   open: boolean
   title: string
   content: string
+  saveLabel?: string
+  error?: string
+  closeOnSave?: boolean
 }>()
-defineEmits<{ close: []; save: [value: string] }>()
+const emit = defineEmits<{ close: []; save: [value: string] }>()
+
+function save() {
+  emit('save', draft.value)
+  if (props.closeOnSave !== false) emit('close')
+}
 
 const draft = ref('')
 watch(() => props.open, (v) => { if (v) draft.value = props.content })

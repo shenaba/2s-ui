@@ -37,21 +37,7 @@
     <Network :data="data" />
   </div>
   <Hysteria2Obfs v-if="data.obfs != undefined" :data="data" />
-  <template v-if="optionMPort">
-    <Field :label="$t('rule.portRange') + ' ' + $t('commaSeparated')">
-      <input class="input mono" v-model="serverPorts" />
-    </Field>
-    <div class="grid2">
-      <Field :label="$t('ruleset.interval') + ' (' + $t('date.s') + ')'">
-        <input class="input mono" type="number" min="0" v-model.number="hopInterval" />
-      </Field>
-      <!-- Set alongside hop_interval, 1.14 picks each hop uniformly from the
-           range instead of hopping on a fixed beat. -->
-      <Field :label="$t('types.hy.hopIntervalMax') + ' (' + $t('date.s') + ')'">
-        <input class="input mono" type="number" min="0" v-model.number="hopIntervalMax" />
-      </Field>
-    </div>
-  </template>
+  <PortHopping v-if="optionMPort" :data="data" with-max />
   <Hysteria2Realm v-if="data.realm != undefined" :data="data" />
   <QuicFields :data="data" quic />
 </template>
@@ -62,12 +48,13 @@ import { computed } from 'vue'
 import QuicFields from '../QuicFields.vue'
 import Hysteria2Obfs from '../Hysteria2Obfs.vue'
 import Hysteria2Realm from '../Hysteria2Realm.vue'
-import { bbrProfiles, createHysteria2Realm } from '@/types/hysteria2'
+import { bbrProfiles, createHysteria2Realm, setPortHopping } from '@/types/hysteria2'
 import Field from '@/components/ui/Field.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Pop from '@/components/ui/Pop.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
+import PortHopping from '../PortHopping.vue'
 import Network from '../Network.vue'
 
 const props = defineProps<{ data: any }>()
@@ -79,18 +66,6 @@ const downMbps = computed({
 const upMbps = computed({
   get: () => props.data.up_mbps ?? 0,
   set: (v: number) => { props.data.up_mbps = v > 0 ? v : undefined },
-})
-const serverPorts = computed({
-  get: () => props.data.server_ports?.join(',') ?? '',
-  set: (v: string) => { props.data.server_ports = v.length > 0 ? v.split(',') : undefined },
-})
-const hopInterval = computed({
-  get: () => props.data.hop_interval ? parseInt(props.data.hop_interval.replace('s', '')) : 0,
-  set: (v: number) => { props.data.hop_interval = v > 0 ? v + 's' : undefined },
-})
-const hopIntervalMax = computed({
-  get: () => props.data.hop_interval_max ? parseInt(props.data.hop_interval_max.replace('s', '')) : 0,
-  set: (v: number) => { props.data.hop_interval_max = v > 0 ? v + 's' : undefined },
 })
 const bbrProfile = computed({
   get: (): string => props.data.bbr_profile ?? '',
@@ -119,9 +94,7 @@ const optionRealm = computed({
     props.data.realm = createHysteria2Realm()
     delete props.data.server
     delete props.data.server_port
-    delete props.data.server_ports
-    delete props.data.hop_interval
-    delete props.data.hop_interval_max
+    setPortHopping(props.data, false)
   },
 })
 const optionObfs = computed({
@@ -130,6 +103,6 @@ const optionObfs = computed({
 })
 const optionMPort = computed({
   get: (): boolean => props.data.server_ports != undefined,
-  set: (v: boolean) => { props.data.server_ports = v ? [] : undefined },
+  set: (v: boolean) => setPortHopping(props.data, v),
 })
 </script>

@@ -133,8 +133,8 @@ func TestStripServerTlsFields(t *testing.T) {
 func TestFillOutJsonHysteriaQUICFields(t *testing.T) {
 	newInbound := func(outJson string) *model.Inbound {
 		return &model.Inbound{
-			Type:    "hysteria",
-			Tag:     "hy-in",
+			Type: "hysteria",
+			Tag:  "hy-in",
 			Options: json.RawMessage(`{"listen_port":443,"up_mbps":100,"down_mbps":200,` +
 				`"connection_receive_window":15728640,"disable_path_mtu_discovery":true,` +
 				`"stream_receive_window":67108864}`),
@@ -592,7 +592,7 @@ func TestFillOutJsonHysteria2Realm(t *testing.T) {
 		Options: json.RawMessage(`{"listen_port": 443, "realm": {
 			"server_url": "https://realm.example.com", "token": "server-token", "realm_id": "home",
 			"stun_servers": ["stun.example.com"], "port_mapping": {"enabled": true}}}`),
-		OutJson: json.RawMessage(`{"server_ports": ["2000:3000"], "hop_interval": "30s", "realm": {"token": "client-token", "realm_id": "stale"}}`),
+		OutJson: json.RawMessage(`{"server_ports": ["2000:3000"], "hop_interval": "30s", "hop_interval_max": "1m", "realm": {"token": "client-token", "realm_id": "stale"}}`),
 	}
 
 	if err := FillOutJson(inbound, "example.com"); err != nil {
@@ -603,7 +603,7 @@ func TestFillOutJsonHysteria2Realm(t *testing.T) {
 	if err := json.Unmarshal(inbound.OutJson, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"server", "server_port", "server_ports", "hop_interval"} {
+	for _, key := range []string{"server", "server_port", "server_ports", "hop_interval", "hop_interval_max"} {
 		if v, ok := out[key]; ok {
 			t.Errorf("%s conflicts with realm, got %v", key, v)
 		}

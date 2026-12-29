@@ -485,6 +485,22 @@ func TestClashHysteria2LinkGeckoAndBBR(t *testing.T) {
 	}
 }
 
+func TestHysteria2EmptyPortsOmittedFromClash(t *testing.T) {
+	setupSubDB(t)
+	outbounds := []map[string]interface{}{{
+		"type": "hysteria2", "tag": "hy2", "server": "example.org",
+		"server_port": float64(443), "server_ports": []any{}, "password": "pw",
+		"tls": map[string]interface{}{"enabled": true},
+	}}
+	raw, err := (&ClashService{}).ConvertToClashMeta(&outbounds, basicClashConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ports, ok := firstProxy(t, raw)["ports"]; ok {
+		t.Fatalf("empty port list produced ports = %#v", ports)
+	}
+}
+
 // util repeats the two obfs type names instead of importing sing-box for them.
 // This is where a rename upstream would show.
 func TestHysteria2ObfsTypesMatchSingBox(t *testing.T) {

@@ -1,5 +1,6 @@
 <template>
   <MDrawer
+    :key="formKey"
     :open="open"
     icon="dns"
     :color="dnsColor(server.type)"
@@ -85,32 +86,19 @@
       </div>
     </template>
 
-    <!-- tailscale / resolved -->
-    <template v-if="server.type === 'tailscale' || server.type === 'resolved'">
-      <Field v-if="server.type === 'tailscale'" :label="$t('objects.endpoint')">
-        <Select v-model="server.endpoint">
-          <option v-for="e in tsTags" :key="e" :value="e">{{ e }}</option>
-        </Select>
-      </Field>
+    <template v-if="endpointTags[server.type] || server.type === 'resolved'">
       <Field v-if="server.type === 'resolved'" :label="$t('objects.service')">
         <Select v-model="server.service">
           <option v-for="s in rslvdTags" :key="s" :value="s">{{ s }}</option>
         </Select>
       </Field>
-      <MSwitchRow :label="$t('dns.rule.acceptDefault')" :model-value="!!server.accept_default_resolvers" @update:model-value="server.accept_default_resolvers = $event" />
-      <MSwitchRow v-if="server.type !== 'resolved'" :label="$t('dns.acceptSearchDomain')" :model-value="!!server.accept_search_domain" @update:model-value="server.accept_search_domain = $event" />
-    </template>
-
-    <!-- openconnect / openvpn: the same three fields tailscale has, over the
-         resolvers the VPN server pushed to that endpoint. -->
-    <template v-if="['openconnect', 'openvpn'].includes(server.type)">
-      <Field :label="$t('objects.endpoint')">
+      <Field v-else :label="$t('objects.endpoint')">
         <Select v-model="server.endpoint">
-          <option v-for="e in ocvTags" :key="e" :value="e">{{ e }}</option>
+          <option v-for="e in endpointTags[server.type]" :key="e" :value="e">{{ e }}</option>
         </Select>
       </Field>
       <MSwitchRow :label="$t('dns.rule.acceptDefault')" :model-value="!!server.accept_default_resolvers" @update:model-value="server.accept_default_resolvers = $event" />
-      <MSwitchRow :label="$t('dns.acceptSearchDomain')" :model-value="!!server.accept_search_domain" @update:model-value="server.accept_search_domain = $event" />
+      <MSwitchRow v-if="server.type !== 'resolved'" :label="$t('dns.acceptSearchDomain')" :model-value="!!server.accept_search_domain" @update:model-value="server.accept_search_domain = $event" />
     </template>
 
     <!-- ===================== Dial ===================== -->
@@ -130,12 +118,16 @@
       <hr class="form-divider" />
       <Headers :data="server" />
     </template>
+    <template #actions>
+      <JsonEdit kind="dns" :source="() => server" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
 import { computed, ref, watch } from 'vue'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
 import Ico from '@/components/ui/Ico.vue'
@@ -154,11 +146,17 @@ const props = defineProps<{
   open: boolean
   index: number
   data: string
-  tsTags: string[]
+  endpointTags: Record<string, string[]>
   rslvdTags: string[]
-  ocvTags: string[]
 }>()
 defineEmits<{ close: []; save: [data: any] }>()
+
+// Some nested forms read their initial options only when mounted.
+const formKey = ref(0)
+function applyJson(data: Record<string, unknown>) {
+  server.value = data
+  formKey.value++
+}
 
 const isNew = computed(() => props.index === -1)
 

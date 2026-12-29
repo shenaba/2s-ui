@@ -227,6 +227,7 @@ import Field from '@/components/ui/Field.vue'
 import IconBtn from '@/components/ui/IconBtn.vue'
 import MHint from '@/components/ui/MHint.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
+import { rulesetFile } from '@/plugins/rulesetImport'
 import { downloadClient, downloadOptions, initialDownloadVia, migrateDownloadDetour } from '@/plugins/httpClient'
 
 interface ImportItem { tag: string; url: string; format: string; exists: boolean }
@@ -378,16 +379,7 @@ function rsTabChanged() {
   fileName.value = ''
 }
 watch(rsTab, rsTabChanged)
-
-function urlToTag(url: string): string {
-  try {
-    const filename = new URL(url).pathname.split('/').pop() ?? ''
-    return filename.replace(/\.[^.]+$/, '')
-  } catch {
-    const parts = url.split('/')
-    return parts[parts.length - 1].replace(/\.[^.]+$/, '') || url
-  }
-}
+watch(importFormat, () => { if (importPreview.value.length) parseImport() })
 
 function parseImport() {
   const existingTags = new Set(props.rsTags)
@@ -395,7 +387,12 @@ function parseImport() {
   importPreview.value = importRawText.value
     .split('\n').map((l) => l.trim()).filter((l) => l.length > 0 && l.startsWith('http'))
     .filter((url) => { if (seen.has(url)) return false; seen.add(url); return true })
-    .map((url) => ({ tag: urlToTag(url), url, format: importFormat.value, exists: existingTags.has(urlToTag(url)) }))
+    .map((url) => {
+      const { tag, format } = rulesetFile(url, importFormat.value)
+      const exists = existingTags.has(tag)
+      existingTags.add(tag)
+      return { tag, url, format, exists }
+    })
 }
 
 async function onRulesetsFile(event: Event) {

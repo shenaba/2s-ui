@@ -3,9 +3,8 @@
     :open="dnsDrawer.open"
     :index="dnsDrawer.index"
     :data="dnsDrawer.data"
-    :ts-tags="tsTags"
+    :endpoint-tags="endpointTags"
     :rslvd-tags="rslvdTags"
-    :ocv-tags="ocvTags"
     @close="dnsDrawer.open = false"
     @save="saveDnsDrawer"
   />
@@ -33,12 +32,13 @@
       <Btn variant="primary" sm @click="showDnsRuleDrawer(-1)">
         <Ico name="plus" :size="15" /> {{ $t('ui.addDnsRule') }}
       </Btn>
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0" @click="saveConfig">
+      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0 || optimisticConflict" @click="saveConfig">
         <Ico name="check" :size="15" /> {{ $t('actions.save') }}
       </Btn>
     </div>
 
     <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
+    <MHint v-if="optimisticConflict" role="alert">{{ $t('dns.optimisticConflict') }}</MHint>
 
     <!-- No config arrived: say why instead of leaving a blank page under a
          spinning save button. -->
@@ -169,6 +169,7 @@ import { useConfigDraft } from '@/plugins/useConfigDraft'
 import ConfigConflict from '@/components/ConfigConflict.vue'
 import { useReorder } from '@/plugins/useReorder'
 import { dnsColor } from '@/plugins/colors'
+import MHint from '@/components/ui/MHint.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import DeleteConfirm from '@/components/ui/DeleteConfirm.vue'
@@ -183,14 +184,11 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
   useConfigDraft(Data(), 'dns', () => dnsDrawer.value.open || dnsRuleDrawer.value.open || del.value.open)
 
-const tsTags = computed((): string[] => {
-  return Data().endpoints?.filter((e: any) => e.type == 'tailscale').map((e: any) => e.tag)
+// Each resolver can only use the endpoint type it was built for.
+const endpointTags = computed(() => {
+  const tags = (type: string) => Data().endpoints.filter(e => e.type === type).map(e => e.tag)
+  return { tailscale: tags('tailscale'), openconnect: tags('openconnect'), openvpn: tags('openvpn-client') }
 })
-
-// OpenConnect and OpenVPN DNS servers name the endpoint whose pushed
-// resolvers they use, the same way the tailscale one does.
-const ocvTags = computed((): string[] =>
-  Data().endpoints?.filter((o: any) => ['openconnect', 'openvpn-client'].includes(o.type))?.map((o: any) => o.tag) ?? [])
 
 const rslvdTags = computed((): string[] => {
   return Data().services?.filter((e: any) => e.type == 'resolved').map((e: any) => e.tag)
@@ -274,17 +272,20 @@ const dnsTimeout = computed({
 // Switching it on writes only the flag; the timeout stays absent until it is
 // typed, because sing-box rejects "" for a duration.
 const optimistic = computed({
-  get: (): boolean => dns.value?.optimistic?.enabled === true,
+  get: (): boolean => dns.value?.optimistic === true || dns.value?.optimistic?.enabled === true,
   set: (v: boolean) => {
     if (v) dns.value.optimistic = { enabled: true }
     else delete dns.value.optimistic
   },
 })
 
+const optimisticConflict = computed(() => optimistic.value && (disableCache.value || disableExpire.value))
+
 const optimisticTimeout = computed({
   get: (): string => dns.value?.optimistic?.timeout ?? '',
   set: (v: string) => {
     const trimmed = (v ?? '').trim()
+    if (dns.value.optimistic === true) dns.value.optimistic = { enabled: true }
     if (trimmed) dns.value.optimistic.timeout = trimmed
     else delete dns.value.optimistic.timeout
   },

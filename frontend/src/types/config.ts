@@ -98,6 +98,7 @@ interface CacheFile {
   path?: string
   cache_id?: string
   store_fakeip?: boolean
+  store_dns?: boolean
 }
 
 interface V2rayApi {

@@ -24,6 +24,7 @@
   <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 15px;">
     <SwitchLabel v-model="ephemeral" :label="$t('types.ts.ephemeral')" />
     <SwitchLabel v-model="acceptRoutes" :label="$t('types.ts.acceptRoutes')" />
+    <SwitchLabel v-model="advertiseExitNode" :label="$t('types.ts.advExitNode')" />
   </div>
 
   <Field v-if="optionAuth" :label="$t('types.ts.authKey')">
@@ -82,15 +83,8 @@
     <Field :label="$t('types.ts.advRoutes') + ' ' + $t('commaSeparated')">
       <input class="input mono" v-model="advertiseRoutes" />
     </Field>
-    <div style="margin-bottom: 15px;">
-      <SwitchLabel v-model="advertiseExitNode" :label="$t('types.ts.advExitNode')" />
-    </div>
   </template>
 
-  <!-- The ACL tags the node claims for itself, which is unrelated to whether it
-       advertises routes: optionAdvRoutes only clears advertise_routes and
-       advertise_exit_node, so a tag left inside that section outlived it with
-       nothing on screen to remove it. -->
   <Field :label="$t('types.ts.advTags') + ' ' + $t('commaSeparated')">
     <input class="input mono" placeholder="tag:server" v-model="advertiseTags" />
   </Field>
@@ -183,7 +177,6 @@ const optionAdvRoutes = computed({
       props.data.advertise_routes = []
     } else {
       delete props.data.advertise_routes
-      delete props.data.advertise_exit_node
     }
   },
 })
@@ -212,7 +205,7 @@ const optionSysIf = computed({
   },
 })
 const advertiseTags = computed({
-  get: (): string => props.data.advertise_tags?.join(',') ?? '',
+  get: (): string => [props.data.advertise_tags ?? []].flat().join(','),
   set: (v: string) => {
     const parts = v.split(',').map((s) => s.trim()).filter((s) => s.length > 0)
     if (parts.length > 0) props.data.advertise_tags = parts
@@ -246,8 +239,14 @@ const optionSsh = computed({
 })
 const sshFlag = (key: string) =>
   computed({
-    get: (): boolean => props.data.ssh_server?.[key] === true,
+    get: (): boolean => typeof props.data.ssh_server === 'boolean'
+      ? key === 'enabled' && props.data.ssh_server
+      : props.data.ssh_server?.[key] === true,
     set: (v: boolean) => {
+      // Expand the boolean shorthand only when editing the SSH options.
+      if (typeof props.data.ssh_server === 'boolean') {
+        props.data.ssh_server = { enabled: props.data.ssh_server }
+      }
       if (v) props.data.ssh_server[key] = true
       else delete props.data.ssh_server[key]
     },
@@ -266,11 +265,11 @@ const udpTimeout = computed({
   set: (v: number) => { props.data.udp_timeout = v > 1 ? v + 's' : '30s' },
 })
 const advertiseRoutes = computed({
-  get: () => props.data?.advertise_routes?.join(',') ?? '',
+  get: () => [props.data.advertise_routes ?? []].flat().join(','),
   set: (v: string) => { props.data.advertise_routes = v.length > 0 ? v.split(',') : [] },
 })
 const relayEndpoints = computed({
-  get: () => props.data?.relay_server_static_endpoints?.join(',') ?? '',
+  get: () => [props.data.relay_server_static_endpoints ?? []].flat().join(','),
   set: (v: string) => { props.data.relay_server_static_endpoints = v.length > 0 ? v.split(',') : [] },
 })
 </script>

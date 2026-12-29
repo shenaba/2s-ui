@@ -134,9 +134,23 @@
           </Select>
 
           <!-- value control by kind -->
+          <div v-if="k === 'query_type'" style="min-width: 0;">
+            <ChipSelect
+              :model-value="asList(r[k]).map(String)"
+              :options="optionsFor(k)"
+              @update:model-value="r[k] = queryTypes($event)"
+            />
+            <input
+              class="input mono" dir="ltr" placeholder="CAA, 65" aria-label="query_type"
+              style="height: 34px; margin-top: 6px;"
+              @change="addQueryTypes(r, $event)"
+              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+            />
+          </div>
+          <input v-else-if="k === 'clash_mode'" class="input mono" placeholder="Rule" v-model="r[k]" />
           <ChipSelect
-            v-if="kindOf(k) === 'tags' || kindOf(k) === 'multi'"
-            :model-value="r[k] ?? []"
+            v-else-if="kindOf(k) === 'tags' || kindOf(k) === 'multi'"
+            :model-value="asList(r[k])"
             :options="optionsFor(k)"
             @update:model-value="r[k] = $event"
           />
@@ -189,6 +203,9 @@
 
     <!-- invert -->
     <MSwitchRow :label="$t('rule.invert')" :model-value="!!form.invert" @update:model-value="form.invert = $event" />
+    <template #actions>
+      <JsonEdit kind="rule" :source="buildRule" @apply="applyJson" />
+    </template>
   </MDrawer>
 </template>
 
@@ -196,6 +213,7 @@
 import Select from '@/components/ui/Select.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Segmented from '@/components/ui/Segmented.vue'
 import Field from '@/components/ui/Field.vue'
@@ -207,8 +225,8 @@ import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import MSwitchRow from '@/components/ui/MSwitchRow.vue'
 import MHint from '@/components/ui/MHint.vue'
-import { dnsRule, actionDnsRuleKeys } from '@/types/dns'
-import { ruleOptions } from '@/plugins/ruleOptions'
+import { actionDnsRuleKeys } from '@/types/dns'
+import { asList, ruleForm, ruleOptions, queryTypes } from '@/plugins/ruleOptions'
 
 const props = defineProps<{
   open: boolean
@@ -227,7 +245,7 @@ const isNew = computed(() => props.index === -1)
 
 // match condition keys — full set of the legacy DNS RuleOptions component (components/DnsRule.vue)
 const MATCH_KEYS = [
-  'inbound', 'auth_user', 'ip_version', 'query_type', 'query_client_subnet', 'query_dnssec', 'protocol',
+  'inbound', 'auth_user', 'ip_version', 'query_type', 'query_client_subnet', 'query_dnssec', 'protocol', 'network', 'clash_mode',
   'domain', 'domain_suffix', 'domain_keyword', 'domain_regex',
   'port', 'port_range', 'source_ip_cidr', 'source_ip_is_private', 'source_port', 'source_port_range',
   'source_mac_address', 'source_hostname', 'package_name_regex', 'preferred_by',
@@ -256,12 +274,13 @@ const NUM_KEYS = ['port', 'source_port']
 // nothing, leaving no way to enter such a pattern at all.
 const NEWLINE_ONLY_KEYS = ['domain_regex', 'response_answer', 'response_ns', 'response_extra']
 const MULTI_OPTIONS: Record<string, string[]> = {
+  network: ['tcp', 'udp'],
   protocol: ['http', 'tls', 'quic', 'stun', 'dns'],
   // The replacement for the action strategy this drawer no longer offers:
   // splitting a rule by record type is how 1.14 wants an A/AAAA preference
   // expressed. sing-box takes any name miekg/dns knows, or a number; these are
   // the ones a routing rule realistically names.
-  query_type: ['A', 'AAAA', 'CNAME', 'HTTPS', 'SVCB', 'MX', 'TXT', 'SRV', 'PTR', 'NS', 'SOA'],
+  query_type: ['A', 'AAAA', 'CNAME', 'HTTPS', 'SVCB', 'MX', 'TXT', 'SRV', 'PTR', 'NS', 'SOA', 'ANY'],
 }
 
 const actions = [
@@ -292,37 +311,15 @@ const seq = ref(0)
 
 let original: Record<string, unknown> = {}
 
-function init() {
-  if (props.index !== -1) {
-    const newData = JSON.parse(props.data)
-    newData.action ||= 'route'
-    if (newData.type === 'logical') {
-      form.value = newData
-    } else {
-      const f: any = { type: 'simple', mode: 'and', rules: <dnsRule[]>[{}] }
-      Object.keys(newData).forEach((key) => {
-        if (key === 'type') return
-        if (actionDnsRuleKeys.includes(key)) {
-          f[key] = newData[key]
-        } else {
-          f.rules[0][key] = newData[key]
-        }
-      })
-      form.value = f
-    }
-  } else {
-    form.value = {
-      type: 'simple',
-      mode: 'and',
-      rules: <dnsRule[]>[{}],
-      invert: false,
-      action: 'route',
-      server: props.serverTags[0] ?? 'local',
-    }
-  }
-  original = isNew.value ? {} : { ...form.value }
+function applyJson(data: Record<string, unknown>) {
+  form.value = ruleForm(data, actionDnsRuleKeys)
+  original = { ...form.value }
   hadStrategy.value = !!form.value.strategy
   seq.value++
+}
+
+function init() {
+  applyJson(isNew.value ? { action: 'route', server: props.serverTags[0] ?? 'local' } : JSON.parse(props.data))
 }
 watch(() => props.open, (v) => { if (v) init() })
 
@@ -382,19 +379,14 @@ const predefRcode = computed({
   set: (v: string) => { if (v.length > 0) form.value.rcode = v; else delete form.value.rcode },
 })
 
-// predefined NOERROR answers (comma separated, legacy computed)
-const answer = computed({
-  get: () => (form.value.answer?.length > 0 ? form.value.answer.join(',') : ''),
-  set: (v: string) => { form.value.answer = v.length > 0 ? v.split(',') : undefined },
+// predefined NOERROR answers
+const recordList = (key: 'answer' | 'ns' | 'extra') => computed({
+  get: () => asList(form.value[key]).join(','),
+  set: (v: string) => { form.value[key] = v.length > 0 ? v.split(',') : undefined },
 })
-const ns = computed({
-  get: () => (form.value.ns?.length > 0 ? form.value.ns.join(',') : ''),
-  set: (v: string) => { form.value.ns = v.length > 0 ? v.split(',') : undefined },
-})
-const extra = computed({
-  get: () => (form.value.extra?.length > 0 ? form.value.extra.join(',') : ''),
-  set: (v: string) => { form.value.extra = v.length > 0 ? v.split(',') : undefined },
-})
+const answer = recordList('answer')
+const ns = recordList('ns')
+const extra = recordList('extra')
 
 // ---- matcher helpers ----
 const matchKeysFor = (r: any): string[] =>
@@ -418,7 +410,14 @@ const hasTextList = computed(() =>
   ),
 )
 
+function addQueryTypes(rule: any, event: Event) {
+  const input = event.target as HTMLInputElement
+  rule.query_type = queryTypes([...asList(rule.query_type), ...input.value.split(/[\s,]+/)])
+  input.value = ''
+}
+
 function kindOf(k: string): string {
+  if (k === 'clash_mode') return 'text'
   if (k === 'ip_version') return 'ipver'
   if (k === 'match_response') return 'matchresp'
   if (k === 'response_rcode') return 'rcode'
@@ -444,6 +443,7 @@ function defaultFor(k: string): any {
   if (k === 'ip_version') return 4
   if (k === 'match_response') return true
   if (k === 'response_rcode') return 'NOERROR'
+  if (k === 'clash_mode') return 'Rule'
   if (k === 'protocol') return ['http']
   if (BOOL_KEYS.includes(k)) return false
   return []
@@ -469,7 +469,7 @@ function addCondition(r: any) {
   addMatcherKey(r, r.domain_suffix === undefined ? 'domain_suffix' : free[0])
 }
 
-const csvGet = (r: any, k: string): string => (Array.isArray(r[k]) ? r[k].join('\n') : '')
+const csvGet = (r: any, k: string): string => asList(r[k]).join('\n')
 
 // One entry per line is how these lists are pasted, and the single-line input
 // silently ate the newlines (the HTML value sanitiser strips them), collapsing a
@@ -491,7 +491,7 @@ const rowsFor = (r: any, k: string): number =>
   Math.min(Math.max((Array.isArray(r[k]) ? r[k].length : 0) + 1, 2), 12)
 
 // ---- save (identical payload shaping to the legacy modal) ----
-function saveChanges() {
+function buildRule() {
   let newRule = <any>{
     ...ruleOptions(original, form.value.action),
     action: form.value.action,
@@ -558,6 +558,10 @@ function saveChanges() {
     newRule.mode = form.value.mode
     newRule.rules = form.value.rules
   }
-  emit('save', newRule)
+  return newRule
+}
+
+function saveChanges() {
+  emit('save', buildRule())
 }
 </script>
