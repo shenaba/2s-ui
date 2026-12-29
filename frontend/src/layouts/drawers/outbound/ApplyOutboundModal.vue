@@ -1,103 +1,137 @@
 <template>
-  <Modal :open="true" :title="$t('node.applyOutbound')" :width="540" @close="close">
+  <Modal :open="true" :title="$t(batch ? 'node.syncOutbounds' : 'node.applyOutbound')" :width="620" @close="close">
     <div class="apply-body">
-      <p>{{ $t('node.applyOutboundHint', { tag: outbound.tag }) }}</p>
-      <ul>
-        <li>{{ $t('node.outboundCredentialsHint') }}</li>
-        <li>{{ $t('node.outboundLocalHint') }}</li>
-        <li>{{ $t('node.outboundVersionHint') }}</li>
-      </ul>
-      <p class="restart-warning">{{ $t('node.outboundRestartWarning') }}</p>
-      <label class="choice">
-        <input v-model="includeRules" type="checkbox" :disabled="started" />
-        {{ $t('node.includeOutboundRules') }}
-      </label>
-      <fieldset>
-        <legend>{{ $t('pages.nodes') }}</legend>
-        <div v-for="node in nodes" :key="node.id" class="node-row">
-          <label class="choice">
-            <input v-model="selected" type="checkbox" :value="node.id" :disabled="started || !canApply(node)" />
-            <bdi>{{ node.name }}</bdi>
+      <template v-if="!started">
+        <p>{{ batch ? $t('node.syncOutboundsHint') : $t('node.applyOutboundHint', { tag: single?.tag }) }}</p>
+        <ul>
+          <li>{{ $t('node.outboundCredentialsHint') }}</li>
+          <li>{{ $t('node.outboundLocalHint') }}</li>
+          <li>{{ $t('node.outboundVersionHint') }}</li>
+        </ul>
+        <fieldset>
+          <legend>{{ $t('pages.outbounds') }}</legend>
+          <label v-if="batch" class="choice">
+            <input v-model="allPolicies" type="checkbox" />
+            {{ $t('all') }}
           </label>
-          <span v-if="!canApply(node)">{{ $t('node.verifiedHttpsRequired') }}</span>
-          <span v-else-if="results[node.id]" role="status" :class="{ failed: results[node.id].failed }">
-            {{ results[node.id].message }}
-          </span>
+          <div v-for="policy in choices" :key="policy.id" class="item">
+            <label v-if="batch" class="choice">
+              <input v-model="selected" type="checkbox" :value="policy.id" />
+              <bdi>{{ policy.tag }}</bdi> · {{ policy.type.toUpperCase() }}
+            </label>
+            <label v-if="selected.includes(policy.id)" class="choice" :class="{ nested: batch }">
+              <input v-model="withRules" type="checkbox" :value="policy.id" />
+              {{ $t('node.includeOutboundRules') }}
+            </label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>{{ $t('pages.nodes') }}</legend>
+          <label v-if="eligible.length > 1" class="choice">
+            <input v-model="allNodes" type="checkbox" />
+            {{ $t('all') }}
+          </label>
+          <div v-for="node in nodes" :key="node.id" class="item">
+            <label class="choice">
+              <input v-model="targets" type="checkbox" :value="node.id" :disabled="!canApply(node)" />
+              <bdi>{{ node.name }}</bdi>
+              <span v-if="!canApply(node)">{{ $t(node.tokenSet === false ? 'node.syncStale' : 'node.verifiedHttpsRequired') }}</span>
+            </label>
+          </div>
+        </fieldset>
+        <p v-if="batch" role="status">
+          {{ $t('node.syncPlan', { outbounds: picked.length, nodes: destinations.length, total: picked.length * destinations.length }) }}
+        </p>
+        <p class="restart-warning">{{ $t(batch ? 'node.syncSequential' : 'node.outboundRestartWarning') }}</p>
+      </template>
+      <div v-else role="status">
+        <div v-for="task in tasks" :key="task.node.id + '-' + task.policy.id" class="item">
+          <bdi>{{ task.node.name }}</bdi> · <bdi>{{ task.policy.tag }}</bdi>
+          <p :class="{ failed: task.state === 'failed' || task.state === 'stale' }">{{ message(task) }}</p>
         </div>
-      </fieldset>
+      </div>
     </div>
     <template #footer>
-      <Btn :disabled="busy" @click="close">{{ $t('actions.close') }}</Btn>
-      <Btn
-        v-if="!started || busy || pending.length"
-        variant="primary"
-        :loading="busy"
-        :disabled="!pending.length"
-        @click="apply"
-      >
-        {{ $t(started ? 'node.retryFailed' : 'node.applyOutbound') }}
-      </Btn>
+      <Btn v-if="busy" :disabled="stopping" @click="stopping = true">{{ $t('node.syncStop') }}</Btn>
+      <template v-else>
+        <Btn @click="close">{{ $t('actions.close') }}</Btn>
+        <Btn v-if="!started || tasks.some(unfinished)" variant="primary" :disabled="!started && (!picked.length || !destinations.length)" @click="apply">
+          {{ $t(started ? 'node.syncRetry' : batch ? 'node.syncAction' : 'node.applyOutbound') }}
+        </Btn>
+      </template>
     </template>
   </Modal>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HttpUtils from '@/plugins/httputil'
 import type { Node } from '@/types/node'
-import type { Outbound } from '@/types/outbounds'
+import { canApply, planSync, runSync, staggerSeconds, stillSelected, unfinished, type Policy, type Task } from '@/plugins/outboundSync'
 import Modal from '@/components/ui/Modal.vue'
 import Btn from '@/components/ui/Btn.vue'
 
-const props = defineProps<{
-  outbound: Pick<Outbound, 'id' | 'tag'>
-  nodes: Node[]
-}>()
+const props = defineProps<{ initialId: number | null; outbounds: Policy[]; nodes: Node[] }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n({ useScope: 'global' })
-const includeRules = ref(false)
-const selected = ref<number[]>([])
-const started = ref(false)
-const busy = ref(false)
-const results = ref<Record<number, { message: string; failed?: boolean }>>({})
-const canApply = (node: Node) =>
-  node.baseUrl.toLowerCase().startsWith('https://') && (!node.insecure || !!node.certPin?.trim())
-const pending = computed(() => props.nodes.filter(node =>
-  canApply(node) && selected.value.includes(node.id) && (!started.value || results.value[node.id]?.failed)))
+const batch = props.initialId === null
+const single = props.outbounds.find(p => p.id === props.initialId)
+const choices = computed(() => batch ? props.outbounds : props.outbounds.filter(p =>
+  single && p.id === single.id && p.tag === single.tag && p.type === single.type))
+const selected = ref<number[]>(single ? [single.id] : [])
+const targets = ref<number[]>([])
+const withRules = ref<number[]>([])
+const eligible = computed(() => props.nodes.filter(canApply))
+const destinations = computed(() => eligible.value.filter(n => targets.value.includes(n.id)))
+const picked = computed(() => choices.value.filter(p => selected.value.includes(p.id)))
+const allPolicies = computed({
+  get: () => picked.value.length > 0 && picked.value.length === choices.value.length,
+  set: value => { selected.value = value ? choices.value.map(p => p.id) : [] },
+})
+const allNodes = computed({
+  get: () => destinations.value.length > 0 && destinations.value.length === eligible.value.length,
+  set: value => { targets.value = value ? eligible.value.map(n => n.id) : [] },
+})
+watch(picked, items => {
+  withRules.value = withRules.value.filter(id => items.some(p => p.id === id))
+})
 
-const staggerSeconds = 3
-let unmounted = false
-onBeforeUnmount(() => { unmounted = true })
+const tasks = ref<Task[]>([])
+const started = computed(() => tasks.value.length > 0)
+const busy = ref(false)
+const stopping = ref(false)
+onBeforeUnmount(() => { stopping.value = true })
+
+const message = (task: Task) => {
+  switch (task.state) {
+    case 'failed': return task.error || t('failed')
+    case 'skipped': return t('node.syncSkipped')
+    case 'stale': return t('node.syncStale')
+    case 'changed': return t('node.appliedOutbound')
+    case 'unchanged': return t('node.outboundUpToDate')
+    case 'applying': return t('node.applyingOutbound')
+    case 'waiting': return t('node.waitingToApply', { seconds: staggerSeconds })
+    default: return '—'
+  }
+}
 
 const close = () => {
   if (!busy.value) emit('close')
 }
 
 const apply = async () => {
-  if (busy.value || !pending.value.length) return
-  const targets = pending.value
+  if (busy.value) return
+  if (!started.value) tasks.value = planSync(destinations.value, picked.value, withRules.value)
   busy.value = true
-  started.value = true
+  stopping.value = false
   try {
-    for (const [index, { id }] of targets.entries()) {
-      if (index > 0) {
-        // A node can acknowledge its save before its core finishes restarting.
-        results.value[id] = { message: t('node.waitingToApply', { seconds: staggerSeconds }) }
-        await new Promise(resolve => setTimeout(resolve, staggerSeconds * 1000))
-        if (unmounted) break
-      }
-      results.value[id] = { message: t('node.applyingOutbound') }
-      const msg = await HttpUtils.post('api/applyOutboundToNode', {
-        nodeId: id, outboundId: props.outbound.id, includeRules: String(includeRules.value),
-      }, { timeout: 30000 })
-      if (unmounted) break
-      if (msg.success && typeof msg.obj?.changed === 'boolean') {
-        results.value[id] = { message: t(msg.obj.changed ? 'node.appliedOutbound' : 'node.outboundUpToDate') }
-      } else {
-        results.value[id] = { failed: true, message: msg.msg || t('failed') }
-      }
-    }
+    await runSync(tasks.value, {
+      current: task => stillSelected(task, props.nodes, props.outbounds),
+      stopped: () => stopping.value,
+      wait: () => new Promise(resolve => setTimeout(resolve, staggerSeconds * 1000)),
+      send: data => HttpUtils.post('api/applyOutboundToNode', data, { timeout: 30000 }),
+    })
   } finally {
     busy.value = false
   }
@@ -115,10 +149,10 @@ const apply = async () => {
   border: 1px solid color-mix(in srgb, var(--amber) 26%, transparent);
 }
 .apply-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.apply-body legend { font-weight: 600; padding: 0; }
+.apply-body legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
 .choice { display: flex; align-items: baseline; gap: 9px; }
 .choice input { accent-color: var(--brand); margin: 0; }
-.node-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
-.node-row span { display: block; margin-inline-start: 22px; color: var(--text-2); }
-.node-row .failed { color: var(--rose); }
+.choice.nested { margin: 6px 0 0 22px; color: var(--text-2); }
+.item { padding: 9px 0; border-bottom: 1px solid var(--line); }
+.item .failed { color: var(--rose); }
 </style>
