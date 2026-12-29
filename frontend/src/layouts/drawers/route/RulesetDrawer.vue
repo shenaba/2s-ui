@@ -1,6 +1,7 @@
 <template>
   <MDrawer
     :open="open"
+    :loading="busy"
     icon="rules"
     :color="form.type === 'remote' ? 'var(--violet)' : 'var(--cyan)'"
     :title="isNew ? $t('ui.rsNew') : form.tag"
@@ -68,6 +69,7 @@ import { downloadClient, downloadOptions, downloadVia, initialDownloadVia, migra
 
 const props = defineProps<{
   open: boolean
+  busy: boolean
   index: number
   data: string
   outTags: string[]

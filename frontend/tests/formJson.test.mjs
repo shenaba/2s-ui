@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { formJson } from '../src/plugins/formJson.ts'
+import { createEndpoint } from '../src/types/endpoints.ts'
 import { asList, queryTypes, ruleForm, ruleOptions } from '../src/plugins/ruleOptions.ts'
 import { rulesetFile } from '../src/plugins/rulesetImport.ts'
 import { checkHopInterval, durationSeconds, setPortHopping } from '../src/types/hysteria2.ts'
+
+for (const type of ['wireguard', 'openvpn-server', 'openvpn-client']) {
+  test(type + ' form accepts both single and multiple addresses from JSON', () => {
+    const source = { type, tag: 'vpn', id: 8, ...(type === 'openvpn-client' ? { mode: 'static_key' } : {}) }
+    const edit = formJson(source, 'entity')
+    for (const address of ['192.0.2.8/32', ['192.0.2.8/32', '2001:db8::8/128']]) {
+      const data = edit.parse(JSON.stringify({ ...source, address }))
+      const endpoint = createEndpoint(type, data)
+      assert.equal(endpoint.address.join(','), [address].join(','))
+      assert.equal(endpoint.id, 8)
+      assert.deepEqual(data.address, address)
+    }
+  })
+}
+
+test('WireGuard peer allowed_ips is listable but its host stays a string', () => {
+  const peer = { address: 'peer.example', allowed_ips: '192.0.2.0/24' }
+  const endpoint = createEndpoint('wireguard', { peers: [peer] })
+  assert.deepEqual(endpoint.peers[0], { address: peer.address, allowed_ips: [peer.allowed_ips] })
+  assert.equal(peer.allowed_ips, '192.0.2.0/24')
+  assert.equal(createEndpoint('openvpn-client').address, undefined)
+})
 
 test('JSON edits preserve panel identity and do not mutate the drawer or its nested options', () => {
   const inbound = {

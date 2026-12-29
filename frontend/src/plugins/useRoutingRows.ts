@@ -20,7 +20,7 @@ export function useRoutingRows(object: 'rules' | 'dnsrules', store: RoutingStore
   const busy = ref(false)
   const ruleDrawer = ref({ open: false, index: -1, name: '', data: '', id: 0, stamp: '' })
   const deletion = ref<{ object: Destination, id: number, stamp: string }>()
-  async function write(target: Destination, action: string, data: unknown) {
+  async function write(target: Destination | 'config', action: string, data: unknown) {
     if (busy.value) return false
     busy.value = true
     try { return await store.save(target, action, data) }

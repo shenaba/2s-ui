@@ -167,5 +167,15 @@ export function createEndpoint<T extends Endpoint>(type: string,json?: Partial<T
   // `any` would make the literal `any` too and stop TypeScript from checking it.
   const base: Endpoint = JSON.parse(JSON.stringify(defaultValues[type] ?? {}))
   const defaultObject: Endpoint = { ...base, ...(json || {}) }
+  // Both the API and the JSON editor accept a single prefix for a list.
+  // Normalize the form copy only. A peer's host address is always scalar.
+  const wg = type === EpTypes.Wireguard || type === EpTypes.Warp
+  if ((wg || type === EpTypes.OpenVPNClient || type === EpTypes.OpenVPNServer) && typeof defaultObject.address === 'string') {
+    defaultObject.address = [defaultObject.address]
+  }
+  if (wg && Array.isArray(defaultObject.peers)) {
+    defaultObject.peers = defaultObject.peers.map((peer: WgPeer) =>
+      typeof peer?.allowed_ips === 'string' ? { ...peer, allowed_ips: [peer.allowed_ips] } : peer)
+  }
   return defaultObject
 }

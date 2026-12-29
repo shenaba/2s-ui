@@ -2,9 +2,42 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { reactive } from 'vue'
 import { useRoutingRows } from '../src/plugins/useRoutingRows.ts'
+import { useRuleSets } from '../src/plugins/useRuleSets.ts'
 import { ruleConditions } from '../src/plugins/ruleSummary.ts'
 
 const row = { id: 4, stamp: 'original', name: 'one', enable: false, rule: { domain: 'a.example', action: 'reject' } }
+
+test('rule-set edits follow a reordered tag, stale edits and deletes never overwrite a push', async () => {
+  const a = { tag: 'a', path: 'one' }
+  const b = { tag: 'b', path: 'two' }
+  let writes = 0
+  let conflicts = 0
+  const store = reactive({
+    config: { route: { rule_set: [a, b] } },
+    save: async (obj, action, data) => { writes++; store.config = data; return true },
+  })
+  const sets = useRuleSets(store, useRoutingRows('rules', store).write, () => { conflicts++ })
+  sets.showRulesetDrawer(0)
+  store.config = { route: { rule_set: [b, a] } }
+  const edited = { ...a, path: 'edited' }
+  await sets.saveRulesetDrawer(edited)
+  assert.deepEqual(sets.rulesets.value, [b, edited])
+  sets.showRulesetDrawer(1)
+  store.config = { route: { rule_set: [b, a] } }
+  await sets.saveRulesetDrawer({ ...edited, path: 'stale' })
+  assert.equal(sets.rulesetDrawer.value.open, true)
+  sets.rulesetDrawer.value.open = false
+  sets.askDelete(1)
+  store.config = { route: { rule_set: [b] } }
+  await sets.confirmDelete()
+  assert.equal(conflicts, 2)
+  assert.equal(writes, 1)
+  sets.askDelete(0)
+  await sets.confirmDelete()
+  assert.equal(writes, 2)
+  assert.deepEqual(sets.rulesetTags.value, [])
+})
+
 for (const target of ['rules', 'dnsrules']) {
   test(target + ' edit retains the opened row and stamp across a socket replacement', async () => {
     const calls = []

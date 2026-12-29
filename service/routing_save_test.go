@@ -55,18 +55,83 @@ func TestRoutingMigrationPreservesConfigAndReset(t *testing.T) {
 
 func TestRoutingMigrationRollback(t *testing.T) {
 	s := maintenanceEnv(t)
-	bad := `{"route":{"rules":[{"action":"sniff"}]},"dns":{"servers":[{"type":"local","tag":"same"},{"type":"local","tag":"same"}]}}`
+	bad := `{"route":{"rules":[{"action":"sniff"}]},"dns":{"servers":[{"type":"local","tag":"same"},42]}}`
 	if err := s.SettingService.SetConfig(bad); err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateRouting(); err == nil {
-		t.Fatal("duplicate tags silently dropped")
+		t.Fatal("malformed DNS server silently dropped")
 	}
 	if got, _ := s.SettingService.GetConfig(); got != bad {
 		t.Fatal("failed migration changed the original")
 	}
 	if rows, _ := routeRuleTable.list(database.GetDB()); len(rows) > 0 {
 		t.Fatal("partial route migration")
+	}
+	if servers, err := (&DnsServerService{}).GetAll(); err != nil || len(servers) != 0 {
+		t.Fatalf("partial DNS migration: %v %v", servers, err)
+	}
+}
+
+func TestRoutingMigrationDuplicateAndLegacyDNS(t *testing.T) {
+	s := maintenanceEnv(t)
+	raw := `{"dns":{"final":"home","servers":[
+		{"type":"local","tag":"home","prefer_go":true},
+		{"type":"udp","tag":"home","server":"192.0.2.1"},
+		{"address":"local"},
+		{"type":"local","tag":"2"},
+		{"tag":"resolver","address":"192.0.2.2"},
+		{"tag":"secure","address":"https://dns.example:8443/custom","address_resolver":"home"}
+	]}}`
+	if err := s.SettingService.SetConfig(raw); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := MigrateRouting(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := (&DnsServerService{}).GetAll()
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("migrated DNS servers: %v %v", rows, err)
+	}
+	if string(rows[0]["tag"]) != `"home"` || string(rows[0]["prefer_go"]) != "true" ||
+		string(rows[1]["tag"]) != `"2"` || string(rows[1]["type"]) != `"local"` ||
+		string(rows[2]["type"]) != `"udp"` || string(rows[2]["server"]) != `"192.0.2.2"` ||
+		string(rows[3]["type"]) != `"https"` || string(rows[3]["server"]) != `"dns.example"` ||
+		string(rows[3]["server_port"]) != "8443" || string(rows[3]["path"]) != `"/custom"` ||
+		string(rows[3]["domain_resolver"]) != `"home"` {
+		t.Fatalf("wrong DNS servers after migration: %s", mustRoutingJSON(t, rows))
+	}
+	if err := s.StartCore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(t, s, "dnsservers", "new", `{"type":"local","tag":"home"}`); err == nil {
+		t.Fatal("duplicate tag accepted outside migration")
+	}
+	if err := save(t, s, "dnsservers", "new", `{"tag":"legacy","address":"local"}`); err == nil {
+		t.Fatal("untyped DNS server accepted outside migration")
+	}
+}
+
+func TestRoutingMigrationKeepsUnknownLegacyDNSForEditing(t *testing.T) {
+	s := stampEnv(t)
+	if err := s.SettingService.SetConfig(`{"dns":{"servers":[{"address":"unknown://fixture","tag":"old","extra":42}]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateRouting(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := (&DnsServerService{}).GetAll()
+	if err != nil || len(rows) != 1 || string(rows[0]["address"]) != `"unknown://fixture"` || string(rows[0]["extra"]) != "42" {
+		t.Fatalf("lost original DNS server: %v %v", rows, err)
+	}
+	fixed := fmt.Sprintf(`{"id":%s,"stamp":%s,"type":"local","tag":"old"}`, rows[0]["id"], rows[0]["stamp"])
+	if err := save(t, s, "dnsservers", "edit", fixed); err != nil {
+		t.Fatalf("could not repair legacy server through the panel: %v", err)
+	}
+	if servers := string(builtConfig(t)["dns"]["servers"]); !strings.Contains(servers, `"type": "local"`) || strings.Contains(servers, "unknown") {
+		t.Fatalf("repair did not replace legacy options: %s", servers)
 	}
 }
 
@@ -136,6 +201,48 @@ func TestRoutingRowSaveAndStaleDelete(t *testing.T) {
 	}
 	if rows, _ = routeRuleTable.list(database.GetDB()); len(rows) != 1 || rows[0].Enable {
 		t.Fatal("failed writes changed rules")
+	}
+}
+
+func TestRoutingSavePreflightsBeforeRestart(t *testing.T) {
+	s := runningPanel(t)
+	// Even a failing assertion must let a queued restart finish before the
+	// test database is closed. The queue flag clears under startMu.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for restartQueued.Load() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		HoldCore(func() {})
+	})
+	if err := MigrateRouting(); err != nil {
+		t.Fatal(err)
+	}
+	db := database.GetDB()
+	original, err := readBaseConfig(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := corePtr.GetInstance()
+	host := httptest.NewServer(http.NotFoundHandler())
+	defer host.Close()
+	for _, log := range []string{`{"disabled":true}`, `{"level":"error"}`} {
+		data := fmt.Sprintf(`{"log":%s,"route":{"rule_set":[{"type":"remote","tag":"fixture","format":"source","url":%q,"http_client":{"engine":"go"}}]}}`, log, host.URL)
+		err := save(t, s, "config", "set", data)
+		if err == nil || !strings.Contains(err.Error(), "404") {
+			t.Fatalf("log %s: expected the download error, got %v", log, err)
+		}
+		if got, err := readBaseConfig(db); err != nil || got != original || corePtr.GetInstance() != box || !corePtr.IsRunning() || restartQueued.Load() {
+			t.Fatalf("log %s: failed preflight changed the database or running core: %s %v", log, got, err)
+		}
+	}
+	// A successful mixed save still needs a restart to apply the log change.
+	if err := save(t, s, "config", "set", `{"log":{"level":"error"},"route":{"rule_set":[{"type":"inline","tag":"fixture","rules":[{"domain":"example.org"}]}]}}`); err != nil {
+		t.Fatal(err)
+	}
+	waitForRestart(t, box)
+	if err := save(t, s, "rules", "new", `{"rule":{"rule_set":["fixture"],"action":"reject"}}`); err != nil {
+		t.Fatal(err)
 	}
 }
 

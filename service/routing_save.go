@@ -186,10 +186,16 @@ func (s *ConfigService) saveRouting(w routingWrite, actor string) (*SaveResult, 
 	var prepared *core.PreparedRouting
 	box := corePtr.GetInstance()
 	restart := changed
-	if changed && box != nil && corePtr.IsRunning() && !restartQueued.Load() && onlyRoutingChanged(planned.before, planned.after) {
+	if changed && box != nil && corePtr.IsRunning() {
+		// CheckConfig never downloads remote rule sets. Try starting the
+		// routing before committing even when other options require a restart.
 		prepared, err = corePtr.PrepareRouting(planned.after)
 		if err != nil && !errors.Is(err, core.ErrRestartNeeded) {
 			return nil, planned.lists.nameRules(err)
+		}
+		if prepared != nil && (restartQueued.Load() || !onlyRoutingChanged(planned.before, planned.after)) {
+			prepared.Discard()
+			prepared = nil
 		}
 		if prepared != nil {
 			restart = false

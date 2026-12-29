@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { createRenderer, h, nextTick, reactive, ref } from 'vue'
 import { mergeEdits } from '../src/plugins/mergeEdits.ts'
 import { useConfigDraft } from '../src/plugins/useConfigDraft.ts'
+import { useRoutingRows } from '../src/plugins/useRoutingRows.ts'
+import { useRuleSets } from '../src/plugins/useRuleSets.ts'
 import { ruleOptions } from '../src/plugins/ruleOptions.ts'
 import { useReorder } from '../src/plugins/useReorder.ts'
 
@@ -31,6 +33,7 @@ test('a rule keeps hidden options only for its original action', () => {
 async function mount(t) {
   const store = reactive({
     config: { log: { level: 'warn' }, route: { rules: [{ outbound: 'a' }], rule_set: [] } },
+    rules: [],
     lastLoad: 1,
     waitReady: async () => true,
     save: async () => { throw new Error('unexpected save') },
@@ -39,10 +42,12 @@ async function mount(t) {
     createElement: () => ({}), insert() {}, remove() {}, parentNode() {}, nextSibling() {},
   })
   const open = ref(false)
+  const routing = useRoutingRows('rules', store)
+  const sets = useRuleSets(store, routing.write, () => assert.fail('unexpected conflict'))
   let form
   const app = renderer.createApp({
     setup() {
-      form = useConfigDraft(store, 'route', () => open.value)
+      form = useConfigDraft(store, 'route', () => open.value || sets.rulesetDrawer.value.open || !!sets.pendingDelete.value)
       return () => h('div')
     },
   })
@@ -50,8 +55,57 @@ async function mount(t) {
   t.after(() => app.unmount())
   await nextTick()
   assert.equal(form.ready.value, true)
-  return { form, store, open }
+  return { form, store, open, routing, sets }
 }
+
+test('a new set is saved before its first rule, without submitting other route edits', async t => {
+  const { form, store, routing, sets } = await mount(t)
+  const item = { type: 'local', tag: 'example', format: 'source', path: 'example.json' }
+  const calls = []
+  const pending = Promise.withResolvers()
+  store.save = async (object, action, sent) => {
+    calls.push([object, action])
+    if (object === 'config') {
+      await pending.promise
+      assert.equal(sent.route.final, undefined)
+      assert.equal(sent.log.level, 'info')
+      assert.deepEqual(sent.route.rule_set, [item])
+      store.config = sent
+    } else {
+      assert.equal(sent.rule.rule_set[0], store.config.route.rule_set[0].tag)
+    }
+    return true
+  }
+  form.appConfig.value.route.final = 'draft'
+  sets.showRulesetDrawer(-1)
+  store.config = { ...store.config, log: { level: 'info' } }
+  const saving = sets.saveRulesetDrawer(item)
+  await sets.saveRulesetDrawer(item)
+  assert.equal(routing.busy.value, true)
+  assert.equal(sets.rulesetDrawer.value.open, true)
+  assert.deepEqual(sets.rulesetTags.value, [])
+  pending.resolve()
+  await saving
+  await nextTick()
+  assert.equal(sets.rulesetDrawer.value.open, false)
+  assert.deepEqual(sets.rulesetTags.value, ['example'])
+  assert.equal(form.appConfig.value.route.final, 'draft')
+  assert.deepEqual(form.appConfig.value.route.rule_set, [item])
+  assert.equal(form.unchanged.value, false)
+  routing.showRuleDrawer(-1)
+  await routing.saveRuleDrawer({ rule_set: ['example'], action: 'reject' }, 'block')
+  assert.deepEqual(calls, [['config', 'set'], ['rules', 'new']])
+})
+
+test('rejected rule-set writes leave the form open and the saved list unchanged', async t => {
+  const { store, sets, routing } = await mount(t)
+  store.save = async () => false
+  sets.showRulesetDrawer(-1)
+  await sets.saveRulesetDrawer({ type: 'remote', tag: 'missing', url: 'https://example.org/missing' })
+  assert.equal(sets.rulesetDrawer.value.open, true)
+  assert.equal(routing.busy.value, false)
+  assert.deepEqual(sets.rulesetTags.value, [])
+})
 
 test('a push and the save reply keep typing after submit and prevent double submits', async t => {
   const { store, form } = await mount(t)

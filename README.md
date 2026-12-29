@@ -322,15 +322,16 @@ a single-row `new` or `edit`. Fetch anything else through the read endpoints, e.
 **Back up the database before upgrading.** On first startup the panel moves
 `route.rules`, `dns.rules` and `dns.servers` into separate tables in their
 original order. Older versions cannot read those tables. Restore the pre-upgrade
-backup if you downgrade. Duplicate DNS tags roll back the migration. Correct
-them in the previous version before retrying.
+backup if you downgrade. For duplicate DNS tags, migration keeps the first
+entry and logs a warning. Check the DNS editor for any legacy server the panel
+could not convert. The core may need that entry corrected before it can start.
 
-Saving a rule or DNS server updates that row immediately. Dragging, using the
+Saving a rule, rule-set or DNS server applies it immediately. Dragging, using the
 arrow buttons and toggling a rule also save immediately. Disabled rules keep
-their place. Use the page's Save button for base settings and manual rule-set
-edits. Ordinary rule changes apply to new connections while existing ones
-continue. Some configurations, including FakeIP and TUN route address sets,
-still require a core restart.
+their place. The page's Save button applies the base settings. Saving a
+rule-set leaves those drafts alone. Ordinary rule changes apply to new
+connections while existing ones continue. Some configurations, including
+FakeIP and TUN route address sets, still require a core restart.
 
 API clients can read `apiv2/rules`, `apiv2/dnsrules` and `apiv2/dnsservers`
 or the corresponding fields in `apiv2/load`. Use the same object names with

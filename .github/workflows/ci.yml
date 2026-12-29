@@ -95,6 +95,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test frontend
+        run: node --test tests/*.test.mjs
+
       # `build` type-checks and bundles the panel and then the subscriber
       # dashboard (`build:subscriber`), so this gates types and bundle of both.
       - name: Type-check and build

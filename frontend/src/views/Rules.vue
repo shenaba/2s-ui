@@ -14,10 +14,11 @@
   />
   <RulesetDrawer
     :open="rulesetDrawer.open"
+    :busy="busy"
     :index="rulesetDrawer.index"
     :data="rulesetDrawer.data"
     :out-tags="outboundTags"
-    @close="rulesetDrawer.open = false"
+    @close="!busy && (rulesetDrawer.open = false)"
     @save="saveRulesetDrawer"
   />
   <RuleImportModal
@@ -36,7 +37,7 @@
 
   <!-- delete confirmation -->
   <DeleteConfirm :open="!!deletion" :loading="busy" @close="!busy && (deletion = undefined)" @confirm="confirmRemove" />
-  <DeleteConfirm :open="del.open" @close="del.open = false" @confirm="confirmDelete" />
+  <DeleteConfirm :open="!!pendingDelete" :loading="busy" @close="!busy && (pendingDelete = '')" @confirm="confirmDelete" />
 
   <div class="page-stack-lg fade-up">
     <!-- ===================== toolbar ===================== -->
@@ -148,7 +149,8 @@ import Data from '@/store/modules/data'
 import RuleDrawer from '@/layouts/drawers/route/RuleDrawer.vue'
 import RulesetDrawer from '@/layouts/drawers/route/RulesetDrawer.vue'
 import RuleImportModal from '@/layouts/drawers/route/RuleImportModal.vue'
-import type { ruleset } from '@/types/rules'
+import { push } from 'notivue'
+import { useRuleSets } from '@/plugins/useRuleSets'
 import { useConfigDraft } from '@/plugins/useConfigDraft'
 import ConfigConflict from '@/components/ConfigConflict.vue'
 import { useRoutingRows } from '@/plugins/useRoutingRows'
@@ -169,19 +171,17 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 const { rows: rules, busy, write, ruleDrawer, showRuleDrawer, saveRuleDrawer, deletion, remove, confirmRemove, toggle: toggleRule, sort } =
   useRoutingRows('rules', Data())
 
+const { t } = useI18n()
+const { rulesets, rulesetTags, rulesetDrawer, showRulesetDrawer, saveRulesetDrawer, pendingDelete, askDelete, confirmDelete } =
+  useRuleSets(Data(), write, () => push.warning({ message: t('error.configChanged') }))
+
 const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
-  useConfigDraft(Data(), 'route', () => ruleDrawer.value.open || rulesetDrawer.value.open || !!deletion.value || del.value.open || importModal.value.open)
+  useConfigDraft(Data(), 'route', () => ruleDrawer.value.open || rulesetDrawer.value.open || !!deletion.value || !!pendingDelete.value || importModal.value.open)
 
 const clients = computed((): string[] => Data().clients.map((c: any) => c.name))
 const route = computed((): any => appConfig.value.route ?? {})
 
-const rulesets = computed((): any[] => route.value.rule_set ?? [])
-
-const rulesetTags = computed((): string[] => rulesets.value.map((rs: any) => rs.tag))
-
 const outboundTags = computed((): string[] => Data().outboundTags)
-
-const { t } = useI18n()
 
 // How a rule-set downloads, for its card. Only a remote one downloads at all;
 // a tag is shown as it is, a kind of client in words.
@@ -257,27 +257,6 @@ const autoDetect = computed({
   get: () => route.value.auto_detect_interface ?? false,
   set: (v: boolean) => { route.value.auto_detect_interface = v },
 })
-
-/* ---------------- rule / ruleset drawers ---------------- */
-const rulesetDrawer = ref({ open: false, index: -1, data: '' })
-const showRulesetDrawer = (index: number) => {
-  rulesetDrawer.value.index = index
-  rulesetDrawer.value.data = index == -1 ? '' : JSON.stringify(rulesets.value[index])
-  rulesetDrawer.value.open = true
-}
-const saveRulesetDrawer = (data: ruleset) => {
-  if (rulesetDrawer.value.index == -1) rulesets.value.push(data)
-  else rulesets.value[rulesetDrawer.value.index] = data
-  rulesetDrawer.value.open = false
-}
-
-/* ---------------- delete confirmation ---------------- */
-const del = ref({ open: false, index: -1 })
-const askDelete = (index: number) => { del.value = { open: true, index } }
-const confirmDelete = () => {
-  rulesets.value.splice(del.value.index, 1)
-  del.value.open = false
-}
 
 /* ---------------- import (rules JSON / rulesets URL list) ---------------- */
 const importModal = ref({ open: false, mode: 'rules' as 'rules' | 'rulesets', base: '', from: [] as { id: number, stamp: string }[] })
