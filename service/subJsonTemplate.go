@@ -244,6 +244,15 @@ func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
 		if err != nil {
 			return nil, common.NewErrorf("outbound_groups[%d]: %v", i, err)
 		}
+		if group.Type == "direct" {
+			_, server, err := parseSubDomainResolver(config["domain_resolver"])
+			if err != nil {
+				return nil, common.NewErrorf("outbound_groups[%d] domain_resolver: %v", i, err)
+			}
+			if server != "" && !slices.Contains(subDNSServerTags(template), server) {
+				return nil, common.NewErrorf("outbound_groups[%d] domain_resolver: %q is not one of the template's dns.servers", i, server)
+			}
+		}
 		if _, dup := members[group.Tag]; dup {
 			return nil, common.NewErrorf("outbound_groups: duplicate tag %q", group.Tag)
 		}
