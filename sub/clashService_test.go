@@ -1140,6 +1140,16 @@ sub-rules:
 		return keys
 	}
 
+	findYAMLMappingValue := func(mapping *yaml.Node, key string) *yaml.Node {
+		t.Helper()
+		for i := 0; i < len(mapping.Content); i += 2 {
+			if mapping.Content[i].Value == key {
+				return mapping.Content[i+1]
+			}
+		}
+		t.Fatalf("missing key %s", key)
+		return nil
+	}
 	dnsNode := findYAMLMappingValue(root, "dns")
 	policyNode := findYAMLMappingValue(dnsNode, "nameserver-policy")
 	gotPolicyKeys := mappingKeys(policyNode)
@@ -1203,5 +1213,42 @@ sub-rules:
 	}
 	if !reflect.DeepEqual(cfg.SubRules["alpha"], []string{"MATCH,DIRECT"}) {
 		t.Errorf("sub-rules.alpha = %v, want [MATCH,DIRECT]", cfg.SubRules["alpha"])
+	}
+}
+
+func TestClashTemplateAliasAcrossRewrittenKeys(t *testing.T) {
+	setupSubDB(t)
+	const template = `# internal note
+mode: rule
+rules: &common
+  - DOMAIN,missing.example,missing
+  - MATCH,DIRECT
+sub-rules:
+  first: *common
+  second: *common
+proxies:
+  - name: static
+    type: socks5
+    server: &addr 192.0.2.9
+    port: 1080
+hosts:
+  static.example: *addr
+`
+	raw, err := (&ClashService{}).ConvertToClashMeta(&[]map[string]interface{}{}, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw, "internal note") {
+		t.Error("template comments reached the subscriber")
+	}
+	var cfg struct {
+		Hosts    map[string]string
+		SubRules map[string][]string `yaml:"sub-rules"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("rendered template has a dangling alias: %v", err)
+	}
+	if cfg.Hosts["static.example"] != "192.0.2.9" || !reflect.DeepEqual(cfg.SubRules["first"], []string{"MATCH,DIRECT"}) || !reflect.DeepEqual(cfg.SubRules["first"], cfg.SubRules["second"]) {
+		t.Fatalf("unexpected alias expansion: %+v", cfg)
 	}
 }

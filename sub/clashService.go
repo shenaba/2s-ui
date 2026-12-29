@@ -1,7 +1,6 @@
 package sub
 
 import (
-	"reflect"
 	"regexp"
 	"strings"
 
@@ -608,90 +607,64 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		output["proxies"] = proxies
 	}
 
-	origRules, hasOrigRules := output["rules"].([]interface{})
-	var origSubRules map[string][]interface{}
-	if subRules, ok := output["sub-rules"].(map[string]interface{}); ok {
-		origSubRules = make(map[string][]interface{}, len(subRules))
-		for name, body := range subRules {
-			if rules, ok := body.([]interface{}); ok {
-				origSubRules[name] = rules
-			}
-		}
-	}
-
 	if err := buildProxyGroups(output, proxyTags, noDefGrp, sprtAll); err != nil {
 		return "", err
 	}
 
-	root := doc.Content[0]
-	if err := setYAMLMappingKey(root, "proxies", output["proxies"]); err != nil {
+	// Encode the complete merged data, then restore declaration order.
+	// Splicing nodes into the original document can strand aliases whose
+	// anchors were in a replaced section and expose private template comments.
+	var rendered yaml.Node
+	if err := rendered.Encode(output); err != nil {
 		return "", err
 	}
-	if pg, ok := output["proxy-groups"]; ok {
-		if err := setYAMLMappingKey(root, "proxy-groups", pg); err != nil {
-			return "", err
-		}
-	}
-	if hasOrigRules {
-		if newRules, ok := output["rules"].([]interface{}); ok && !reflect.DeepEqual(origRules, newRules) {
-			if err := setYAMLMappingKey(root, "rules", newRules); err != nil {
-				return "", err
-			}
-		}
-	}
-	if subRules, ok := output["sub-rules"].(map[string]interface{}); ok && len(origSubRules) > 0 {
-		subRulesNode := findYAMLMappingValue(root, "sub-rules")
-		for name, orig := range origSubRules {
-			if updated, ok := subRules[name].([]interface{}); ok && !reflect.DeepEqual(orig, updated) {
-				if subRulesNode != nil && subRulesNode.Kind == yaml.MappingNode {
-					if err := setYAMLMappingKey(subRulesNode, name, updated); err != nil {
-						return "", err
-					}
-				} else {
-					if err := setYAMLMappingKey(root, "sub-rules", subRules); err != nil {
-						return "", err
-					}
-					break
-				}
-			}
-		}
-	}
-
-	result, err := yaml.Marshal(&doc)
+	restoreClashOrder(&rendered, doc.Content[0])
+	result, err := yaml.Marshal(&rendered)
 	if err != nil {
 		return "", err
 	}
 	return string(result), nil
 }
 
-func findYAMLMappingValue(mapping *yaml.Node, key string) *yaml.Node {
-	if mapping == nil || mapping.Kind != yaml.MappingNode {
-		return nil
+// Match existing keys in template order, leaving generated keys at the end
+// in their deterministic encoded order. Decoding has already expanded aliases.
+func restoreClashOrder(dst, src *yaml.Node) {
+	if src.Kind == yaml.AliasNode {
+		src = src.Alias
 	}
-	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		if mapping.Content[i].Kind == yaml.ScalarNode && mapping.Content[i].Value == key {
-			return mapping.Content[i+1]
+	if src == nil || dst.Kind != src.Kind {
+		return
+	}
+	switch src.Kind {
+	case yaml.SequenceNode:
+		for i := range min(len(dst.Content), len(src.Content)) {
+			restoreClashOrder(dst.Content[i], src.Content[i])
 		}
-	}
-	return nil
-}
-
-func setYAMLMappingKey(mapping *yaml.Node, key string, value interface{}) error {
-	var valNode yaml.Node
-	if err := valNode.Encode(value); err != nil {
-		return err
-	}
-	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		if mapping.Content[i].Kind == yaml.ScalarNode && mapping.Content[i].Value == key {
-			mapping.Content[i+1] = &valNode
-			return nil
+	case yaml.MappingNode:
+		type key struct{ tag, value string }
+		indices := make(map[key]int, len(dst.Content)/2)
+		for i := 0; i < len(dst.Content); i += 2 {
+			k := dst.Content[i]
+			indices[key{k.ShortTag(), k.Value}] = i
 		}
+		ordered := make([]*yaml.Node, 0, len(dst.Content))
+		for i := 0; i < len(src.Content); i += 2 {
+			k := src.Content[i]
+			id := key{k.ShortTag(), k.Value}
+			if j, found := indices[id]; found {
+				restoreClashOrder(dst.Content[j+1], src.Content[i+1])
+				ordered = append(ordered, dst.Content[j], dst.Content[j+1])
+				delete(indices, id)
+			}
+		}
+		for i := 0; i < len(dst.Content); i += 2 {
+			k := dst.Content[i]
+			if _, left := indices[key{k.ShortTag(), k.Value}]; left {
+				ordered = append(ordered, k, dst.Content[i+1])
+			}
+		}
+		dst.Content = ordered
 	}
-	mapping.Content = append(mapping.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
-		&valNode,
-	)
-	return nil
 }
 
 // applyDialerProxies gives each proxy in via its dialer-proxy. One whose target
