@@ -783,6 +783,9 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		SetLastUpdate(dt)
 		unlock()
 		if obj == "settings" {
+			if _, _, err := refreshAccessHistory(); err != nil {
+				logger.Warning("refreshing access history failed: ", err)
+			}
 			ApplyProxyProtocol()
 			// A newly added package list URL is downloaded now rather than on
 			// the next hourly tick. Asynchronous, and a no-op without URLs.

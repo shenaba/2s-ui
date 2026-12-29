@@ -29,7 +29,12 @@ const routes = [
         path: '/clients',
         name: 'pages.clients',
         component: () => import('@/views/Clients.vue'),
-      },  
+      },
+      {
+        path: '/access-records',
+        name: 'pages.accessRecords',
+        component: () => import('@/views/AccessRecords.vue'),
+      },
       {
         path: '/outbounds',
         name: 'pages.outbounds',

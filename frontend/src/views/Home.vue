@@ -8,6 +8,7 @@
     <div class="toolbar">
       <Btn sm @click="backupOpen = true"><Ico name="copy" :size="15" /> {{ $t('main.backup.title') }}</Btn>
       <Btn sm @click="logsOpen = true"><Ico name="list" :size="15" /> {{ $t('basic.log.title') }}</Btn>
+      <Btn sm @click="$router.push('/access-records')"><Ico name="history" :size="15" /> {{ $t('ui.nav.accessRecords') }}</Btn>
       <Btn sm @click="usageOpen = true"><Ico name="chart" :size="15" /> {{ $t('main.stats.title') }}</Btn>
       <div class="grow" />
       <TilesMenu :show="tiles" @toggle="toggleTile" @reset="resetTiles" />
