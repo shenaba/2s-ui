@@ -229,6 +229,9 @@ export default {
   selectHint: "Select…",
   controlPanel: "CONTROL PANEL",
   access: {
+    retention: "Keep up to 50,000 connections in memory for 24 hours, including usernames and destination hosts. Turning this off or setting traffic retention to zero clears the records.",
+    disabled: "Access history is off",
+    enableHint: "Enable access history in Settings on the master and each node you want to query. Traffic history retention must be at least one day.",
     range: "Time range",
     hour: "Last hour",
     day: "Last 24 hours",

@@ -64,6 +64,7 @@
       <EmptyState v-else-if="failed" icon="link" :title="$t('ui.access.failed')">
         <Btn sm @click="refresh()"><Ico name="refresh" :size="15" /> {{ $t('ui.ipRefresh') }}</Btn>
       </EmptyState>
+      <EmptyState v-else-if="result?.disabled" icon="history" :title="$t('ui.access.disabled')" :desc="$t('ui.access.enableHint')" />
       <template v-else-if="result">
         <div class="toolbar summary" role="status">
           <strong>{{ $t('ui.access.matches', { n: result.total.toLocaleString(intlLocale()) }) }}</strong>

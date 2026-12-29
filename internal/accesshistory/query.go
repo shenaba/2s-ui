@@ -66,6 +66,7 @@ func Parse(q url.Values) (Filter, error) {
 // Result includes filters available across all retained rows, independent of
 // the current page. MaxPage is set only when a cluster merge bounds navigation.
 type Result struct {
+	Disabled    bool     `json:"disabled,omitempty"`
 	Items       []Record `json:"items"`
 	Total       int      `json:"total"`
 	Page        int      `json:"page"`

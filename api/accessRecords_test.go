@@ -79,6 +79,10 @@ func TestAccessRecordsAPI(t *testing.T) {
 		}
 	}
 
+	// Exercise a live token query as well as the default disabled state.
+	if err := database.GetDB().Create(&model.Setting{Key: "accessHistory", Value: "true"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	// A node may itself have peers. Serving the token API must never
 	// forward a request to any of them.
 	peer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

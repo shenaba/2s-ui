@@ -783,7 +783,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		SetLastUpdate(dt)
 		unlock()
 		if obj == "settings" {
-			if _, err := refreshAccessHistory(); err != nil {
+			if _, _, err := refreshAccessHistory(); err != nil {
 				logger.Warning("refreshing access history failed: ", err)
 			}
 			ApplyProxyProtocol()

@@ -325,7 +325,10 @@ node, outbound and time filters. Times use the browser's time zone. Each row
 describes a routing decision. One connection can carry several requests and
 the destination may never respond.
 
-Each upgraded node keeps up to 50,000 entries in memory for at most 24 hours.
+Access history is off by default. Enable **Access history** in Settings on
+the master and on each node you want to query. Each enabled panel keeps up
+to 50,000 entries in memory for at most 24 hours. Turning the setting off
+clears these entries without changing traffic totals.
 Restarting the panel clears its entries. Setting traffic history retention to
 zero clears and disables collection on that node. Setting it to zero on the
 master also stops cluster queries. The history stores domain names or masked

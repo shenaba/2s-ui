@@ -29,6 +29,9 @@ func resetAccessHistory(t *testing.T) {
 func TestAccessRecordsCluster(t *testing.T) {
 	installSessionsDB(t)
 	resetAccessHistory(t)
+	if err := (&SettingService{}).saveSetting(accessHistoryKey, "true"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().Unix() - 10
 	add := func(h *accesshistory.History, seconds int64, target string) {
 		h.Add(accesshistory.Record{
@@ -137,7 +140,21 @@ func TestAccessRecordsTrafficAge(t *testing.T) {
 	if _, err := s.SettingService.GetAllSetting(); err != nil {
 		t.Fatal(err)
 	}
+	age, enabled, err := refreshAccessHistory()
+	if err != nil || enabled || age <= 0 {
+		t.Fatalf("traffic retention must not opt users into access history: %d %t %v", age, enabled, err)
+	}
+	localHistory.Add(accesshistory.Record{User: "disabled"})
+	if got, err := (&NodeService{}).AccessRecords(accesshistory.Filter{Page: 1, Limit: 50}, true); err != nil || !got.Disabled || got.Total != 0 {
+		t.Fatalf("expected disabled history: %+v %v", got, err)
+	}
+	if err := save(t, s, "settings", "edit", `{"accessHistory":"true"}`); err != nil {
+		t.Fatal(err)
+	}
 	localHistory.Add(accesshistory.Record{User: "alice"})
+	if got := localHistory.Query(accesshistory.Filter{}); got.Total != 1 {
+		t.Fatalf("opt-in did not enable collection: %+v", got)
+	}
 	if err := save(t, s, "settings", "edit", `{"trafficAge":"0"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -151,5 +168,33 @@ func TestAccessRecordsTrafficAge(t *testing.T) {
 	localHistory.Add(accesshistory.Record{User: "enabled"})
 	if got := localHistory.Query(accesshistory.Filter{}); got.Total != 1 || got.Items[0].User != "enabled" {
 		t.Fatalf("history did not resume after settings save: %+v", got)
+	}
+	if err := save(t, s, "settings", "edit", `{"accessHistory":"false"}`); err != nil {
+		t.Fatal(err)
+	}
+	localHistory.Add(accesshistory.Record{User: "disabled"})
+	if got := localHistory.Query(accesshistory.Filter{}); got.Total != 0 {
+		t.Fatalf("opt-out did not clear and disable history: %+v", got)
+	}
+	if age, err := s.SettingService.GetTrafficAge(); err != nil || age != 1 {
+		t.Fatalf("opt-out changed traffic retention: %d, %v", age, err)
+	}
+}
+
+func TestAccessRecordsRefusesRedirects(t *testing.T) {
+	var followed atomic.Bool
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		followed.Store(true)
+	}))
+	defer next.Close()
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, next.URL, http.StatusFound)
+	}))
+	defer peer.Close()
+	n := &model.Node{Id: 12345, BaseUrl: peer.URL, Token: "test-token"}
+	defer invalidateNodeClient(n.Id)
+	_, err := (&NodeService{}).nodeAccessRecords(n, accesshistory.Filter{Page: 1, Limit: 50})
+	if err == nil || followed.Load() || nodeHTTPClient(n).CheckRedirect != nil {
+		t.Fatal("expected a redirect failure with the shared client unchanged")
 	}
 }

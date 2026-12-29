@@ -218,6 +218,9 @@ export default {
   selectHint: "Chọn…",
   controlPanel: "BẢNG ĐIỀU KHIỂN",
   access: {
+    retention: "Lưu tối đa 50.000 kết nối trong bộ nhớ trong 24 giờ, gồm tên người dùng và máy đích. Tắt tùy chọn này hoặc đặt thời gian lưu lưu lượng về 0 sẽ xóa các bản ghi.",
+    disabled: "Lịch sử truy cập đang tắt",
+    enableHint: "Bật lịch sử truy cập trong Cài đặt trên máy chủ chính và từng nút cần truy vấn. Thời gian lưu lịch sử lưu lượng phải ít nhất một ngày.",
     range: "Khoảng thời gian",
     hour: "1 giờ qua",
     day: "24 giờ qua",

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/shenaba/2s-ui/internal/accesshistory"
 )
 
+const accessHistoryKey = "accessHistory"
 const accessRecordCapacity = 50_000
 
 var (
@@ -25,28 +27,41 @@ var (
 
 // Read and publish under one lock so a slow stats tick cannot undo a settings
 // change. The startup purge calls this before the first inbound can accept.
-func refreshAccessHistory() (int, error) {
+func refreshAccessHistory() (int, bool, error) {
 	historyPolicyMu.Lock()
 	defer historyPolicyMu.Unlock()
-	age, err := (&SettingService{}).GetTrafficAge()
-	enabled := err == nil && age > 0
+	s := &SettingService{}
+	age, err := s.GetTrafficAge()
+	// Retaining traffic totals alone never opts a panel into recording
+	// individual users' destinations. Fail closed without interrupting stats.
+	enabled := false
+	if err == nil && age > 0 {
+		value, readErr := s.getString(accessHistoryKey)
+		enabled = readErr == nil && value == "true"
+	}
 	localHistory.SetEnabled(enabled)
 	if enabled {
 		core.SetAccessHistory(localHistory)
 	} else {
 		core.SetAccessHistory(nil)
 	}
-	return age, err
+	return age, enabled, err
 }
 
 // AccessRecords queries this panel and, for the web API only, enabled nodes.
 // A recent route can outlive both the connection and the last online probe.
 func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (accesshistory.Result, error) {
-	age, err := refreshAccessHistory()
+	_, enabled, err := refreshAccessHistory()
 	if err != nil {
 		return accesshistory.Result{}, err
 	}
-	if !cluster || age <= 0 {
+	if !enabled {
+		return accesshistory.Result{
+			Page: f.Page, Limit: f.Limit, Disabled: true, Items: []accesshistory.Record{},
+			Nodes: []string{}, Users: []string{}, Outbounds: []string{}, Unavailable: []string{},
+		}, nil
+	}
+	if !cluster {
 		return localHistory.Query(f), nil
 	}
 
@@ -143,12 +158,16 @@ func (s *NodeService) nodeAccessRecords(n *model.Node, f accesshistory.Filter) (
 		"page": {strconv.Itoa(f.Page)}, "limit": {strconv.Itoa(f.Limit)},
 	}
 	var part accesshistory.Result
-	raw, err := s.nodeGet(n, nodeHTTPClient(n), "accessRecords", q)
+	// Keep the token and search terms on the configured panel. Do not
+	// change redirect handling for other users of this pooled transport.
+	client := *nodeHTTPClient(n)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	raw, err := s.nodeGet(n, &client, "accessRecords", q)
 	if err != nil {
 		return part, err
 	}
 	if err := json.Unmarshal(raw, &part); err != nil ||
-		part.Page != f.Page || part.Limit != f.Limit || part.Items == nil ||
+		part.Disabled || part.Page != f.Page || part.Limit != f.Limit || part.Items == nil ||
 		part.Total < len(part.Items) || part.Total > accessRecordCapacity || len(part.Items) > f.Limit {
 		return accesshistory.Result{}, errors.New("unexpected access records response")
 	}

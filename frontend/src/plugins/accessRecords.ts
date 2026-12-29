@@ -10,6 +10,7 @@ export interface AccessRecord {
 }
 
 export interface AccessPage {
+  disabled?: boolean
   items: AccessRecord[]
   total: number
   page: number
