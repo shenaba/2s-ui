@@ -866,8 +866,17 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 	if _, ok := othersJson["dns"]; ok {
 		(*jsonConfig)["dns"] = othersJson["dns"]
 	}
+	if _, ok := othersJson["ntp"]; ok {
+		(*jsonConfig)["ntp"] = othersJson["ntp"]
+	}
+	if _, ok := othersJson["certificate"]; ok {
+		(*jsonConfig)["certificate"] = othersJson["certificate"]
+	}
 	if _, ok := othersJson["inbounds"]; ok {
 		(*jsonConfig)["inbounds"] = othersJson["inbounds"]
+	}
+	if _, ok := othersJson["services"]; ok {
+		(*jsonConfig)["services"] = othersJson["services"]
 	}
 	if _, ok := othersJson["experimental"]; ok {
 		(*jsonConfig)["experimental"] = othersJson["experimental"]
