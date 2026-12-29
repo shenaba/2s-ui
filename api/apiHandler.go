@@ -146,6 +146,8 @@ func (a *APIHandler) getHandler(c *gin.Context) {
 		a.ApiService.GetClusterOnlines(c)
 	case "onlineIps":
 		a.ApiService.GetOnlineIps(c)
+	case "accessRecords":
+		a.ApiService.GetAccessRecords(c, true)
 	case "sessions":
 		a.ApiService.GetSessions(c, true)
 	case "logs":

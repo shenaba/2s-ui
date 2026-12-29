@@ -297,17 +297,21 @@ func (c *ConnTracker) trackRoutedConnection(ctx context.Context, info *Connectio
 	early := accountingEntryFrom(ctx).forConnection(info.User, info.Inbound)
 	if early == nil {
 		c.trackConnection(info.ID, info)
-		return
+	} else {
+		c.access.Lock()
+		if _, stillOpen := c.connections[early.ID]; !stillOpen {
+			c.access.Unlock()
+			return // closed while route matching
+		}
+		delete(c.connections, early.ID)
+		info.CreatedAt = early.CreatedAt
+		info.lastActive.Store(early.lastActive.Load())
+		c.connections[info.ID] = info
+		c.access.Unlock()
 	}
-	c.access.Lock()
-	defer c.access.Unlock()
-	if _, stillOpen := c.connections[early.ID]; !stillOpen {
-		return // closed while route matching
-	}
-	delete(c.connections, early.ID)
-	info.CreatedAt = early.CreatedAt
-	info.lastActive.Store(early.lastActive.Load())
-	c.connections[info.ID] = info
+	// Once per admitted TCP stream or UDP association, before the first
+	// byte is relayed. Never record the pre-routing accounting entry.
+	recordRoute(info)
 }
 
 // fillDisplay records what the sessions list shows about a connection. The

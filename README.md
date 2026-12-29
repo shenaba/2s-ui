@@ -325,6 +325,30 @@ a single-row `new` or `edit`. Fetch anything else through the read endpoints, e.
 
 </details>
 
+### Access history
+
+Open **Access history** on the master to find recent TCP streams or UDP
+associations, including closed connections. Combine user, destination substring,
+node, outbound and time filters. Times use the browser's time zone. Each row
+describes a routing decision. One connection can carry several requests and
+the destination may never respond.
+
+Access history is off by default. Enable **Access history** in Settings on
+the master and on each node you want to query. Each enabled panel keeps up
+to 50,000 entries in memory for at most 24 hours. Turning the setting off
+clears these entries without changing traffic totals.
+Restarting the panel clears its entries. Setting traffic history retention to
+zero clears and disables collection on that node. Setting it to zero on the
+master also stops cluster queries. The history stores domain names or masked
+destination IP prefixes (/24 or /48), timestamps, user and route labels and
+transport. It omits client IPs, URL paths and payloads.
+
+The master marks unavailable or older nodes and shows the remaining results.
+The combined view pages through the newest 2,000 matches. Narrow the filters or
+select one node to browse further. The authenticated `api/accessRecords` endpoint
+aggregates enabled nodes. A token request to `apiv2/accessRecords` returns only
+that node's history.
+
 ## Domains & Certificates
 
 Everything TLS lives in the **Domains & Certificates** tab of Panel Settings.

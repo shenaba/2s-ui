@@ -93,6 +93,7 @@
       <SRow :label="$t('setting.trafficAge')" :hint="$t('setting.trafficAgeHint')">
         <input class="input mono" type="number" min="0" v-model.number="trafficAge" />
       </SRow>
+      <ToggleRow v-model="accessHistory" :label="$t('ui.title.accessRecords')" :desc="$t('ui.access.retention')" />
       <ToggleRow v-model="changesLog" :label="$t('setting.changesLog')" :desc="$t('setting.changesLogHint')" />
       <SRow :label="$t('setting.changesAge')" :hint="$t('setting.changesAgeHint')">
         <input class="input mono" type="number" min="0" step="1" v-model.number="changesAge" />
@@ -504,6 +505,7 @@ const settings = ref({
   loginFailWindow: "5",
   loginBanDuration: "15",
   trafficAge: "30",
+  accessHistory: "false",
   changesLog: "true",
   changesAge: "0",
   timeLocation: "Asia/Tehran",
@@ -1053,6 +1055,11 @@ const subShowInfo = computed({
 const webPort = computed({
   get: () => { return settings.value.webPort.length > 0 ? parseInt(settings.value.webPort) : 2095 },
   set: (v: number) => { settings.value.webPort = v > 0 ? v.toString() : "2095" }
+})
+
+const accessHistory = computed({
+  get: () => settings.value.accessHistory === "true",
+  set: (v: boolean) => { settings.value.accessHistory = String(v) },
 })
 
 const changesLog = computed({

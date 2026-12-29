@@ -71,6 +71,7 @@ const nav: (NavItem | NavSep)[] = [
   { title: 'ui.nav.home', icon: 'home', path: '/' },
   { title: 'ui.nav.inbounds', icon: 'inbound', path: '/inbounds', count: () => data.inbounds.length },
   { title: 'ui.nav.clients', icon: 'clients', path: '/clients', count: () => data.clients.length },
+  { title: 'ui.nav.accessRecords', icon: 'history', path: '/access-records' },
   { title: 'ui.nav.outbounds', icon: 'outbound', path: '/outbounds' },
   { title: 'ui.nav.endpoints', icon: 'endpoint', path: '/endpoints' },
   { title: 'ui.nav.services', icon: 'services', path: '/services' },
