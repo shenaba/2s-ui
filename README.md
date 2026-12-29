@@ -317,6 +317,27 @@ a single-row `new` or `edit`. Fetch anything else through the read endpoints, e.
 
 </details>
 
+## Routing and DNS
+
+**Back up the database before upgrading.** On first startup the panel moves
+`route.rules`, `dns.rules` and `dns.servers` into separate tables in their
+original order. Older versions cannot read those tables. Restore the pre-upgrade
+backup if you downgrade. Duplicate DNS tags roll back the migration. Correct
+them in the previous version before retrying.
+
+Saving a rule or DNS server updates that row immediately. Dragging, using the
+arrow buttons and toggling a rule also save immediately. Disabled rules keep
+their place. Use the page's Save button for base settings and manual rule-set
+edits. Ordinary rule changes apply to new connections while existing ones
+continue. Some configurations, including FakeIP and TUN route address sets,
+still require a core restart.
+
+API clients can read `apiv2/rules`, `apiv2/dnsrules` and `apiv2/dnsservers`
+or the corresponding fields in `apiv2/load`. Use the same object names with
+`apiv2/save`. Send the row's `id` and `stamp` when editing or deleting, and
+the original `from` and new `ids` arrays when sorting. The base `config`
+still holds `route.rule_set` and rejects the three lists moved to tables.
+
 ## Domains & Certificates
 
 Everything TLS lives in the **Domains & Certificates** tab of Panel Settings.

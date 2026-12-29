@@ -144,6 +144,9 @@ func InitDB(dbPath string) error {
 
 	models := []interface{}{
 		&model.Setting{},
+		&model.RouteRule{},
+		&model.DnsRule{},
+		&model.DnsServer{},
 		&model.Tls{},
 		&model.Inbound{},
 		&model.Outbound{},

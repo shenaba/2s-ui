@@ -1,6 +1,8 @@
 <template>
   <RuleDrawer
     :open="ruleDrawer.open"
+    :name="ruleDrawer.name"
+    :busy="busy"
     :index="ruleDrawer.index"
     :data="ruleDrawer.data"
     :clients="clients"
@@ -20,6 +22,7 @@
   />
   <RuleImportModal
     :open="importModal.open"
+    :busy="busy"
     :mode="importModal.mode"
     :existing-rules-count="rules.length"
     :existing-rulesets-count="rulesets.length"
@@ -32,11 +35,12 @@
   />
 
   <!-- delete confirmation -->
+  <DeleteConfirm :open="!!deletion" :loading="busy" @close="!busy && (deletion = undefined)" @confirm="confirmRemove" />
   <DeleteConfirm :open="del.open" @close="del.open = false" @confirm="confirmDelete" />
 
   <div class="page-stack-lg fade-up">
     <!-- ===================== toolbar ===================== -->
-    <div v-if="!failed" class="toolbar" style="justify-content: center;">
+    <div v-if="ready" :inert="busy || loading" class="toolbar" style="justify-content: center;">
       <Btn variant="primary" sm @click="showRuleDrawer(-1)">
         <Ico name="plus" :size="15" /> {{ $t('ui.addRule') }}
       </Btn>
@@ -103,7 +107,7 @@
       <!-- ===================== rule sets ===================== -->
       <div>
         <SectionLabel>{{ $t('ui.ruleset') }}</SectionLabel>
-        <div class="entity-grid" style="margin-top: 10px;">
+        <div class="entity-grid" style="margin-top: 10px;" :inert="busy || loading">
           <EntityCard
             v-for="(item, index) in rulesets"
             :key="item.tag"
@@ -119,7 +123,7 @@
           >
             <template #actions>
               <CardBtn icon="edit" :title="$t('actions.edit')" @click="showRulesetDrawer(index)" />
-              <CardBtn icon="trash" border danger :title="$t('actions.del')" @click="askDelete('ruleset', index)" />
+              <CardBtn icon="trash" border danger :title="$t('actions.del')" @click="askDelete(index)" />
             </template>
           </EntityCard>
         </div>
@@ -128,41 +132,10 @@
       <!-- ===================== rules ===================== -->
       <div>
         <SectionLabel>{{ $t('ui.rules') }}</SectionLabel>
-        <div class="entity-grid" style="margin-top: 10px;">
-          <div
-            v-for="(item, index) in rules"
-            :key="index"
-            style="display: flex;"
-            draggable="true"
-            @dragstart="onDragStart(index)"
-            @dragend="onDragEnd"
-            @dragover.prevent
-            @drop="onDrop(index)"
-          >
-            <RuleCard
-              style="flex: 1;"
-              :n="index + 1"
-              :logical="item.type === 'logical'"
-              :mode="item.mode"
-              :action="item.action || 'route'"
-              :target-key="$t('objects.outbound')"
-              :target="item.outbound"
-              :rules="matcherCount(item)"
-              :invert="item.invert ?? false"
-            >
-              <template #actions>
-                <CardBtn icon="edit" :title="$t('actions.edit')" @click="showRuleDrawer(index)" />
-                <button type="button" class="mv-btn" :disabled="index === 0" @click="moveRule(index, -1)">
-                  <Ico name="chevronDown" :size="16" style="transform: rotate(180deg);" />
-                </button>
-                <button type="button" class="mv-btn" :disabled="index === rules.length - 1" @click="moveRule(index, 1)">
-                  <Ico name="chevronDown" :size="16" />
-                </button>
-                <CardBtn icon="trash" border danger :title="$t('actions.del')" @click="askDelete('rule', index)" />
-              </template>
-            </RuleCard>
-          </div>
-        </div>
+        <RuleTable
+          :rows="rules" :busy="busy || loading"
+          @edit="showRuleDrawer" @remove="remove" @sort="sort" @toggle="toggleRule"
+        />
       </div>
     </template>
   </div>
@@ -175,10 +148,10 @@ import Data from '@/store/modules/data'
 import RuleDrawer from '@/layouts/drawers/route/RuleDrawer.vue'
 import RulesetDrawer from '@/layouts/drawers/route/RulesetDrawer.vue'
 import RuleImportModal from '@/layouts/drawers/route/RuleImportModal.vue'
-import { actionKeys, ruleset } from '@/types/rules'
+import type { ruleset } from '@/types/rules'
 import { useConfigDraft } from '@/plugins/useConfigDraft'
 import ConfigConflict from '@/components/ConfigConflict.vue'
-import { useReorder } from '@/plugins/useReorder'
+import { useRoutingRows } from '@/plugins/useRoutingRows'
 import { downloadVia } from '@/plugins/httpClient'
 import { useI18n } from 'vue-i18n'
 import Btn from '@/components/ui/Btn.vue'
@@ -189,17 +162,19 @@ import Field from '@/components/ui/Field.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import EntityCard from '@/components/ui/EntityCard.vue'
-import RuleCard from '@/components/ui/RuleCard.vue'
+import RuleTable from '@/components/RuleTable.vue'
 import CardBtn from '@/components/ui/CardBtn.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 
+const { rows: rules, busy, write, ruleDrawer, showRuleDrawer, saveRuleDrawer, deletion, remove, confirmRemove, toggle: toggleRule, sort } =
+  useRoutingRows('rules', Data())
+
 const { appConfig, loading, ready, failed, unchanged, conflicts, resolveConflict, saveConfig } =
-  useConfigDraft(Data(), 'route', () => ruleDrawer.value.open || rulesetDrawer.value.open || del.value.open || importModal.value.open)
+  useConfigDraft(Data(), 'route', () => ruleDrawer.value.open || rulesetDrawer.value.open || !!deletion.value || del.value.open || importModal.value.open)
 
 const clients = computed((): string[] => Data().clients.map((c: any) => c.name))
 const route = computed((): any => appConfig.value.route ?? {})
 
-const rules = computed((): any[] => route.value.rules ?? [])
 const rulesets = computed((): any[] => route.value.rule_set ?? [])
 
 const rulesetTags = computed((): string[] => rulesets.value.map((rs: any) => rs.tag))
@@ -284,21 +259,6 @@ const autoDetect = computed({
 })
 
 /* ---------------- rule / ruleset drawers ---------------- */
-const matcherCount = (item: any): number =>
-  item.rules ? item.rules.length : Object.keys(item).filter((r) => r !== 'type' && !actionKeys.includes(r)).length
-
-const ruleDrawer = ref({ open: false, index: -1, data: '' })
-const showRuleDrawer = (index: number) => {
-  ruleDrawer.value.index = index
-  ruleDrawer.value.data = index == -1 ? '' : JSON.stringify(rules.value[index])
-  ruleDrawer.value.open = true
-}
-const saveRuleDrawer = (data: any) => {
-  if (ruleDrawer.value.index == -1) rules.value.push(data)
-  else rules.value[ruleDrawer.value.index] = data
-  ruleDrawer.value.open = false
-}
-
 const rulesetDrawer = ref({ open: false, index: -1, data: '' })
 const showRulesetDrawer = (index: number) => {
   rulesetDrawer.value.index = index
@@ -312,44 +272,32 @@ const saveRulesetDrawer = (data: ruleset) => {
 }
 
 /* ---------------- delete confirmation ---------------- */
-const del = ref<{ open: boolean; kind: 'rule' | 'ruleset'; index: number }>({ open: false, kind: 'rule', index: -1 })
-const askDelete = (kind: 'rule' | 'ruleset', index: number) => {
-  del.value = { open: true, kind, index }
-}
+const del = ref({ open: false, index: -1 })
+const askDelete = (index: number) => { del.value = { open: true, index } }
 const confirmDelete = () => {
-  if (del.value.kind === 'rule') rules.value.splice(del.value.index, 1)
-  else rulesets.value.splice(del.value.index, 1)
+  rulesets.value.splice(del.value.index, 1)
   del.value.open = false
 }
 
-/* ---------------- ordering (drag & drop + move buttons) ---------------- */
-const { onDragStart, onDragEnd, onDrop, move: moveRule } = useReorder(() => rules.value)
-
 /* ---------------- import (rules JSON / rulesets URL list) ---------------- */
-const importModal = ref<{ open: boolean; mode: 'rules' | 'rulesets' }>({ open: false, mode: 'rules' })
+const importModal = ref({ open: false, mode: 'rules' as 'rules' | 'rulesets', base: '', from: [] as { id: number, stamp: string }[] })
 const openImport = (mode: 'rules' | 'rulesets') => {
-  importModal.value = { open: true, mode }
+  importModal.value = { open: true, mode, base: Data().configStamp, from: rules.value.map(({ id, stamp }) => ({ id, stamp })) }
 }
 
-const saveImportRules = (block: any, mode: 'merge' | 'replace', applyFinal: boolean) => {
-  if (mode === 'replace') {
-    route.value.rules = block.rules ?? []
-    route.value.rule_set = block.rule_set ?? []
-  } else {
-    const existingTags = new Set(rulesetTags.value)
-    if (block.rules) rules.value.push(...block.rules)
-    if (block.rule_set) {
-      for (const rs of block.rule_set) {
-        if (!existingTags.has(rs.tag)) rulesets.value.push(rs)
-      }
-    }
+async function saveImportRules(block: any, mode: 'merge' | 'replace', applyFinal: boolean) {
+  const input = {
+    mode,
+    base: importModal.value.base,
+    rules: (block.rules ?? []).map((rule: object) => ({ name: '', rule })),
+    rule_set: block.rule_set ?? [],
+    final: applyFinal ? block.final : undefined,
+    from: mode === 'replace' ? importModal.value.from : undefined,
   }
-  if (applyFinal && block.final) route.value.final = block.final
-  importModal.value.open = false
+  if (await write('rules', 'import', input)) importModal.value.open = false
 }
 
-const saveImportRulesets = (items: any[]) => {
-  rulesets.value.push(...items)
-  importModal.value.open = false
+async function saveImportRulesets(items: any[]) {
+  await saveImportRules({ rule_set: items }, 'merge', false)
 }
 </script>

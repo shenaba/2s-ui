@@ -217,15 +217,55 @@ func (p OutboundPolicy) validate() error {
 	return err
 }
 
-func policyBase(tx *gorm.DB) (string, error) {
-	var stored []string
-	if err := tx.Model(&model.Setting{}).Where("key = ?", "config").Pluck("value", &stored).Error; err != nil {
-		return "", errPolicySave
+// Policy indices describe active rules. Keep disabled rows, local names and
+// stable IDs when a node replaces its portable block. Additional entries go
+// immediately after the last active rule of that block.
+func (b *policyRouteBlock) store(tx *gorm.DB, rules []json.RawMessage, replacement []byte) error {
+	migrated, err := routingMigrated(tx)
+	if err != nil {
+		return err
 	}
-	if len(stored) == 0 {
-		return defaultValueMap["config"], nil
+	if !migrated {
+		return (&SettingService{}).SaveConfig(tx, replacement)
 	}
-	return stored[0], nil
+	rows, err := routeRuleTable.list(tx)
+	if err != nil {
+		return err
+	}
+	active, position := 0, 0
+	for _, row := range rows {
+		if row.Enable {
+			i := active
+			active++
+			if i >= b.first && i < b.end {
+				offset := i - b.first
+				if offset >= len(rules) {
+					if err = tx.Delete(&model.RouteRule{}, row.Id).Error; err != nil {
+						return err
+					}
+					continue
+				}
+				if err = tx.Model(&model.RouteRule{}).Where("id = ?", row.Id).Update("rule", []byte(rules[offset])).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if row.Position != position {
+			if err = tx.Model(&model.RouteRule{}).Where("id = ?", row.Id).Update("position", position).Error; err != nil {
+				return err
+			}
+		}
+		position++
+		if row.Enable && active == b.end {
+			for j := b.end - b.first; j < len(rules); j++ {
+				if err = tx.Create(&model.RouteRule{Position: position, Enable: true, Rule: rules[j]}).Error; err != nil {
+					return err
+				}
+				position++
+			}
+		}
+	}
+	return nil
 }
 
 // OutboundPolicyForNode reads the saved outbound and its optional route block
@@ -248,7 +288,7 @@ func (s *ConfigService) OutboundPolicyForNode(id uint, includeRules bool) (Outbo
 			return err
 		}
 		if includeRules {
-			base, err := policyBase(tx)
+			base, err := runtimeBase(tx)
 			if err != nil {
 				return err
 			}
@@ -349,7 +389,7 @@ func (s *ConfigService) ApplyOutboundPolicy(p OutboundPolicy, actor string) (boo
 		if err != nil {
 			return err
 		}
-		base, err := policyBase(tx)
+		base, err := runtimeBase(tx)
 		if err != nil {
 			return err
 		}
@@ -366,7 +406,7 @@ func (s *ConfigService) ApplyOutboundPolicy(p OutboundPolicy, actor string) (boo
 			if updated {
 				rulesChanged = true
 				base = string(replacement)
-				if s.SettingService.SaveConfig(tx, replacement) != nil {
+				if b.store(tx, p.Rules, replacement) != nil {
 					return errPolicySave
 				}
 			}

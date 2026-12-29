@@ -221,3 +221,36 @@ func TestOutboundPolicyWithoutRules(t *testing.T) {
 		t.Fatalf("no source rule: %v", err)
 	}
 }
+
+func TestNodePolicyWithSeparateRoutingTables(t *testing.T) {
+	s, out := policyPanel(t)
+	if err := MigrateRouting(); err != nil {
+		t.Fatal(err)
+	}
+	db := database.GetDB()
+	rows, _ := routeRuleTable.list(db)
+	if err := db.Model(&model.RouteRule{}).Where("id=?", rows[0].Id).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.RouteRule{}).Where("id=?", rows[1].Id).Update("name", "local label").Error; err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.OutboundPolicyForNode(out.Id, true)
+	if err != nil || len(p.Rules) != 1 {
+		t.Fatalf("extract: %v", err)
+	}
+	p.Rules = append(p.Rules, json.RawMessage(`{"outbound":"web","auth_user":"client","domain":"added.example"}`))
+	for _, count := range []int{2, 1} {
+		p.Rules = p.Rules[:count]
+		if changed, err := s.ApplyOutboundPolicy(p, "admin"); !changed || err != nil {
+			t.Fatalf("apply: %v %v", changed, err)
+		}
+		got, err := routeRuleTable.list(db)
+		if err != nil || len(got) != count+2 || got[0].Enable || got[1].Id != rows[1].Id || got[1].Name != "local label" || got[count+1].Id != rows[2].Id {
+			t.Fatalf("unexpected rule order: %+v, %v", got, err)
+		}
+		if base, err := readBaseConfig(db); err != nil || checkBaseConfigLists([]byte(base)) != nil {
+			t.Fatal("policy restored embedded rules")
+		}
+	}
+}

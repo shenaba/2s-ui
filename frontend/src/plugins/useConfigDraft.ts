@@ -24,12 +24,9 @@ export function useConfigDraft(
   function snapshot(): Config {
     const config = copy(store.config)
     if (page === 'dns') {
-      config.dns ??= { servers: [], rules: [] }
-      config.dns.servers ??= []
-      config.dns.rules ??= []
+      config.dns ??= {}
     } else if (page === 'route') {
       config.route ??= {} as Config['route']
-      config.route.rules ??= []
       config.route.rule_set ??= []
     } else {
       config.log ??= {}

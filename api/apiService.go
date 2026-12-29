@@ -181,6 +181,19 @@ func (a *ApiService) LoadPartialData(c *gin.Context, objs []string) error {
 			if clientsSeq > 0 {
 				data["clientsSeq"] = clientsSeq
 			}
+		case "rules", "dnsrules", "dnsservers":
+			var err error
+			switch obj {
+			case "rules":
+				data[obj], err = (&service.RouteRuleService{}).GetAll()
+			case "dnsrules":
+				data[obj], err = (&service.DnsRuleService{}).GetAll()
+			case "dnsservers":
+				data[obj], err = (&service.DnsServerService{}).GetAll()
+			}
+			if err != nil {
+				return err
+			}
 		case "config":
 			config, err := a.SettingService.GetConfig()
 			if err != nil {
@@ -582,8 +595,7 @@ func (a *ApiService) Save(c *gin.Context, loginUser string, fanout bool, hostnam
 	act := c.Request.FormValue("action")
 	data := c.Request.FormValue("data")
 	initUsers := c.Request.FormValue("initUsers")
-	// Only the config object reads it: the SPA saves the whole base config as
-	// its page holds it, so a stale page would write its old one back.
+	// Base saves and imports that modify rule sets must match the base the page read.
 	configBase := c.Request.FormValue("configBase")
 	result, err := a.ConfigService.Save(obj, act, json.RawMessage(data), initUsers, loginUser, hostname, configBase)
 	if errors.Is(err, service.ErrConfigChanged) {

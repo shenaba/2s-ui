@@ -566,7 +566,7 @@ func newEndpointManager(logger log.ContextLogger, registry adapter.EndpointRegis
 // still depend on -- a selector naming a wireguard endpoint resolved it at
 // Start just as it does an outbound -- and refuse to remove the one route.final
 // or a route rule names, which a restart would then fail on.
-func (m *endpointManager) refuseReferenced(dependents func(tag string) []string, final string, ruleNamed map[string]int) {
+func (m *endpointManager) refuseReferenced(dependents func(tag string) []string, final string, ruleNamed func() map[string]int) {
 	m.dependents = dependents
 	m.refuse = func(tag string, removing bool) error {
 		if dependBy := dependents(tag); len(dependBy) > 0 {
@@ -576,7 +576,7 @@ func (m *endpointManager) refuseReferenced(dependents func(tag string) []string,
 			return E.New("endpoint[", tag, "] is route.final; change route.final first")
 		}
 		if removing {
-			return refuseRuleNamed("endpoint", tag, ruleNamed)
+			return refuseRuleNamed("endpoint", tag, ruleNamed())
 		}
 		return nil
 	}
@@ -674,7 +674,7 @@ type outboundManager struct {
 	defaultOutbound         adapter.Outbound
 	defaultOutboundFallback func() (adapter.Outbound, error)
 	// ruleNamed is what the route rules' actions name, set by NewBox.
-	ruleNamed map[string]int
+	ruleNamed func() map[string]int
 }
 
 func newOutboundManager(logger log.ContextLogger, registry adapter.OutboundRegistry, endpoint adapter.EndpointManager, defaultTag string) *outboundManager {
@@ -696,8 +696,8 @@ func newOutboundManager(logger log.ContextLogger, registry adapter.OutboundRegis
 		if removing && tag == m.defaultTag {
 			return E.New("outbound[", tag, "] is route.final; change route.final first")
 		}
-		if removing {
-			return refuseRuleNamed("outbound", tag, m.ruleNamed)
+		if removing && m.ruleNamed != nil {
+			return refuseRuleNamed("outbound", tag, m.ruleNamed())
 		}
 		return nil
 	}

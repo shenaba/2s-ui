@@ -182,7 +182,7 @@ func TestGetDbBacksUpEveryTable(t *testing.T) {
 	// A column with a default of true is left out of an insert when it is
 	// false, so a switched-off inbound or node must be checked by value: the
 	// row count above cannot tell it came back switched on.
-	for _, table := range []string{"inbounds", "nodes"} {
+	for _, table := range []string{"inbounds", "nodes", "route_rules", "dns_rules"} {
 		var enabled []bool
 		if err := backupDb.Raw("SELECT enable FROM " + table).Scan(&enabled).Error; err != nil {
 			t.Fatalf("read %s.enable from the backup: %v", table, err)
@@ -223,6 +223,9 @@ func seedEveryTable(t *testing.T) {
 		&model.TargetStats{DateTime: now, User: "client-1", Target: "example.com", Up: 512, Down: 1024},
 		&model.Client{Name: "client-1", Enable: true, Config: obj, Inbounds: arr, Links: arr, CreatedAt: now},
 		&model.Changes{DateTime: now, Actor: "test", Key: "clients", Action: "new", Obj: json.RawMessage(`"client-1"`)},
+		&model.DnsServer{Tag: "local", Type: "local", Options: obj},
+		&model.RouteRule{Name: "route", Rule: json.RawMessage(`{"action":"reject"}`)},
+		&model.DnsRule{Name: "DNS", Rule: json.RawMessage(`{"action":"reject"}`)},
 		&model.Node{Name: "node-1", BaseUrl: "https://node.example", WebPath: "/app/", Token: "n0de", Baselines: obj},
 		&model.Cert{Domain: "example.com", CertFile: "/etc/cert.pem", KeyFile: "/etc/key.pem"},
 		&model.LoginAttempt{Scope: "ip", Key: "1.2.3.4", Failures: 1, WindowStart: now},
@@ -233,7 +236,7 @@ func seedEveryTable(t *testing.T) {
 		}
 	}
 	// Switched off after the insert, which would have stored the default.
-	for _, table := range []any{&model.Inbound{}, &model.Node{}} {
+	for _, table := range []any{&model.Inbound{}, &model.Node{}, &model.RouteRule{}, &model.DnsRule{}} {
 		if err := GetDB().Model(table).Where("id > 0").Update("enable", false).Error; err != nil {
 			t.Fatalf("disable %T: %v", table, err)
 		}

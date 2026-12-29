@@ -98,7 +98,7 @@ func TestABaseConfigWhoseRuleNamesAMissingOutboundIsRefused(t *testing.T) {
 		t.Fatalf("seed endpoint: %v", err)
 	}
 	ok := `{"log":{"disabled":true},"route":{"rules":[{"domain":["a"],"outbound":"proxy"},{"domain":["b"],"outbound":"wg"}]}}`
-	if err := checkBaseRuleActions(db, []byte(ok)); err != nil {
+	if err := checkBaseRuleActions(db, []byte("{}"), []byte(ok)); err != nil {
 		t.Fatalf("rules naming a stored outbound and endpoint were refused: %v", err)
 	}
 	const stored = `{"log":{"disabled":true}}`

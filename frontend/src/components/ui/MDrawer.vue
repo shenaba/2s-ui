@@ -17,7 +17,7 @@
     </template>
 
     <!-- remount content each open so local form state resets -->
-    <div :key="seq"><slot /></div>
+    <div :key="seq" :inert="loading"><slot /></div>
 
     <template #footer>
       <slot name="actions" />

@@ -1,15 +1,22 @@
 <template>
   <MDrawer
     :open="open"
+    :loading="busy"
     icon="rules"
     color="var(--amber)"
     :title="isNew ? $t('ui.ruleNew') : $t('ui.ruleEdit') + ' #' + (index + 1)"
     :sub="$t('ui.ruleSub')"
     :save-label="isNew ? $t('ui.create') : $t('actions.save')"
     :width="520"
-    @close="$emit('close')"
+    @close="!busy && $emit('close')"
     @save="saveChanges"
   >
+    <Field :label="$t('rule.name')">
+      <input class="input" v-model="ruleName" />
+    </Field>
+    <MHint v-if="preserved.length" style="margin-bottom: 12px;">
+      {{ $t('rule.preserved') }} <bdi class="mono">{{ preserved.join(', ') }}</bdi>
+    </MHint>
     <!-- simple / logical -->
     <Segmented v-model="modeSeg" block :options="[['simple', $t('rule.simple')], ['logical', $t('rule.logical')]]" />
 
@@ -195,7 +202,7 @@
     <!-- invert -->
     <MSwitchRow :label="$t('rule.invert')" :model-value="!!form.invert" @update:model-value="form.invert = $event" />
     <template #actions>
-      <JsonEdit kind="rule" :source="buildRule" @apply="applyJson" />
+      <JsonEdit :disabled="busy" kind="rule" :source="buildRule" @apply="applyJson" />
     </template>
   </MDrawer>
 </template>
@@ -220,6 +227,8 @@ import { asList, ruleForm, ruleOptions } from '@/plugins/ruleOptions'
 
 const props = defineProps<{
   open: boolean
+  busy?: boolean
+  name?: string
   index: number
   data: string
   clients: string[]
@@ -227,7 +236,7 @@ const props = defineProps<{
   outTags: string[]
   rsTags: string[]
 }>()
-const emit = defineEmits<{ close: []; save: [data: any] }>()
+const emit = defineEmits<{ close: []; save: [data: any, name: string] }>()
 
 const isNew = computed(() => props.index === -1)
 
@@ -320,6 +329,19 @@ const form = ref<any>({ type: 'simple', mode: 'and', rules: [{}], invert: false,
 const seq = ref(0)
 
 let original: Record<string, unknown> = {}
+const tlsOptions = ['tls_fragment', 'tls_record_fragment', 'tls_spoof', 'tls_spoof_method', 'tls_fragment_fallback_delay']
+const inputs: Record<string, string[]> = {
+  route: ['outbound', ...tlsOptions],
+  'route-options': ['override_address', 'override_port', 'udp_connect', 'udp_disable_domain_unmapping', 'udp_timeout', ...tlsOptions],
+  reject: ['method', 'no_drop'],
+  sniff: ['sniffer', 'timeout'],
+  resolve: ['server', 'strategy', 'timeout', 'rewrite_ttl', 'client_subnet', 'disable_cache', 'disable_optimistic_cache'],
+}
+const preserved = computed(() => {
+  const action = form.value.action
+  const visible = inputs[action] ?? []
+  return Object.keys(ruleOptions(original, action)).filter(key => !visible.includes(key))
+})
 
 function applyJson(data: Record<string, unknown>) {
   form.value = ruleForm(data, actionKeys)
@@ -327,7 +349,9 @@ function applyJson(data: Record<string, unknown>) {
   seq.value++
 }
 
+const ruleName = ref('')
 function init() {
+  ruleName.value = props.name ?? ''
   applyJson(isNew.value ? { action: 'route', outbound: props.outTags[0] ?? 'direct' } : JSON.parse(props.data))
 }
 watch(() => props.open, (v) => { if (v) init() })
@@ -503,6 +527,6 @@ function buildRule() {
 }
 
 function saveChanges() {
-  emit('save', buildRule())
+  emit('save', buildRule(), ruleName.value.trim())
 }
 </script>

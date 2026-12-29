@@ -76,14 +76,14 @@ const emit = defineEmits<{ close: []; save: [data: ruleset] }>()
 
 const isNew = computed(() => props.index === -1)
 
-const form = ref<ruleset>(<ruleset>{})
+const form = ref<ruleset>({ type: 'local', tag: '', format: 'binary' })
 
 function init() {
   if (props.index !== -1) {
     form.value = <ruleset>JSON.parse(props.data)
     migrateDownloadDetour(form.value)
   } else {
-    form.value = <ruleset>{ type: 'local', tag: 'rs-' + RandomUtil.randomSeq(3), format: 'binary' }
+    form.value = { type: 'local', tag: 'rs-' + RandomUtil.randomSeq(3), format: 'binary' }
   }
 }
 watch(() => props.open, (v) => { if (v) init() })

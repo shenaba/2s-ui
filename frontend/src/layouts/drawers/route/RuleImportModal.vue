@@ -3,9 +3,9 @@
     :open="open"
     :title="mode === 'rules' ? $t('rule.import.rulesTitle') : $t('rule.import.title')"
     :width="760"
-    @close="$emit('close')"
+    @close="!busy && $emit('close')"
   >
-    <div style="padding: 16px 18px;">
+    <div :inert="busy" style="padding: 16px 18px;">
       <!-- ===================== rules (JSON route block) ===================== -->
       <template v-if="mode === 'rules'">
         <Tabs v-model="tab" :tabs="[['json', 'JSON'], ['file', $t('rule.import.uploadFile')], ['url', $t('rule.import.fromUrl')]]" :mb="14" />
@@ -193,8 +193,8 @@
           <Ico name="search" :size="15" /> {{ $t('rule.import.parse') }}
         </Btn>
         <div style="flex: 1;" />
-        <Btn @click="$emit('close')">{{ $t('actions.close') }}</Btn>
-        <Btn variant="primary" :disabled="!parsed" @click="saveRules">
+        <Btn :disabled="busy" @click="$emit('close')">{{ $t('actions.close') }}</Btn>
+        <Btn :loading="busy" variant="primary" :disabled="!parsed" @click="saveRules">
           <Ico name="check" :size="15" /> {{ $t('actions.save') }}
         </Btn>
       </template>
@@ -203,8 +203,8 @@
           <Ico name="search" :size="15" /> {{ $t('rule.import.parse') }}
         </Btn>
         <div style="flex: 1;" />
-        <Btn @click="$emit('close')">{{ $t('actions.close') }}</Btn>
-        <Btn variant="primary" :disabled="newCount === 0" @click="saveRulesets">
+        <Btn :disabled="busy" @click="$emit('close')">{{ $t('actions.close') }}</Btn>
+        <Btn :loading="busy" variant="primary" :disabled="newCount === 0" @click="saveRulesets">
           <Ico name="check" :size="15" /> {{ $t('actions.save') }}
         </Btn>
       </template>
@@ -234,6 +234,7 @@ interface ImportItem { tag: string; url: string; format: string; exists: boolean
 
 const props = defineProps<{
   open: boolean
+  busy?: boolean
   mode: 'rules' | 'rulesets'
   existingRulesCount: number
   existingRulesetsCount: number

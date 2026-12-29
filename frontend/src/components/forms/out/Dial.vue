@@ -109,7 +109,7 @@ const detourOptions = computed((): string[] => {
   const current = props.dial.detour
   return current && !outTags.value.includes(current) ? [current, ...outTags.value] : outTags.value
 })
-const dnsTags = computed(() => Data().config.dns?.servers?.map((d: any) => d.tag) ?? [])
+const dnsTags = computed(() => Data().dnsservers.map((d: any) => d.tag) ?? [])
 
 const connectTimeout = computed({
   get: () => props.dial.connect_timeout ? parseInt(props.dial.connect_timeout.replace('s', '')) : 5,

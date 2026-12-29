@@ -143,6 +143,8 @@ export default {
     value: "價值",
   },
   actions: {
+    sort: "排序",
+    import: "匯入",
     applyForm: "套用到表單",
     useServer: "使用伺服器版本",
     keepDraft: "保留我的修改",
@@ -814,6 +816,14 @@ export default {
     testUrlDefault: "sing-box 預設測試位址",
   },
   rule: {
+    name: "規則名稱（選填）",
+    conditions: "比對條件",
+    any: "全部符合",
+    drag: "拖曳排序",
+    up: "上移",
+    down: "下移",
+    empty: "尚無規則",
+    preserved: "以下選項保留在 JSON 中",
     add: "添加規則",
     simple: "簡單",
     logical: "邏輯",

@@ -117,7 +117,7 @@ func NewConfigService(c *core.Core) *ConfigService {
 func (s *ConfigService) GetConfig(data string) (*[]byte, error) {
 	var err error
 	if len(data) == 0 {
-		data, err = s.SettingService.GetConfig()
+		data, err = runtimeBase(database.GetDB())
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +188,9 @@ func (s *ConfigService) validateBaseConfig(data json.RawMessage) error {
 // Check rule targets independently of the complete build. An unreadable
 // protocol row can stop that build before it gets to the rules. Read the
 // tags in the transaction so a concurrent rename cannot invalidate them.
-func checkBaseRuleActions(tx *gorm.DB, data json.RawMessage) error {
+// Use the explicit pre-write snapshot. A routing save has already staged its
+// changes in tx, so a second read there would compare the candidate to itself.
+func checkBaseRuleActions(tx *gorm.DB, before, data []byte) error {
 	rawConfig, err := baseForCore(data)
 	if err != nil {
 		return common.NewErrorf("invalid config: %v", err)
@@ -201,11 +203,7 @@ func checkBaseRuleActions(tx *gorm.DB, data json.RawMessage) error {
 		return err
 	}
 	if fault := corePtr.CheckRuleActions(rawConfig, outboundTags, endpointTags); fault != nil {
-		before, err := readBaseConfig(tx)
-		if err != nil {
-			return err
-		}
-		previous, err := baseForCore([]byte(before))
+		previous, err := baseForCore(before)
 		if err == nil {
 			fault = core.NewConfigError(corePtr.CheckRuleActions(previous, outboundTags, endpointTags), fault)
 		}
@@ -237,18 +235,29 @@ func baseForCore(data []byte) ([]byte, error) {
 // the transaction's own view. A stored base the core cannot read is left to
 // the start to report rather than blocking every delete.
 func refuseRuleNamedTag(tx *gorm.DB, kind string, tag string) error {
+	// Inactive rules have no live references but still need their targets
+	// when an operator enables them again.
+	rows, err := routeRuleTable.list(tx)
+	if err != nil {
+		return err
+	}
+	for i, row := range rows {
+		if row.Enable {
+			continue
+		}
+		var target struct{ Outbound string }
+		if json.Unmarshal(row.Rule, &target) == nil && (target.Outbound == tag || rulePrefers(row.Rule, tag)) {
+			return common.NewErrorf("%s[%s] is named by %s", kind, tag, describe(routeRuleTable.label, i, row.Name))
+		}
+	}
 	if _, err := tagUse(tx, kind, tag, true); err != nil {
 		return err
 	}
-	var stored []string
-	if err := tx.Model(model.Setting{}).Where("key = ?", "config").Pluck("value", &stored).Error; err != nil {
+	stored, err := runtimeBase(tx)
+	if err != nil {
 		return err
 	}
-	if len(stored) == 0 || stored[0] == "" {
-		// The default config names no outbound.
-		return nil
-	}
-	rawConfig, err := baseForCore([]byte(stored[0]))
+	rawConfig, err := baseForCore([]byte(stored))
 	if err != nil {
 		return nil
 	}
@@ -675,6 +684,21 @@ type SaveResult struct {
 // config the caller's page was loaded with: a config save from a page that went
 // stale is refused (see prepareConfig). Empty skips that check.
 func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string, configBase string) (result *SaveResult, err error) {
+	if obj == "config" || isRoutingObject(obj) {
+		migrated, e := routingMigrated(database.GetDB())
+		if e != nil {
+			return nil, e
+		}
+		if !migrated && isRoutingObject(obj) {
+			if e = MigrateRouting(); e != nil {
+				return nil, e
+			}
+			migrated = true
+		}
+		if migrated {
+			return s.saveRouting(routingWrite{obj, act, configBase, data}, loginUser)
+		}
+	}
 	var savedIds []uint
 	// Set for every successful config save, even if the audit log is off.
 	var dt int64
@@ -851,7 +875,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		}
 		// Parsed above, ahead of the transaction; the rules against the
 		// tables here, inside it (checkBaseRuleActions).
-		err = checkBaseRuleActions(tx, data)
+		err = checkBaseRuleActions(tx, []byte(checked.base), data)
 		if err != nil {
 			return nil, err
 		}

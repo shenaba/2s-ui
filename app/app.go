@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/shenaba/2s-ui/cmd/migration"
@@ -58,7 +59,12 @@ func (a *APP) Init() error {
 	}
 
 	// Init Setting
-	a.SettingService.GetAllSetting()
+	if _, err = a.SettingService.GetAllSetting(); err != nil {
+		return err
+	}
+	if err = service.MigrateRouting(); err != nil {
+		return fmt.Errorf("migrate routing: %w", err)
+	}
 
 	// 升级上来的实例:把手填在设置里的证书路径归档成一条可管理的证书记录。
 	// 幂等,且不改设置本身,所以每次启动跑一遍是安全的。

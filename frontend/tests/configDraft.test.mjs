@@ -7,15 +7,15 @@ import { ruleOptions } from '../src/plugins/ruleOptions.ts'
 import { useReorder } from '../src/plugins/useReorder.ts'
 
 test('a drag cannot reorder a replacement list', () => {
-  let rows = ['a', 'b', 'c']
+  let rows = [{ id: 5 }, { id: 8 }, { id: 17 }]
   const drag = useReorder(() => rows)
   drag.onDragStart(2)
-  rows = ['a', 'b']
-  drag.onDrop(0)
-  assert.deepEqual(rows, ['a', 'b'])
+  rows = rows.slice(0, 2)
+  assert.equal(drag.onDrop(0), undefined)
   drag.onDragStart(1)
-  drag.onDrop(0)
-  assert.deepEqual(rows, ['b', 'a'])
+  assert.deepEqual(drag.onDrop(0), { from: [5, 8], ids: [8, 5] })
+  assert.deepEqual(rows, [{ id: 5 }, { id: 8 }])
+  assert.equal(drag.move(1, 2), undefined)
 })
 
 test('a rule keeps hidden options only for its original action', () => {

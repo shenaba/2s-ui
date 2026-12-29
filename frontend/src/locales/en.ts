@@ -145,6 +145,8 @@ export default {
     value: "Value",
   },
   actions: {
+    sort: "Reorder",
+    import: "Import",
     applyForm: "Apply to form",
     useServer: "Use server version",
     keepDraft: "Keep my edits",
@@ -839,6 +841,14 @@ export default {
     testUrlDefault: "sing-box's default test URL",
   },
   rule: {
+    name: "Rule name (optional)",
+    conditions: "Conditions",
+    any: "Match all",
+    drag: "Drag to reorder",
+    up: "Move up",
+    down: "Move down",
+    empty: "No rules yet",
+    preserved: "Options kept in JSON",
     add: "Add Rule",
     simple: "Simple",
     logical: "Logical",
