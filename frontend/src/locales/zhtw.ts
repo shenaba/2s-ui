@@ -391,6 +391,7 @@ export default {
     subUriPathBlocked: "儲存失敗:訂閱 URL 的路徑與默認路徑不一致",
     pageSub: "訂閱頁",
     jsonSub: "JSON 訂閱",
+    jsonNoDefGrp: "停用預設分組",
     toDirect: "路由到直連",
     toBlock: "路由到阻止",
     timestamp: "時間戳",

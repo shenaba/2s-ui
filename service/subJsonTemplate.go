@@ -45,6 +45,12 @@ func subJsonExtUnchanged(tx *gorm.DB, raw string) bool {
 // ValidateSubJsonExt refuses a template the subscription generator would
 // either drop part of or turn into a config sing-box rejects.
 func ValidateSubJsonExt(raw string) error {
+	return ValidateSubJsonExtWithOptions(raw, false)
+}
+
+// ValidateSubJsonExtWithOptions validates raw using the effective
+// subJsonNoDefGrp setting.
+func ValidateSubJsonExtWithOptions(raw string, noDefGrp bool) error {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
@@ -55,7 +61,7 @@ func ValidateSubJsonExt(raw string) error {
 	if _, err := ParseSubDomainResolver(template); err != nil {
 		return err
 	}
-	_, err := ParseSubOutbounds(template)
+	_, err := ParseSubOutboundsWithOptions(template, noDefGrp)
 	return err
 }
 
@@ -154,8 +160,17 @@ func jsonFieldNames(t reflect.Type) []string {
 const subGroupAll = "all"
 
 // These built-ins always reserve their names, even when a subscriber has
-// no routes and the generator omits "auto". Tags are case-sensitive.
+// no routes and the generator omits "auto". When subJsonNoDefGrp is enabled,
+// only "direct" is injected by default. Tags are case-sensitive.
 var subInjectedTags = []string{"proxy", "auto", "direct"}
+var subInjectedTagsNoDefGrp = []string{"direct"}
+
+func injectedSubTags(noDefGrp bool) []string {
+	if noDefGrp {
+		return subInjectedTagsNoDefGrp
+	}
+	return subInjectedTags
+}
 
 const SubBlockOutboundTag = "block"
 
@@ -223,6 +238,13 @@ type SubOutbounds struct {
 // ParseSubOutbounds resolves the template's groups and built-ins at save
 // and on every fetch. Only the generator knows which routes a subscriber has.
 func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
+	return ParseSubOutboundsWithOptions(template, false)
+}
+
+// ParseSubOutboundsWithOptions resolves the template's groups and built-ins
+// with default proxy/auto groups optionally disabled.
+func ParseSubOutboundsWithOptions(template map[string]interface{}, noDefGrp bool) (*SubOutbounds, error) {
+	injected := injectedSubTags(noDefGrp)
 	var entries []interface{}
 	if value, exists := template["outbound_groups"]; exists {
 		var ok bool
@@ -233,14 +255,14 @@ func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
 	}
 	groups := make([]SubOutboundGroup, 0, len(entries))
 	members := make(map[string][]string, len(entries))
-	reserved := make([]string, 0, len(subInjectedTags)+len(entries)+1)
-	reserved = append(reserved, subInjectedTags...)
+	reserved := make([]string, 0, len(injected)+len(entries)+1)
+	reserved = append(reserved, injected...)
 	for i, entry := range entries {
 		config, ok := entry.(map[string]interface{})
 		if !ok {
 			return nil, common.NewErrorf("outbound_groups[%d] must be an object", i)
 		}
-		group, err := parseSubOutboundGroup(config)
+		group, err := parseSubOutboundGroup(config, injected)
 		if err != nil {
 			return nil, common.NewErrorf("outbound_groups[%d]: %v", i, err)
 		}
@@ -263,7 +285,10 @@ func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
 	for _, group := range groups {
 		for _, member := range group.Members {
 			_, isGroup := members[member]
-			if !isGroup && !strings.EqualFold(member, subGroupAll) && member != SubBlockOutboundTag && !slices.Contains(subInjectedTags, member) {
+			if !isGroup && !strings.EqualFold(member, subGroupAll) && member != SubBlockOutboundTag && !slices.Contains(injected, member) {
+				if noDefGrp {
+					return nil, common.NewErrorf("outbound_groups: group %q: member %q is not a group, direct, block or all; pick routes with filter", group.Tag, member)
+				}
 				return nil, common.NewErrorf("outbound_groups: group %q: member %q is not a group, proxy, auto, direct, block or all; pick routes with filter", group.Tag, member)
 			}
 		}
@@ -283,12 +308,12 @@ func ParseSubOutbounds(template map[string]interface{}) (*SubOutbounds, error) {
 	return &SubOutbounds{Groups: groups, ReservedTags: reserved, InjectBlock: injectBlock}, nil
 }
 
-func parseSubOutboundGroup(config map[string]interface{}) (SubOutboundGroup, error) {
+func parseSubOutboundGroup(config map[string]interface{}, injected []string) (SubOutboundGroup, error) {
 	tag, _ := config["tag"].(string)
 	if strings.TrimSpace(tag) == "" {
 		return SubOutboundGroup{}, common.NewError("tag is required")
 	}
-	if slices.Contains(subInjectedTags, tag) || strings.EqualFold(tag, subGroupAll) {
+	if slices.Contains(injected, tag) || strings.EqualFold(tag, subGroupAll) {
 		return SubOutboundGroup{}, common.NewErrorf("tag %q is reserved", tag)
 	}
 	raw, err := json.Marshal(config)

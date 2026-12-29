@@ -391,6 +391,7 @@ export default {
     subUriPathBlocked: "ذخیره نشد: مسیر «آدرس نهایی سابسکریپشن» با «مسیر پیشفرض» یکی نیست",
     pageSub: "صفحه اشتراک",
     jsonSub: "سابسکریپشن JSON",
+    jsonNoDefGrp: "غیرفعال‌سازی گروه‌های پیش‌فرض",
     toDirect: "هدایت مستقیم",
     toBlock: "بستن مسیر",
     timestamp: "نمایش زمان",

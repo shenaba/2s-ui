@@ -135,6 +135,8 @@ The JSON subscription template (Settings → JSON subscription) takes a top-leve
 
 A `selector` or `urltest` group left with no members becomes a selector over `direct`, so the rules routing to it stay valid. `proxy`, `auto`, `direct` and `all` cannot be entry tags; a route named like an entry is renamed. A custom entry named `block` keeps its name and takes precedence. Otherwise, referencing `block` as a group member, in `rules[].outbound` or in `final` adds a built-in `type: "block"` outbound. A route with the same name is then renamed. The default `proxy` selector does not include the built-in outbound.
 
+Turn on **Disable Default Groups** (`subJsonNoDefGrp`) on the JSON subscription tab to omit the built-in `proxy` and `auto` outbounds and keep only your own `outbound_groups` (plus `direct`, and `block` when referenced). With this option enabled, `proxy` and `auto` are no longer reserved tags or built-in group members, and when `final` is not set, `route.final` falls back to the first custom group, then the first route, then `direct`.
+
 </details>
 
 ## Default Installation Information

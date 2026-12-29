@@ -130,6 +130,7 @@ var defaultValueMap = map[string]string{
 	"subShowInfo":        "false",
 	"subURI":             "",
 	"subJsonExt":         "",
+	"subJsonNoDefGrp":    "false",
 	"subClashExt":        "",
 	"subClashNoDefGrp":   "false",
 	"subClashSprtAll":    "false",
@@ -962,6 +963,25 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 	subAcme := postedOrStored(tx, settings, "subCertMode") == "acme"
 	webNginx := postedOrStored(tx, settings, "webNginx") == "true"
 	subNginx := postedOrStored(tx, settings, "subNginx") == "true"
+
+	// Validate subJsonExt against the effective subJsonNoDefGrp whenever the
+	// template changed or the default-groups toggle flipped. Leaving an
+	// untouched template unchecked when neither changed keeps an older settings
+	// page (or apiv2 caller posting every key) from failing unrelated saves
+	// over a legacy template that predates these checks.
+	prevSubJsonNoDefGrp, _ := strconv.ParseBool(postedOrStored(tx, nil, "subJsonNoDefGrp"))
+	subJsonNoDefGrp, _ := strconv.ParseBool(postedOrStored(tx, settings, "subJsonNoDefGrp"))
+	effectiveSubJsonExt, hasSubJsonExt := settings["subJsonExt"]
+	subJsonExtChanged := hasSubJsonExt && !subJsonExtUnchanged(tx, effectiveSubJsonExt)
+	if subJsonExtChanged || subJsonNoDefGrp != prevSubJsonNoDefGrp {
+		if !hasSubJsonExt {
+			effectiveSubJsonExt = postedOrStored(tx, nil, "subJsonExt")
+		}
+		if err = ValidateSubJsonExtWithOptions(effectiveSubJsonExt, subJsonNoDefGrp); err != nil {
+			return err
+		}
+	}
+
 	for key, obj := range settings {
 		// A write-only credential arrives empty on every save that did not
 		// retype it -- GetAllSetting never sent the stored value out, so the
@@ -992,15 +1012,6 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 		}
 		if key == "subCustomHeaders" {
 			if _, err = ParseSubCustomHeaders(obj); err != nil {
-				return err
-			}
-		}
-		// Only a template that changed: an older settings page (and any apiv2
-		// caller copying it) sends every key on every save, and the page keeps a stored template it cannot parse as it is, so
-		// checking an unchanged one would refuse a port change over a template
-		// written before these checks existed.
-		if key == "subJsonExt" && !subJsonExtUnchanged(tx, obj) {
-			if err = ValidateSubJsonExt(obj); err != nil {
 				return err
 			}
 		}
@@ -1166,6 +1177,13 @@ func checkCertPairs(tx *gorm.DB, posted map[string]string) error {
 
 func (s *SettingService) GetSubJsonExt() (string, error) {
 	return s.getString("subJsonExt")
+}
+
+// GetSubJsonNoDefGrp reports whether the default "proxy"/"auto" outbounds
+// should be omitted from a JSON subscription. When true, only "direct" (and
+// "block" when referenced) are injected alongside any custom outbound_groups.
+func (s *SettingService) GetSubJsonNoDefGrp() (bool, error) {
+	return s.getBool("subJsonNoDefGrp")
 }
 
 func (s *SettingService) GetSubClashExt() (string, error) {

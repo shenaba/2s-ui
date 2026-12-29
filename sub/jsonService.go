@@ -83,7 +83,8 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	parsed, err := service.ParseSubOutbounds(template)
+	noDefGrp, _ := j.SettingService.GetSubJsonNoDefGrp()
+	parsed, err := service.ParseSubOutboundsWithOptions(template, noDefGrp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,7 +92,7 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	resolveDetours(*outbounds, links)
 
 	members := groupMembers(*outTags, links)
-	j.addDefaultOutbounds(outbounds, &members, parsed.InjectBlock)
+	j.addDefaultOutbounds(outbounds, &members, parsed.InjectBlock, noDefGrp)
 	// Before addOthers: addHTTPClients looks route.final up among the
 	// outbounds, and a template's final may well be one of these groups.
 	*outbounds = appendOutboundGroups(*outbounds, parsed.Groups, members)
@@ -111,7 +112,7 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	// their operator's routing had silently gone missing. Failing the fetch
 	// says so instead, and the operator finds out from the first client that
 	// cannot refresh rather than never.
-	if err = j.addOthers(&jsonConfig, *outbounds, template); err != nil {
+	if err = j.addOthers(&jsonConfig, *outbounds, template, parsed.Groups, members, noDefGrp); err != nil {
 		return nil, nil, err
 	}
 	// After addOthers: the inbounds and the rules are final only now.
@@ -782,31 +783,34 @@ func uniqueOutboundTags(outbounds []map[string]interface{}, tags []string, reser
 	}
 }
 
-func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, outTags *[]string, injectBlock bool) {
+func (j *JsonService) addDefaultOutbounds(outbounds *[]map[string]interface{}, outTags *[]string, injectBlock bool, noDefGrp bool) {
 	direct := map[string]interface{}{
 		"type": "direct",
 		"tag":  "direct",
 	}
-	proxy := map[string]interface{}{
-		"type": "selector",
-		"tag":  "proxy",
-	}
+	var defaults []map[string]interface{}
+	if !noDefGrp {
+		proxy := map[string]interface{}{
+			"type": "selector",
+			"tag":  "proxy",
+		}
 
-	// No routes at all — e.g. every assigned inbound is disabled. urltest would
-	// have nothing to probe. Ship a selector over direct so the profile imports.
-	defaults := []map[string]interface{}{proxy}
-	if len(*outTags) == 0 {
-		proxy["outbounds"] = []string{"direct"}
-	} else {
-		proxy["outbounds"] = append([]string{"auto", "direct"}, *outTags...)
-		defaults = append(defaults, map[string]interface{}{
-			"tag":       "auto",
-			"type":      "urltest",
-			"outbounds": *outTags,
-			"url":       "http://www.gstatic.com/generate_204",
-			"interval":  "10m",
-			"tolerance": 50,
-		})
+		// No routes at all — e.g. every assigned inbound is disabled. urltest would
+		// have nothing to probe. Ship a selector over direct so the profile imports.
+		defaults = append(defaults, proxy)
+		if len(*outTags) == 0 {
+			proxy["outbounds"] = []string{"direct"}
+		} else {
+			proxy["outbounds"] = append([]string{"auto", "direct"}, *outTags...)
+			defaults = append(defaults, map[string]interface{}{
+				"tag":       "auto",
+				"type":      "urltest",
+				"outbounds": *outTags,
+				"url":       "http://www.gstatic.com/generate_204",
+				"interval":  "10m",
+				"tolerance": 50,
+			})
+		}
 	}
 	defaults = append(defaults, direct)
 	if injectBlock {
@@ -831,7 +835,42 @@ func (j *JsonService) template() (map[string]interface{}, error) {
 	return template, nil
 }
 
-func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}) error {
+// With no built-in selector, prefer a custom group, then a selectable
+// route. Raw outbounds can also include transport-only ShadowTLS detours.
+func firstSubGroupOrRoute(groups []service.SubOutboundGroup, members []string) string {
+	for _, group := range groups {
+		switch group.Config["type"] {
+		case "selector", "urltest":
+			return group.Tag
+		}
+	}
+	if len(members) > 0 {
+		return members[0]
+	}
+	return "direct"
+}
+
+func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}, groups []service.SubOutboundGroup, members []string, noDefGrp bool) error {
+	known := make(map[string]bool, len(outbounds))
+	for _, outbound := range outbounds {
+		if tag, ok := outbound["tag"].(string); ok && tag != "" {
+			known[tag] = true
+		}
+	}
+	finalTag := "proxy"
+	if noDefGrp {
+		finalTag = firstSubGroupOrRoute(groups, members)
+	}
+	if final, ok := othersJson["final"].(string); ok && known[final] {
+		finalTag = final
+	}
+	// Global mode must still use the built-in proxy even if ordinary
+	// unmatched traffic goes direct or is blocked.
+	globalTag := "proxy"
+	if noDefGrp {
+		globalTag = finalTag
+	}
+
 	// Default routing rules, used only when the template doesn't define its own.
 	// Template rules keep their order and behavior except for routes whose
 	// target is absent from this client's final set of outbounds.
@@ -847,12 +886,12 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 		map[string]interface{}{
 			"clash_mode": "Global",
 			"action":     "route",
-			"outbound":   "proxy",
+			"outbound":   globalTag,
 		},
 	}
 	route := map[string]interface{}{
 		"auto_detect_interface": true,
-		"final":                 "proxy",
+		"final":                 finalTag,
 		"rules":                 defaultRules,
 	}
 
@@ -883,17 +922,6 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 	}
 	if _, ok := othersJson["rule_set"]; ok {
 		route["rule_set"] = othersJson["rule_set"]
-	}
-	// Before addHTTPClients: the client it may declare has to name the default
-	// outbound, and that is whatever route.final ends up being.
-	known := make(map[string]bool, len(outbounds))
-	for _, outbound := range outbounds {
-		if tag, ok := outbound["tag"].(string); ok && tag != "" {
-			known[tag] = true
-		}
-	}
-	if final, ok := othersJson["final"].(string); ok && known[final] {
-		route["final"] = final
 	}
 	j.addHTTPClients(jsonConfig, route, othersJson, outbounds)
 	if settingRules, ok := othersJson["rules"].([]interface{}); ok {
