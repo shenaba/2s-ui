@@ -112,7 +112,7 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	// their operator's routing had silently gone missing. Failing the fetch
 	// says so instead, and the operator finds out from the first client that
 	// cannot refresh rather than never.
-	if err = j.addOthers(&jsonConfig, *outbounds, template, parsed.Groups); err != nil {
+	if err = j.addOthers(&jsonConfig, *outbounds, template, parsed.Groups, members, noDefGrp); err != nil {
 		return nil, nil, err
 	}
 	// After addOthers: the inbounds and the rules are final only now.
@@ -835,40 +835,41 @@ func (j *JsonService) template() (map[string]interface{}, error) {
 	return template, nil
 }
 
-func defaultFinalOutbound(outbounds []map[string]interface{}, othersJson map[string]interface{}, groups []service.SubOutboundGroup, known map[string]bool) string {
-	if othersJson != nil {
-		if final, ok := othersJson["final"].(string); ok && known[final] {
-			return final
+// With no built-in selector, prefer a custom group, then a selectable
+// route. Raw outbounds can also include transport-only ShadowTLS detours.
+func firstSubGroupOrRoute(groups []service.SubOutboundGroup, members []string) string {
+	for _, group := range groups {
+		switch group.Config["type"] {
+		case "selector", "urltest":
+			return group.Tag
 		}
 	}
-	if known["proxy"] {
-		return "proxy"
-	}
-	if len(groups) > 0 && known[groups[0].Tag] {
-		return groups[0].Tag
-	}
-	for _, outbound := range outbounds {
-		tag, _ := outbound["tag"].(string)
-		typ, _ := outbound["type"].(string)
-		if tag == "" || typ == "direct" || typ == "block" {
-			continue
-		}
-		return tag
+	if len(members) > 0 {
+		return members[0]
 	}
 	return "direct"
 }
 
-func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}, groups []service.SubOutboundGroup) error {
-	// Before addHTTPClients and defaultRules: both need the final outbound
-	// tag that actually exists in outbounds (especially when subJsonNoDefGrp
-	// omits the built-in "proxy" selector).
+func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []map[string]interface{}, othersJson map[string]interface{}, groups []service.SubOutboundGroup, members []string, noDefGrp bool) error {
 	known := make(map[string]bool, len(outbounds))
 	for _, outbound := range outbounds {
 		if tag, ok := outbound["tag"].(string); ok && tag != "" {
 			known[tag] = true
 		}
 	}
-	finalTag := defaultFinalOutbound(outbounds, othersJson, groups, known)
+	finalTag := "proxy"
+	if noDefGrp {
+		finalTag = firstSubGroupOrRoute(groups, members)
+	}
+	if final, ok := othersJson["final"].(string); ok && known[final] {
+		finalTag = final
+	}
+	// Global mode must still use the built-in proxy even if ordinary
+	// unmatched traffic goes direct or is blocked.
+	globalTag := "proxy"
+	if noDefGrp {
+		globalTag = finalTag
+	}
 
 	// Default routing rules, used only when the template doesn't define its own.
 	// Template rules keep their order and behavior except for routes whose
@@ -885,7 +886,7 @@ func (j *JsonService) addOthers(jsonConfig *map[string]interface{}, outbounds []
 		map[string]interface{}{
 			"clash_mode": "Global",
 			"action":     "route",
-			"outbound":   finalTag,
+			"outbound":   globalTag,
 		},
 	}
 	route := map[string]interface{}{

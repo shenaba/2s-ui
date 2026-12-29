@@ -733,3 +733,20 @@ func TestJsonNoDefGrpSaveChecks(t *testing.T) {
 		}
 	})
 }
+
+func TestJsonDefaultGlobalKeepsProxyWhenFinalIsDirect(t *testing.T) {
+	setupSubDB(t)
+	seedLocalIPv6Client(t, "local", "")
+	setSubJsonExt(t, `{"final":"direct"}`)
+	_, _, route := subJson(t, "local")
+	if got := globalClashRuleOutbound(t, route); got != "proxy" || route["final"] != "direct" {
+		t.Fatalf("Global = %q, final = %v, want proxy and direct", got, route["final"])
+	}
+}
+
+func TestJsonNoDefGrpCustomSelectorPrecedesRouteNamedProxy(t *testing.T) {
+	groups := []service.SubOutboundGroup{{Tag: "Manual", Config: map[string]interface{}{"type": "selector"}}}
+	if got := firstSubGroupOrRoute(groups, []string{"proxy"}); got != "Manual" {
+		t.Fatalf("unexpected fallback %q", got)
+	}
+}
