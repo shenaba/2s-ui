@@ -574,6 +574,7 @@ export default {
       extArgs: "额外参数",
     },
     tuic: {
+      udpConflict: "TUIC 不能同时使用两种 UDP 模式。请关闭 UDP Over Stream，或将 UDP Relay Mode 设为「无」。",
       congControl: "拥塞控制",
       authTimeout: "认证超时",
       hb: "心跳包",

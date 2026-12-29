@@ -574,6 +574,7 @@ export default {
       extArgs: "Đối số Bổ sung",
     },
     tuic: {
+      udpConflict: "Hãy tắt UDP Over Stream hoặc bỏ chọn UDP Relay Mode. TUIC không thể dùng cả hai cùng lúc.",
       congControl: "Kiểm soát Tắc nghẽn",
       authTimeout: "Thời gian chờ Xác thực",
       hb: "Nhịp tim",

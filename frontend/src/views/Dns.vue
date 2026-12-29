@@ -35,9 +35,6 @@
       <Btn variant="primary" sm @click="showRuleDrawer(-1)">
         <Ico name="plus" :size="15" /> {{ $t('ui.addDnsRule') }}
       </Btn>
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0 || optimisticConflict" @click="saveConfig">
-        <Ico name="check" :size="15" /> {{ $t('actions.save') }}
-      </Btn>
     </div>
 
     <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
@@ -85,6 +82,11 @@
             <CheckLabel v-model="disableExpire" :label="$t('dns.disableExpire')" />
             <CheckLabel v-model="optimistic" :label="$t('dns.optimistic')" />
             <CheckLabel v-model="reverseMapping" :label="$t('dns.reverseMapping')" />
+          </div>
+          <div class="toolbar" style="justify-content: flex-end; margin-top: 16px;">
+            <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="busy || unchanged || conflicts.length > 0 || optimisticConflict" @click="saveConfig">
+              <Ico name="check" :size="15" /> {{ $t('actions.save') }}
+            </Btn>
           </div>
         </div>
       </div>

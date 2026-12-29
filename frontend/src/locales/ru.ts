@@ -575,6 +575,7 @@ export default {
       extArgs: "Дополнительные аргументы",
     },
     tuic: {
+      udpConflict: "Отключите UDP Over Stream или очистите поле UDP Relay Mode. TUIC не поддерживает оба режима одновременно.",
       congControl: "Контроль перегрузок",
       authTimeout: "Таймаут аутентификации",
       hb: "Сердцебиение",

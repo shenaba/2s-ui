@@ -63,9 +63,6 @@
           </button>
         </template>
       </Pop>
-      <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="unchanged || conflicts.length > 0" @click="saveConfig">
-        <Ico name="check" :size="15" /> {{ $t('actions.save') }}
-      </Btn>
     </div>
 
     <ConfigConflict :fields="conflicts" @resolve="resolveConflict" />
@@ -101,6 +98,11 @@
               <SwitchLabel v-model="autoDetect" :label="$t('basic.routing.autoBind')" />
               <SwitchLabel v-model="findNeighbor" :label="$t('basic.routing.findNeighbor')" />
             </div>
+          </div>
+          <div class="toolbar" style="justify-content: flex-end; margin-top: 16px;">
+            <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="busy || unchanged || conflicts.length > 0" @click="saveConfig">
+              <Ico name="check" :size="15" /> {{ $t('actions.save') }}
+            </Btn>
           </div>
         </div>
       </div>

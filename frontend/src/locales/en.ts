@@ -580,6 +580,7 @@ export default {
       extArgs: "Extra Args",
     },
     tuic: {
+      udpConflict: "Turn off UDP Over Stream or clear UDP Relay Mode. TUIC cannot use both.",
       congControl: "Congestion Control",
       authTimeout: "Authentication Timeout",
       hb: "Heartbeat",
@@ -601,7 +602,7 @@ export default {
     vmess: {
       security: "Security",
       globalPadding: "Global Padding",
-      authLen: "Encryptrd Length",
+      authLen: "Encrypted Length",
     },
     wg: {
       privKey: "Private Key",
@@ -618,7 +619,7 @@ export default {
     },
     lb: {
       defaultOut: "Default Outbound",
-      interruptConn: "Interrupt exist connections",
+      interruptConn: "Interrupt existing connections",
       testUrl: "Test URL",
       interval: "Interval",
       tolerance: "Tolerance",
@@ -907,9 +908,9 @@ export default {
       title: "Mass import of rulesets",
       rulesTitle: "Importing rules",
       urlsHint: "One URL per line. The tag is determined from the file name without the extension.",
-      fileHint: "Upload it .a txt file with URLs, one per line.",
+      fileHint: "Upload a .txt file with one URL per line.",
       jsonHint: "Insert a JSON object with the rules and/or rule_set arrays. You can insert the entire \"route\" block: {'{'}...{'}'} or just its contents.",
-      fileJsonHint: "Upload it .a json file with the route block.",
+      fileJsonHint: "Upload a .json file containing the route block.",
       urlHint: "Specify a direct link to the JSON file (for example, a raw GitHub link).",
       preview: "Preview",
       skipped: "already exist, shown in gray",
@@ -1055,7 +1056,7 @@ export default {
     options: "TLS Options",
     minVer: "Minimum Version",
     maxVer: "Maximum Version",
-    cs: "Cipher suits",
+    cs: "Cipher Suites",
     privKey: "Private Key",
     pubKey: "Public Key",
     disableSni: "Disable SNI",

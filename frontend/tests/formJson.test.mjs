@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { formJson } from '../src/plugins/formJson.ts'
+import { hasTuicUdpConflict } from '../src/types/outbounds.ts'
 import { createEndpoint } from '../src/types/endpoints.ts'
 import { asList, queryTypes, ruleForm, ruleOptions } from '../src/plugins/ruleOptions.ts'
 import { rulesetFile } from '../src/plugins/rulesetImport.ts'
@@ -113,4 +114,16 @@ test('switching off hopping clears both intervals while retaining other client o
   assert.deepEqual(data, { bbr_profile: 'standard' })
   setPortHopping(data, true)
   assert.deepEqual(data.server_ports, [])
+})
+
+test('TUIC rejects a relay mode only while UDP over stream is enabled', () => {
+  for (const mode of ['native', 'quic']) {
+    const options = { udp_over_stream: true, udp_relay_mode: mode }
+    assert.equal(hasTuicUdpConflict('tuic', options), true)
+    assert.equal(hasTuicUdpConflict('tuic', { ...options, udp_over_stream: false }), false)
+    assert.equal(hasTuicUdpConflict('hysteria2', options), false)
+  }
+  assert.equal(hasTuicUdpConflict('tuic', { udp_over_stream: true }), false)
+  assert.equal(hasTuicUdpConflict('tuic', { udp_over_stream: true, udp_relay_mode: '' }), false)
+  assert.equal(hasTuicUdpConflict('tuic'), false)
 })

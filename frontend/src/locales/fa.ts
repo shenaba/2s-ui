@@ -574,6 +574,7 @@ export default {
       extArgs: "آرگومان‌های اضافی",
     },
     tuic: {
+      udpConflict: "در TUIC نمی‌توان هر دو حالت را هم‌زمان به کار برد. UDP Over Stream را خاموش کنید یا انتخاب UDP Relay Mode را پاک کنید.",
       congControl: "کنترل ازدحام",
       authTimeout: "مهلت احراز هویت",
       hb: "ضربان قلب",
