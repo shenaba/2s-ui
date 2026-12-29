@@ -60,7 +60,7 @@ export default {
     tls: "TLS 設置",
     basics: "基礎信息",
     dns: "DNS",
-    nodes: "節點",
+    nodes: "託管節點",
     admins: "管理員",
     settings: "設置",
   },

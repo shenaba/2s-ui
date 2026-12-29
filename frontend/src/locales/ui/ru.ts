@@ -353,6 +353,8 @@ export default {
   nodeNew: "Новый узел",
   nodeSub: "Подключите другую панель 2S-UI",
   nodesTile: "Узлы",
+  nodeChecked: "Последняя проверка",
+  nodeStale: "Данные устарели",
   nodesTileSub: "Обзор управляемых панелей",
   view: "Просмотр",
   nodeImportTitle: "Импорт входящих узла",

@@ -353,6 +353,8 @@ export default {
   nodeNew: "Node mới",
   nodeSub: "Kết nối bảng 2S-UI khác",
   nodesTile: "Node",
+  nodeChecked: "Lần kiểm tra cuối",
+  nodeStale: "Dữ liệu cũ",
   nodesTileSub: "Tổng quan các bảng được quản lý",
   view: "Xem",
   nodeImportTitle: "Nhập inbound của node",
