@@ -86,11 +86,7 @@ func inboundHost(inb *model.Inbound, fallback string) string {
 	return fallback
 }
 
-// mirrors collects the backup endpoints for one node: every other openvpn
-// inbound carrying the SAME non-empty description is a mirror (typically the
-// same machine listening twice — udp + tcp — so one card survives networks
-// that filter one transport). Host is shared: a mirror only ever differs in
-// port and protocol.
+// Only explicitly assigned transports may be listed as backups.
 func mirrors(inbounds []model.Inbound, tag, description, host string) []openvpn.Remote {
 	label := strings.TrimSpace(description)
 	if label == "" {
@@ -187,36 +183,12 @@ func boundInboundIds(client *model.Client) map[uint]bool {
 	return out
 }
 
-// boundInbounds filters a panel's openvpn inbounds down to what a client may
-// use: the inbounds it is assigned to, plus their description mirrors —
-// openvpn inbounds sharing one non-empty description are a transport pair
-// (udp + tcp of the same machine) and assignment to either side grants the
-// other. The same rule hook.checkMembership applies at admission, so what
-// the subscription hands out and what the openvpn process accepts can never
-// disagree.
+// Filter before building profiles or looking for backup transports.
+// A matching display label is never an assignment.
 func boundInbounds(inbounds []model.Inbound, bound map[uint]bool) []model.Inbound {
-	desc := map[uint]string{}
-	granted := map[string]bool{}
 	var picked []model.Inbound
 	for _, inb := range inbounds {
-		opts, err := openvpn.ParseOptions(inb.Options)
-		if err != nil {
-			continue
-		}
-		d := strings.TrimSpace(opts.Description)
-		desc[inb.Id] = d
 		if bound[inb.Id] {
-			if d != "" {
-				granted[d] = true
-			}
-			picked = append(picked, inb)
-		}
-	}
-	for _, inb := range inbounds {
-		if bound[inb.Id] {
-			continue
-		}
-		if d := desc[inb.Id]; d != "" && granted[d] {
 			picked = append(picked, inb)
 		}
 	}

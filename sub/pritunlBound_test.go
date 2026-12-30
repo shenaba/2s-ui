@@ -49,18 +49,16 @@ func TestBoundInbounds(t *testing.T) {
 		{Id: 3, Tag: "ovpn-b", Options: pritunlTestOpts(1196, "udp", "节点 B")},
 	}
 
-	// Assigned to the udp side only: the tcp mirror rides along via the
-	// shared description, exactly like hook.checkMembership grants it.
 	got := boundInbounds(local, map[uint]bool{1: true})
-	if len(got) != 2 {
-		t.Fatalf("udp assignment must pull in its tcp mirror, got %d inbounds", len(got))
+	if len(got) != 1 || got[0].Id != 1 {
+		t.Fatalf("a matching label must not grant another transport: %v", got)
 	}
-	tags := map[string]bool{}
-	for _, inb := range got {
-		tags[inb.Tag] = true
+	if extras := mirrors(got, "ovpn-a", "节点 A", "example.org"); len(extras) != 0 {
+		t.Fatal("unassigned transport included in profile")
 	}
-	if !tags["ovpn-a"] || !tags["ovpn-a-tcp"] {
-		t.Fatalf("expected ovpn-a + ovpn-a-tcp, got %v", tags)
+	both := boundInbounds(local, map[uint]bool{1: true, 2: true})
+	if extras := mirrors(both, "ovpn-a", "节点 A", "example.org"); len(extras) != 1 || extras[0].Tag != "ovpn-a-tcp" {
+		t.Fatalf("expected assigned TCP backup, got %v", extras)
 	}
 
 	// Nothing assigned: nothing comes back.

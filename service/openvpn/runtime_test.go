@@ -1,10 +1,14 @@
 package openvpn
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/shenaba/2s-ui/database"
+	"github.com/shenaba/2s-ui/database/model"
 )
 
 func TestRuntimeInputs(t *testing.T) {
@@ -53,5 +57,28 @@ func TestStatusAccountsForBothDirections(t *testing.T) {
 		if len(deltaFor(tag)) != 0 {
 			t.Fatal("identical sample counted twice")
 		}
+	}
+}
+
+func TestMembershipRequiresExplicitBinding(t *testing.T) {
+	t.Setenv("SUI_DB_FOLDER", t.TempDir())
+	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
+		t.Fatal(err)
+	}
+	defer database.CloseDBForTest()
+	first := model.Inbound{Type: "openvpn", Tag: "employee", Enable: true, Options: json.RawMessage(`{"description":"Tokyo","proto":"udp","listen_port":1194,"pool":"10.8.0.0/24"}`)}
+	other := model.Inbound{Type: "openvpn", Tag: "other", Enable: true, Options: json.RawMessage(`{"description":"Tokyo","proto":"udp","listen_port":1195,"pool":"10.9.0.0/24"}`)}
+	for _, in := range []*model.Inbound{&first, &other} {
+		if err := database.GetDB().Create(in).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, _ := json.Marshal([]uint{first.Id})
+	client := model.Client{Name: "example", Enable: true, Inbounds: ids}
+	if err := checkMembership(first, client); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMembership(other, client); err == nil {
+		t.Fatal("a shared description granted access to an unassigned listener")
 	}
 }

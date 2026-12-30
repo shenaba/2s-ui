@@ -14,6 +14,7 @@ import (
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/logger"
+	"github.com/shenaba/2s-ui/service"
 )
 
 // process is one running `openvpn --config ...`. done closes when the child
@@ -114,6 +115,25 @@ func localInbounds() ([]model.Inbound, error) {
 		Where("type = ? AND node_id IS NULL AND enable = ?", "openvpn", true).
 		Find(&inbounds).Error
 	return inbounds, err
+}
+
+// collectStats is the 10s loop body: read every running inbound's
+// status-version-3 status.log, turn the deltas into model.Stats rows and hand
+// them to the panel's own flush, which commits them and updates the clients'
+// up/down exactly like sing-box traffic (spec §5.5).
+func (m *Manager) collectStats() error {
+	inbounds, err := localInbounds()
+	if err != nil {
+		return err
+	}
+	var rows []model.Stats
+	for _, inb := range inbounds {
+		if r := deltaFor(inb.Tag); r != nil {
+			rows = append(rows, r...)
+		}
+	}
+	service.EnqueueExternalStats(rows)
+	return nil
 }
 
 // Start launches the reconcile/watchdog and stats loops and does one

@@ -112,7 +112,7 @@ func mergeNodeProfiles(ctx context.Context, out map[string]string, subID string,
 	}
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.Inbound
-	if err := db.Select("id", "node_id", "tag", "options").Where("type = ? AND node_id IS NOT NULL AND enable = ?", "openvpn", true).Find(&rows).Error; err != nil {
+	if err := db.Select("id", "node_id", "tag").Where("type = ? AND node_id IS NOT NULL AND enable = ?", "openvpn", true).Find(&rows).Error; err != nil {
 		return err
 	}
 	byNode := map[uint][]model.Inbound{}

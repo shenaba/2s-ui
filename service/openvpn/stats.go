@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/shenaba/2s-ui/database/model"
-	"github.com/shenaba/2s-ui/service"
 )
 
 // statusSample is one client's session counters from status.log. They are
@@ -27,25 +26,6 @@ var (
 	statsMu  sync.Mutex
 	lastSeen = map[string]map[string]statusSample{}
 )
-
-// collectStats is the 10s loop body: read every running inbound's
-// status-version-3 status.log, turn the deltas into model.Stats rows and hand
-// them to the panel's own flush, which commits them and updates the clients'
-// up/down exactly like sing-box traffic (spec §5.5).
-func (m *Manager) collectStats() error {
-	inbounds, err := localInbounds()
-	if err != nil {
-		return err
-	}
-	var rows []model.Stats
-	for _, inb := range inbounds {
-		if r := deltaFor(inb.Tag); r != nil {
-			rows = append(rows, r...)
-		}
-	}
-	service.EnqueueExternalStats(rows)
-	return nil
-}
 
 // deltaFor reads one inbound's status.log and returns the stats rows for what
 // moved since the previous read, or nil when there is nothing to report.

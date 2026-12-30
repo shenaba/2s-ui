@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/shenaba/2s-ui/config"
@@ -122,13 +121,8 @@ func loadInbound(tag string) (model.Inbound, error) {
 	return inbound, err
 }
 
-// checkMembership requires the client to be assigned to this inbound in the
-// panel, the same rule every other listener enforces through its user table.
-// Mirror exception: openvpn inbounds sharing one non-empty description are a
-// transport pair (udp + tcp of the same node), so being assigned to either
-// side grants the other — otherwise every mirror node would need its own
-// manual re-assignment before the client's automatic udp→tcp failover could
-// ever fire.
+// Authorization uses explicit inbound IDs only. A shared display label
+// can group already assigned transports in a profile, never grant access.
 func checkMembership(inbound model.Inbound, client model.Client) error {
 	var ids []uint
 	if len(client.Inbounds) > 0 {
@@ -138,27 +132,6 @@ func checkMembership(inbound model.Inbound, client model.Client) error {
 	}
 	for _, id := range ids {
 		if id == inbound.Id {
-			return nil
-		}
-	}
-	opts, err := ParseOptions(inbound.Options)
-	if err != nil {
-		return fmt.Errorf("inbound options: %v", err)
-	}
-	label := opts.Description
-	if strings.TrimSpace(label) == "" {
-		return fmt.Errorf("client is not assigned to inbound %s", inbound.Tag)
-	}
-	var others []model.Inbound
-	if err := database.GetDB().
-		Model(model.Inbound{}).
-		Where("type = ? AND node_id IS NULL AND enable = ? AND id IN ?", "openvpn", true, ids).
-		Find(&others).Error; err != nil {
-		return fmt.Errorf("mirror lookup: %v", err)
-	}
-	for _, o := range others {
-		opts, err := ParseOptions(o.Options)
-		if err == nil && strings.TrimSpace(opts.Description) == strings.TrimSpace(label) {
 			return nil
 		}
 	}

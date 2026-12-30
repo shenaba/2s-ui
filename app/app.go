@@ -68,15 +68,7 @@ func (a *APP) Init() error {
 		return fmt.Errorf("migrate routing: %w", err)
 	}
 
-	// OpenVPN subscription port: Pritunl force-upgrades http to https, so the
-	// sub server must speak TLS from the very first boot. Generate the
-	// self-signed pair and persist the paths when the operator has not
-	// configured any (spec §5.7). Before subServer.Start, which reads these
-	// settings — no restart needed.
-	if err = ensureSubTLS(&a.SettingService); err != nil {
-		logger.Warning("openvpn: subscription TLS setup failed: ", err)
-	}
-
+	// The subscription listener keeps the operator's existing TLS policy.
 	// Install the OpenVPN driver before anything can save an inbound.
 	a.openvpn = openvpn.NewManager()
 	service.SetOpenVPNManager(a.openvpn)
