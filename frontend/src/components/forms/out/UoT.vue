@@ -17,7 +17,11 @@ import Field from '@/components/ui/Field.vue'
 const props = withDefaults(defineProps<{ data: any; mb?: number }>(), { mb: 0 })
 
 const udpOverTcp = computed({
-  get: (): number => props.data.udp_over_tcp?.version ?? 0,
+  get: (): number => {
+    const option = props.data.udp_over_tcp
+    if (option === true) return 2
+    return option?.enabled === false ? 0 : option?.version ?? (option?.enabled ? 2 : 0)
+  },
   set: (v: number) => { props.data.udp_over_tcp = v > 0 ? { enabled: true, version: v } : undefined },
 })
 </script>

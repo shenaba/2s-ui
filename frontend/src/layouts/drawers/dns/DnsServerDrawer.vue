@@ -33,8 +33,11 @@
       </Field>
     </div>
 
-    <!-- https / h3 path -->
-    <Field v-if="HasHeaders.includes(server.type)" :label="$t('transport.path')">
+    <FormOptions :data="server" :fields="[
+      { key: 'path', label: $t('transport.path'), initial: '/dns-query', when: HasHeaders.includes(server.type) },
+      { key: 'accept_default_resolvers', label: $t('dns.rule.acceptDefault'), flag: true, when: !!endpointTags[server.type] || server.type === 'resolved' },
+    ]" />
+    <Field v-if="HasHeaders.includes(server.type) && 'path' in server" :label="$t('transport.path')">
       <input class="input mono" v-model="server.path" />
     </Field>
 
@@ -98,7 +101,6 @@
           <option v-for="e in endpointTags[server.type]" :key="e" :value="e">{{ e }}</option>
         </Select>
       </Field>
-      <MSwitchRow :label="$t('dns.rule.acceptDefault')" :model-value="!!server.accept_default_resolvers" @update:model-value="server.accept_default_resolvers = $event" />
       <MSwitchRow v-if="server.type !== 'resolved'" :label="$t('dns.acceptSearchDomain')" :model-value="!!server.accept_search_domain" @update:model-value="server.accept_search_domain = $event" />
     </template>
 
@@ -126,6 +128,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed, ref, watch } from 'vue'
 import JsonEdit from '@/layouts/drawers/JsonEdit.vue'
@@ -206,7 +209,6 @@ const serverType = computed({
     server.value = <DnsServer>createDnsServer(t, { tag: server.value.tag })
   },
 })
-
 
 // ---- hosts: path list + predefined records (legacy computeds) ----
 const hostsPath = computed({

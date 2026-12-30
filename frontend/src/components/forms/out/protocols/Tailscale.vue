@@ -6,7 +6,9 @@
       <template #trigger="{ toggle }">
         <Btn variant="subtle" sm @click="toggle">{{ $t('types.ts.options') }}</Btn>
       </template>
-      <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
+      <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px; max-height: 60vh; overflow-y: auto;">
+        <SwitchLabel class="pop-item" v-model="ephemeral" :label="$t('types.ts.ephemeral')" />
+        <SwitchLabel class="pop-item" v-model="acceptRoutes" :label="$t('types.ts.acceptRoutes')" />
         <div class="pop-item"><SwitchLabel v-model="optionStateDir" :label="$t('types.ts.stateDir')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionAuth" :label="$t('types.ts.authKey')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionCtrlUrl" :label="$t('types.ts.controlUrl')" /></div>
@@ -22,8 +24,6 @@
   </div>
 
   <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 15px;">
-    <SwitchLabel v-model="ephemeral" :label="$t('types.ts.ephemeral')" />
-    <SwitchLabel v-model="acceptRoutes" :label="$t('types.ts.acceptRoutes')" />
     <SwitchLabel v-model="advertiseExitNode" :label="$t('types.ts.advExitNode')" />
   </div>
 
@@ -124,11 +124,11 @@ const props = defineProps<{ data: any }>()
 
 const ephemeral = computed({
   get: () => props.data.ephemeral ?? false,
-  set: (v: boolean) => { props.data.ephemeral = v },
+  set: (v: boolean) => { props.data.ephemeral = v || undefined },
 })
 const acceptRoutes = computed({
   get: () => props.data.accept_routes ?? false,
-  set: (v: boolean) => { props.data.accept_routes = v },
+  set: (v: boolean) => { props.data.accept_routes = v || undefined },
 })
 const allowLanAccess = computed({
   get: () => props.data.exit_node_allow_lan_access ?? false,
@@ -140,7 +140,13 @@ const advertiseExitNode = computed({
 })
 const systemInterface = computed({
   get: () => props.data.system_interface ?? false,
-  set: (v: boolean) => { props.data.system_interface = v },
+  set: (v: boolean) => {
+    props.data.system_interface = v
+    if (!v) {
+      delete props.data.system_interface_name
+      delete props.data.system_interface_mtu
+    }
+  },
 })
 
 const optionStateDir = computed({

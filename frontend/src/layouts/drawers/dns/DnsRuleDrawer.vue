@@ -66,6 +66,12 @@
     <!-- respond takes nothing of its own: sing-box unmarshals it with unknown
          fields disallowed, so anything else here would be refused. -->
     <template v-if="['route', 'evaluate', 'route-options'].includes(form.action)">
+      <FormOptions :data="form" :fields="[
+        { key: 'rewrite_ttl', label: $t('dns.rule.action.rewriteTtl') },
+        { key: 'timeout', label: $t('dns.rule.action.timeout') },
+        { key: 'client_subnet', label: $t('dns.rule.action.clientSubnet'), when: !removeClientSubnet },
+        { key: 'disable_cache', label: $t('dns.disableCache'), flag: true },
+      ]" />
       <div class="grid2">
         <!-- Deprecated in sing-box 1.14 and removed in 1.16, and it stops the
              core outright once any rule sets ip_version or query_type. Shown
@@ -77,20 +83,19 @@
             <option v-for="s in strategies" :key="s.value" :value="s.value">{{ s.title }}</option>
           </Select>
         </Field>
-        <Field :label="$t('dns.rule.action.rewriteTtl')">
+        <Field v-if="'rewrite_ttl' in form" :label="$t('dns.rule.action.rewriteTtl')">
           <input class="input mono" type="number" min="0" v-model.number="form.rewrite_ttl" />
         </Field>
-        <Field :label="$t('dns.rule.action.timeout')">
+        <Field v-if="'timeout' in form" :label="$t('dns.rule.action.timeout')">
           <input class="input mono" placeholder="10s" v-model="actionTimeout" />
         </Field>
         <!-- Setting a subnet and removing one are the same field to sing-box:
              whichever is written last wins, so the switch clears the input. -->
-        <Field v-if="!removeClientSubnet" :label="$t('dns.rule.action.clientSubnet')">
+        <Field v-if="!removeClientSubnet && 'client_subnet' in form" :label="$t('dns.rule.action.clientSubnet')">
           <input class="input mono" v-model="form.client_subnet" />
         </Field>
       </div>
       <div style="display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 15px;">
-        <SwitchLabel :label="$t('dns.disableCache')" :model-value="!!form.disable_cache" @update:model-value="form.disable_cache = $event" />
         <SwitchLabel :label="$t('dns.rule.action.disableOptimisticCache')" :model-value="disableOptimisticCache" @update:model-value="disableOptimisticCache = $event" />
         <SwitchLabel :label="$t('dns.rule.action.removeClientSubnet')" :model-value="removeClientSubnet" @update:model-value="removeClientSubnet = $event" />
         <SwitchLabel v-if="form.action !== 'route-options'" :label="$t('dns.rule.action.speculative')" :model-value="speculative" @update:model-value="speculative = $event" />
@@ -217,6 +222,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -368,7 +374,7 @@ const actionTimeout = computed({
   set: (v: string) => {
     const trimmed = (v ?? '').trim()
     if (trimmed) form.value.timeout = trimmed
-    else delete form.value.timeout
+    else form.value.timeout = undefined
   },
 })
 // Flags sing-box only reads when true, so false leaves no key rather than

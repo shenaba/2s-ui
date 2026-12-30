@@ -7,7 +7,9 @@
         <Btn variant="subtle" sm @click="toggle">{{ $t('types.wg.options') }}</Btn>
       </template>
       <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
-        <div class="pop-item"><SwitchLabel v-model="optionUdp" label="UDP Timeout" /></div>
+        <SwitchLabel class="pop-item" v-model="system" :label="$t('types.wg.sysIf')" />
+        <SwitchLabel class="pop-item" v-model="optionDns" :label="$t('dns.title')" />
+        <div class="pop-item"><SwitchLabel v-model="optionUdp" :label="$t('types.ts.udpTimeout')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionWorker" :label="$t('types.wg.worker')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionMtu" label="MTU" /></div>
       </div>
@@ -32,7 +34,7 @@
     <Field :label="$t('ui.listenPort')">
       <input class="input mono" type="number" min="0" v-model="listenPort" placeholder="0" />
     </Field>
-    <Field v-if="data.udp_timeout != undefined" :label="'UDP Timeout (' + $t('date.m') + ')'">
+    <Field v-if="data.udp_timeout != undefined" :label="$t('types.ts.udpTimeout') + ' (' + $t('date.m') + ')'">
       <input class="input mono" type="number" min="0" v-model.number="udpTimeout" />
     </Field>
     <Field v-if="data.workers != undefined" :label="$t('types.wg.worker')">
@@ -42,12 +44,9 @@
       <input class="input mono" type="number" min="0" v-model.number="data.mtu" />
     </Field>
   </div>
-  <Field :label="$t('dns.title') + ' ' + $t('commaSeparated')">
+  <Field v-if="optionDns" :label="$t('dns.title') + ' ' + $t('commaSeparated')">
     <input class="input mono" v-model="extDns" />
   </Field>
-  <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 15px;">
-    <SwitchLabel v-model="system" :label="$t('types.wg.sysIf')" />
-  </div>
   <Field v-if="data.system" :label="$t('types.wg.ifName')">
     <input class="input mono" v-model="ifName" />
   </Field>
@@ -108,7 +107,13 @@ const getWgPubKey = () => {
 
 const system = computed({
   get: () => props.data.system ?? false,
-  set: (v: boolean) => { props.data.system = v },
+  set: (v: boolean) => {
+    if (v) props.data.system = true
+    else {
+      delete props.data.system
+      delete props.data.name
+    }
+  },
 })
 const optionUdp = computed({
   get: (): boolean => props.data.udp_timeout != undefined,
@@ -147,6 +152,13 @@ const udpTimeout = computed({
 const publicKey = computed({
   get: () => props.data.ext?.public_key ?? '',
   set: (v: string) => { (props.data.ext ??= {}).public_key = v },
+})
+const optionDns = computed({
+  get: () => props.data.ext?.dns != null,
+  set: (v: boolean) => {
+    if (v) (props.data.ext ??= {}).dns = ''
+    else if (props.data.ext) delete props.data.ext.dns
+  },
 })
 const extDns = computed({
   get: () => props.data.ext?.dns ?? '',

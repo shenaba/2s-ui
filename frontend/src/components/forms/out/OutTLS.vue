@@ -7,10 +7,6 @@
         <div style="flex: 1;" />
       </div>
 
-      <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-        <SwitchLabel v-model="disableSni" :label="$t('tls.disableSni')" />
-        <SwitchLabel v-model="insecure" :label="$t('tls.insecure')" />
-      </div>
 
       <template v-if="optionCert">
         <div style="margin-bottom: 12px;">
@@ -98,11 +94,14 @@
 
       <div style="display: flex; margin-bottom: 14px;">
         <div style="flex: 1;" />
+        <SwitchLabel v-if="insecure" v-model="insecure" :label="$t('tls.insecure')" />
         <Pop :min-width="210" direction="up">
           <template #trigger="{ toggle }">
             <Btn variant="subtle" sm @click="toggle">{{ $t('tls.options') }}</Btn>
           </template>
-          <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
+          <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px; max-height: 60vh; overflow-y: auto;">
+            <SwitchLabel class="pop-item" v-model="disableSni" :label="$t('tls.disableSni')" />
+            <SwitchLabel class="pop-item" v-model="insecure" :label="$t('tls.insecure')" />
             <div class="pop-item"><SwitchLabel v-model="optionCert" :label="$t('tls.cert')" /></div>
             <div class="pop-item"><SwitchLabel v-model="optionSNI" label="SNI" /></div>
             <div class="pop-item"><SwitchLabel v-model="optionALPN" label="ALPN" /></div>
@@ -163,7 +162,13 @@ const insecure = computed({
 })
 const fragment = computed({
   get: () => tls.value?.fragment ?? false,
-  set: (v: boolean) => { props.outbound.tls.fragment = v },
+  set: (v: boolean) => {
+    props.outbound.tls.fragment = v
+    if (!v) {
+      delete props.outbound.tls.fragment_fallback_delay
+      delete props.outbound.tls.record_fragment
+    }
+  },
 })
 const recordFragment = computed({
   get: () => tls.value?.record_fragment ?? false,

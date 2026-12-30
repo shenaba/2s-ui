@@ -1,6 +1,10 @@
 <template>
   <div>
-    <SectionLabel v-if="direction != 'out_json'" style="margin-bottom: 12px;">Snell</SectionLabel>
+    <FormOptions :title="direction !== 'out_json' ? 'Snell' : undefined" :data="data" :fields="[
+      { key: 'userkey', label: $t('types.snell.userKey'), when: direction === 'out' },
+      { key: 'obfs_mode', initial: 'http', label: $t('types.snell.obfsMode'), when: obfsVersion, clear: ['obfs_host'] },
+      { key: 'mode', initial: 'default', label: $t('types.snell.mode'), when: !obfsVersion },
+    ]" />
     <div class="grid2">
       <Field :label="$t('types.snell.version')">
         <Select v-model="version">
@@ -12,24 +16,24 @@
         <input v-else class="input mono" v-model="data.psk" />
       </Field>
     </div>
-    <Field v-if="direction === 'out'" :label="$t('types.snell.userKey')">
+    <Field v-if="direction === 'out' && 'userkey' in data" :label="$t('types.snell.userKey')">
       <input class="input mono" v-model="userKey" />
     </Field>
 
     <!-- The version decides which extras apply: v5 inbound / v4 outbound carry
          obfs, v6 carries a mode. -->
-    <div v-if="obfsVersion" class="grid2">
+    <div v-if="obfsVersion && 'obfs_mode' in data" class="grid2">
       <Field :label="$t('types.snell.obfsMode')">
         <Select v-model="obfsMode">
           <option value="">{{ $t('none') }}</option>
           <option v-for="o in obfsModes" :key="o.value" :value="o.value">{{ o.title }}</option>
         </Select>
       </Field>
-      <Field v-if="direction === 'out'" :label="$t('types.snell.obfsHost')">
+      <Field v-if="direction === 'out' && data.obfs_mode && data.obfs_mode !== 'none'" :label="$t('types.snell.obfsHost')">
         <input class="input mono" v-model="obfsHost" />
       </Field>
     </div>
-    <Field v-else :label="$t('types.snell.mode')">
+    <Field v-if="!obfsVersion && 'mode' in data" :label="$t('types.snell.mode')">
       <Select v-model="mode">
         <option value="">{{ $t('none') }}</option>
         <option v-for="m in modes" :key="m.value" :value="m.value">{{ m.title }}</option>
@@ -46,10 +50,10 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
 import KeyInput from '@/components/ui/KeyInput.vue'
 import MHint from '@/components/ui/MHint.vue'
 import RandomUtil from '@/plugins/randomUtil'
@@ -101,7 +105,10 @@ const userKey = computed({
 })
 const obfsMode = computed({
   get: () => props.data.obfs_mode ?? '',
-  set: (v: string) => { props.data.obfs_mode = v.length > 0 ? v : undefined },
+  set: (v: string) => {
+    props.data.obfs_mode = v || undefined
+    if (!v || v === 'none') delete props.data.obfs_host
+  },
 })
 const obfsHost = computed({
   get: () => props.data.obfs_host ?? '',

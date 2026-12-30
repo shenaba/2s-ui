@@ -1,6 +1,16 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">OpenConnect</SectionLabel>
+    <FormOptions title="OpenConnect" :data="data" :fields="[
+      { key: 'auth_group', label: $t('types.ovpn.authGroup') },
+      { key: 'cookie', label: $t('types.ovpn.cookie') },
+      { key: 'name', label: $t('types.ovpn.ifName') },
+      { key: 'mtu', label: 'MTU' },
+      { key: 'udp_timeout', label: $t('types.ovpn.udpTimeout') },
+      { key: 'system', label: $t('types.ovpn.system'), flag: true },
+      { key: 'no_udp', label: $t('types.ovpn.noUdp'), flag: true },
+      { key: 'ipv6_disabled', label: $t('types.ovpn.ipv6Disabled'), flag: true },
+      { key: 'allow_insecure_crypto', label: $t('types.ovpn.insecureCrypto'), flag: true },
+    ]" />
     <div class="grid2">
       <Field :label="$t('out.addr')">
         <input class="input mono" v-model="data.server" />
@@ -20,39 +30,32 @@
       </Field>
     </div>
     <div class="grid2">
-      <Field :label="$t('types.ovpn.authGroup')">
+      <Field v-if="'auth_group' in data" :label="$t('types.ovpn.authGroup')">
         <input class="input mono" autocomplete="off" v-model="authGroup" />
       </Field>
-      <Field :label="$t('types.ovpn.cookie')">
+      <Field v-if="'cookie' in data" :label="$t('types.ovpn.cookie')">
         <input class="input mono" type="password" autocomplete="new-password" v-model="cookie" />
       </Field>
     </div>
     <div class="grid2">
-      <Field :label="$t('types.ovpn.ifName')">
+      <Field v-if="'name' in data" :label="$t('types.ovpn.ifName')">
         <input class="input mono" v-model="name" />
       </Field>
-      <Field label="MTU">
+      <Field v-if="'mtu' in data" label="MTU">
         <input class="input mono" type="number" min="0" v-model.number="mtu" />
       </Field>
     </div>
-    <Field :label="$t('types.ovpn.udpTimeout')">
+    <Field v-if="'udp_timeout' in data" :label="$t('types.ovpn.udpTimeout')">
       <input class="input mono" v-model="udpTimeout" placeholder="5m" />
     </Field>
-    <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-      <SwitchLabel v-model="system" :label="$t('types.ovpn.system')" />
-      <SwitchLabel v-model="noUdp" :label="$t('types.ovpn.noUdp')" />
-      <SwitchLabel v-model="ipv6Disabled" :label="$t('types.ovpn.ipv6Disabled')" />
-      <SwitchLabel v-model="allowInsecureCrypto" :label="$t('types.ovpn.insecureCrypto')" />
-    </div>
   </div>
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
-import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 
 const props = defineProps<{ data: any }>()
 
@@ -71,13 +74,8 @@ const str = (key: string) => computed({
   get: () => props.data?.[key] ?? '',
   set: (v: string) => {
     const trimmed = (v ?? '').trim()
-    if (trimmed) props.data[key] = trimmed
-    else delete props.data[key]
+    props.data[key] = trimmed || undefined
   },
-})
-const flag = (key: string) => computed({
-  get: (): boolean => props.data?.[key] ?? false,
-  set: (v: boolean) => { if (v) props.data[key] = true; else delete props.data[key] },
 })
 
 const flavor = computed({
@@ -94,8 +92,4 @@ const mtu = computed({
   get: (): number => props.data?.mtu ?? 0,
   set: (v: number) => { props.data.mtu = v > 0 ? v : undefined },
 })
-const system = flag('system')
-const noUdp = flag('no_udp')
-const ipv6Disabled = flag('ipv6_disabled')
-const allowInsecureCrypto = flag('allow_insecure_crypto')
 </script>

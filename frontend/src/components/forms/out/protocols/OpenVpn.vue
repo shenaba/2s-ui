@@ -1,6 +1,13 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">{{ isServer ? 'OpenVPN Server' : 'OpenVPN Client' }}</SectionLabel>
+    <FormOptions :title="isServer ? 'OpenVPN Server' : 'OpenVPN Client'" :data="data" :fields="[
+      { key: 'name', label: $t('types.ovpn.ifName') },
+      { key: 'mtu', label: 'MTU' },
+      { key: 'system', label: $t('types.ovpn.system'), flag: true },
+      { key: 'max_clients', label: $t('types.ovpn.maxClients'), when: isServer },
+      { key: 'duplicate_cn', label: $t('types.ovpn.duplicateCn'), flag: true, when: isServer },
+      { key: 'key_direction', label: $t('types.ovpn.keyDirection'), when: mode === 'static_key' },
+    ]" />
 
     <div class="grid2">
       <Field :label="$t('types.ovpn.mode')">
@@ -43,11 +50,8 @@
     </div>
 
     <div v-if="isServer" class="grid2">
-      <Field :label="$t('types.ovpn.maxClients')">
+      <Field v-if="'max_clients' in data" :label="$t('types.ovpn.maxClients')">
         <input class="input mono" type="number" min="0" v-model.number="maxClients" />
-      </Field>
-      <Field :label="$t('types.ovpn.duplicateCn')">
-        <SwitchLabel v-model="duplicateCn" :label="$t('enable')" />
       </Field>
     </div>
 
@@ -94,7 +98,7 @@
         <Field v-else :label="$t('types.ovpn.staticKey')">
           <textarea class="input mono" rows="4" spellcheck="false" v-model="staticKeyText"></textarea>
         </Field>
-        <Field :label="$t('types.ovpn.keyDirection')">
+        <Field v-if="'key_direction' in data" :label="$t('types.ovpn.keyDirection')">
           <Select v-model="keyDirection">
             <option value="">{{ $t('none') }}</option>
             <option v-for="k in keyDirections" :key="k.value" :value="k.value">{{ k.title }}</option>
@@ -145,20 +149,18 @@
     </template>
 
     <div class="grid2">
-      <Field :label="$t('types.ovpn.ifName')">
+      <Field v-if="'name' in data" :label="$t('types.ovpn.ifName')">
         <input class="input mono" v-model="name" />
       </Field>
-      <Field label="MTU">
+      <Field v-if="'mtu' in data" label="MTU">
         <input class="input mono" type="number" min="0" v-model.number="mtu" />
       </Field>
-    </div>
-    <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-      <SwitchLabel v-model="system" :label="$t('types.ovpn.system')" />
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed, ref } from 'vue'
 import { push } from 'notivue'
 import { i18n } from '@/locales'
@@ -249,6 +251,10 @@ const mode = computed({
       }
       delete props.data.data_ciphers
       delete props.data.data_ciphers_fallback
+    } else {
+      delete props.data.key_direction
+      delete props.data.static_key
+      delete props.data.static_key_path
     }
   },
 })
@@ -275,8 +281,7 @@ const str = (key: string) => computed({
   get: () => props.data?.[key] ?? '',
   set: (v: string) => {
     const trimmed = (v ?? '').trim()
-    if (trimmed) props.data[key] = trimmed
-    else delete props.data[key]
+    props.data[key] = trimmed || undefined
   },
 })
 
@@ -338,14 +343,6 @@ const mtu = computed({
 const maxClients = computed({
   get: (): number => props.data?.max_clients ?? 0,
   set: (v: number) => { props.data.max_clients = v > 0 ? v : undefined },
-})
-const duplicateCn = computed({
-  get: (): boolean => props.data?.duplicate_cn ?? false,
-  set: (v: boolean) => { if (v) props.data.duplicate_cn = true; else delete props.data.duplicate_cn },
-})
-const system = computed({
-  get: (): boolean => props.data?.system ?? false,
-  set: (v: boolean) => { if (v) props.data.system = true; else delete props.data.system },
 })
 </script>
 

@@ -7,7 +7,8 @@
         <Btn variant="subtle" sm @click="toggle">{{ $t('types.wg.options') }}</Btn>
       </template>
       <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
-        <div class="pop-item"><SwitchLabel v-model="optionUdp" label="UDP Timeout" /></div>
+        <SwitchLabel class="pop-item" v-model="system" :label="$t('types.wg.sysIf')" />
+        <div class="pop-item"><SwitchLabel v-model="optionUdp" :label="$t('types.ts.udpTimeout')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionWorker" :label="$t('types.wg.worker')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionMtu" label="MTU" /></div>
       </div>
@@ -65,7 +66,7 @@
   </template>
 
   <div class="grid2" v-if="data.udp_timeout != undefined || data.workers != undefined || data.mtu != undefined">
-    <Field v-if="data.udp_timeout != undefined" :label="'UDP Timeout (' + $t('date.m') + ')'">
+    <Field v-if="data.udp_timeout != undefined" :label="$t('types.ts.udpTimeout') + ' (' + $t('date.m') + ')'">
       <input class="input mono" type="number" min="0" v-model.number="udpTimeout" />
     </Field>
     <Field v-if="data.workers != undefined" :label="$t('types.wg.worker')">
@@ -74,9 +75,6 @@
     <Field v-if="data.mtu != undefined" :label="$t('ui.mtu')">
       <input class="input mono" type="number" min="0" v-model.number="data.mtu" />
     </Field>
-  </div>
-  <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 15px;">
-    <SwitchLabel v-model="system" :label="$t('types.wg.sysIf')" />
   </div>
   <Field v-if="data.system" :label="$t('types.wg.ifName')">
     <input class="input mono" v-model="ifName" />
@@ -95,7 +93,13 @@ const props = defineProps<{ data: any }>()
 
 const system = computed({
   get: () => props.data.system ?? false,
-  set: (v: boolean) => { props.data.system = v },
+  set: (v: boolean) => {
+    if (v) props.data.system = true
+    else {
+      delete props.data.system
+      delete props.data.name
+    }
+  },
 })
 const optionUdp = computed({
   get: (): boolean => props.data.udp_timeout != undefined,

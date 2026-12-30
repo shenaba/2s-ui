@@ -1,4 +1,10 @@
 <template>
+  <FormOptions :data="data" :fields="[
+    { key: 'insecure_concurrency', label: $t('types.naive.insecureConcurrency'), initial: 0 },
+    { key: 'quic', label: $t('types.naive.quic'), flag: true, clear: ['quic_congestion_control'] },
+  ]">
+    <SwitchLabel class="pop-item" v-model="udpOverTcp" :label="$t('types.naive.udpOverTcp')" />
+  </FormOptions>
   <div class="grid2" style="margin-bottom: 15px;">
     <Field :label="$t('types.un')" :mb="0">
       <input class="input mono" v-model="data.username" />
@@ -6,7 +12,7 @@
     <Field :label="$t('types.pw')" :mb="0">
       <input class="input mono" type="password" v-model="data.password" />
     </Field>
-    <Field :label="$t('types.naive.insecureConcurrency')" :mb="0">
+    <Field v-if="'insecure_concurrency' in data" :label="$t('types.naive.insecureConcurrency')" :mb="0">
       <input class="input mono" type="number" min="0" v-model.number="insecureConcurrency" />
     </Field>
     <Field v-if="data.quic" :label="$t('types.naive.quicCongestion')" :mb="0">
@@ -16,14 +22,11 @@
       </Select>
     </Field>
   </div>
-  <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 15px;">
-    <SwitchLabel v-model="udpOverTcp" :label="$t('types.naive.udpOverTcp')" />
-    <SwitchLabel v-model="quic" :label="$t('types.naive.quic')" />
-  </div>
   <Headers :data="extraHeaders" />
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
@@ -46,12 +49,8 @@ const udpOverTcp = computed({
   },
   set: (v: boolean) => {
     if (v) props.data.udp_over_tcp = { enabled: true }
-    else props.data.udp_over_tcp = false
+    else delete props.data.udp_over_tcp
   },
-})
-const quic = computed({
-  get: () => props.data.quic ?? false,
-  set: (v: boolean) => { props.data.quic = v },
 })
 const quicCongestion = computed({
   get: () => props.data.quic_congestion_control ?? '',

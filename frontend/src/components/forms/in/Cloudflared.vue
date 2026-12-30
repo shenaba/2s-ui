@@ -1,52 +1,52 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">Cloudflared</SectionLabel>
+    <FormOptions title="Cloudflared" :data="data" :fields="[
+      { key: 'protocol', initial: 'auto', label: $t('types.cloudflared.protocol') },
+      { key: 'ha_connections', label: $t('types.cloudflared.haConnections') },
+      { key: 'edge_ip_version', label: $t('types.cloudflared.edgeIpVersion') },
+      { key: 'datagram_version', label: $t('types.cloudflared.datagramVersion') },
+      { key: 'region', label: $t('types.cloudflared.region') },
+      { key: 'grace_period', label: $t('types.cloudflared.gracePeriod') },
+      { key: 'post_quantum', label: $t('types.cloudflared.postQuantum'), flag: true },
+    ]" />
     <Field :label="$t('types.cloudflared.token')">
       <input class="input mono" style="font-size: 12px;" v-model="data.token" />
     </Field>
     <div class="grid2">
-      <Field :label="$t('types.cloudflared.protocol')">
+      <Field v-if="'protocol' in data" :label="$t('types.cloudflared.protocol')">
         <Select v-model="protocol">
           <option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.title }}</option>
         </Select>
       </Field>
-      <Field :label="$t('types.cloudflared.haConnections')">
+      <Field v-if="'ha_connections' in data" :label="$t('types.cloudflared.haConnections')">
         <input class="input mono" type="number" min="0" v-model.number="haConnections" />
       </Field>
-    </div>
-    <div class="grid2">
-      <Field :label="$t('types.cloudflared.edgeIpVersion')">
+      <Field v-if="'edge_ip_version' in data" :label="$t('types.cloudflared.edgeIpVersion')">
         <Select v-model="edgeIpVersion">
           <option v-for="e in edgeIpVersions" :key="e.value" :value="e.value">{{ e.title }}</option>
         </Select>
       </Field>
-      <Field :label="$t('types.cloudflared.datagramVersion')">
+      <Field v-if="'datagram_version' in data" :label="$t('types.cloudflared.datagramVersion')">
         <Select v-model="datagramVersion">
           <option value="">{{ $t('none') }}</option>
           <option v-for="d in datagramVersions" :key="d.value" :value="d.value">{{ d.title }}</option>
         </Select>
       </Field>
-    </div>
-    <div class="grid2">
-      <Field :label="$t('types.cloudflared.region')">
+      <Field v-if="'region' in data" :label="$t('types.cloudflared.region')">
         <input class="input mono" v-model="region" />
       </Field>
-      <Field :label="$t('types.cloudflared.gracePeriod')">
+      <Field v-if="'grace_period' in data" :label="$t('types.cloudflared.gracePeriod')">
         <input class="input mono" v-model="gracePeriod" placeholder="30s" />
       </Field>
-    </div>
-    <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-      <SwitchLabel v-model="postQuantum" :label="$t('types.cloudflared.postQuantum')" />
     </div>
   </div>
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
-import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 
 const props = defineProps<{ data: any }>()
 
@@ -91,9 +91,5 @@ const region = computed({
 const gracePeriod = computed({
   get: () => props.data.grace_period ?? '',
   set: (v: string) => { props.data.grace_period = v.trim().length > 0 ? v.trim() : undefined },
-})
-const postQuantum = computed({
-  get: (): boolean => props.data.post_quantum ?? false,
-  set: (v: boolean) => { if (v) props.data.post_quantum = true; else delete props.data.post_quantum },
 })
 </script>

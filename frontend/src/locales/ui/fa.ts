@@ -1,5 +1,16 @@
 // Generated from design_handoff_2s_ui_console dictionaries (gen-ui-locales.mjs)
 export default {
+  epImportTitle: "وارد کردن پیکربندی نقطهٔ پایانی",
+  epImportHint: "فایل‌های OpenVPN با پسوند ‎.ovpn، فایل‌های WireGuard با پسوند ‎.conf و JSON مربوط به sing-box پشتیبانی می‌شوند. پیش‌نمایش محلی است و تا ساخت نقطهٔ پایانی چیزی ذخیره نمی‌شود.",
+  epImportFile: "انتخاب فایل محلی",
+  epImportPaste: "یا پیکربندی را جای‌گذاری کنید",
+  epImportPreview: "پیش‌نمایش",
+  epImportReview: "بررسی",
+  epImportReadFailed: "خواندن پیکربندی ممکن نشد.",
+  epImportTooLarge: "حجم پیکربندی بیشتر از ۵۱۲ کیبی‌بایت است.",
+  epImportMissingTrust: "کلاینت TLS به گواهی CA یا اثر انگشت گواهی در پیکربندی نیاز دارد. می‌توانید یک الگوی TLS حاوی یکی از این موارد را انتخاب کنید.",
+  epImportSupplementTLS: "الگو تنظیمات اعتماد را فراهم می‌کند و جایگزین فیلدهای مشترک می‌شود. کلید کانال کنترل واردشده حفظ می‌شود.",
+  epImportInlineTLS: "این نقطهٔ پایانی دارای تنظیمات TLS درون‌خطی است. در صورت انتخاب الگوی TLS سازگار، الگو اولویت دارد.",
   ruleNew: "قانون مسیریابی جدید",
   ruleSub: "تطبیق ترافیک و اقدام روی آن",
   ruleEdit: "قانون مسیریابی",

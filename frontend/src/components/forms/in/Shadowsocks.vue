@@ -1,16 +1,16 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">Shadowsocks</SectionLabel>
+    <FormOptions title="Shadowsocks" :data="data" :fields="[
+      { key: 'network', label: $t('network') },
+      { key: 'managed', label: $t('in.ssManageable'), flag: true },
+    ]" />
     <div class="grid2">
       <Field :label="$t('in.ssMethod')">
         <Select v-model="data.method" @change="onMethodChange">
           <option v-for="m in ssMethods" :key="m" :value="m">{{ m }}</option>
         </Select>
       </Field>
-      <Network :data="data" :mb="15" />
-    </div>
-    <div style="display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 15px;">
-      <SwitchLabel v-model="data.managed" :label="$t('in.ssManageable')" />
+      <Network v-if="'network' in data" :data="data" :mb="15" />
     </div>
     <Field v-if="data.method != 'none'" :label="$t('types.pw')">
       <KeyInput v-model="data.password" :title="$t('actions.generate')" @regenerate="changeMethod(data.method)" />
@@ -19,11 +19,10 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import RandomUtil from '@/plugins/randomUtil'
 import Field from '@/components/ui/Field.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
-import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import KeyInput from '@/components/ui/KeyInput.vue'
 import Network from '../out/Network.vue'
 

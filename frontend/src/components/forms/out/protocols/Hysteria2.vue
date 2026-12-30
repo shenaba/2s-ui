@@ -1,40 +1,36 @@
 <template>
-  <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-    <SectionLabel>Hysteria2</SectionLabel>
-    <div style="flex: 1;" />
-    <Pop :min-width="200" direction="down">
-      <template #trigger="{ toggle }">
-        <Btn variant="subtle" sm @click="toggle">{{ $t('types.hy.hy2Options') }}</Btn>
-      </template>
-      <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
-        <div class="pop-item"><SwitchLabel v-model="optionObfs" :label="$t('types.hy.obfs')" /></div>
-        <!-- Port hopping and a realm are refused together ("realm and port
-             hopping are mutually exclusive"), so neither is offered while the
-             other is on. A toggle already on stays visible either way: a stored
-             outbound carrying both has to be repairable from here. -->
-        <div v-if="optionMPort || !optionRealm" class="pop-item"><SwitchLabel v-model="optionMPort" :label="$t('rule.portRange')" /></div>
-        <div v-if="optionRealm || !optionMPort" class="pop-item"><SwitchLabel v-model="optionRealm" :label="$t('types.hy.realm')" /></div>
-        <div class="pop-item"><SwitchLabel v-model="disableChromeParrot" :label="$t('types.hy.disableChromeParrot')" /></div>
-      </div>
-    </Pop>
-  </div>
+  <FormOptions title="Hysteria2" :data="data" :fields="[
+    { key: 'up_mbps', label: $t('stats.upload') },
+    { key: 'down_mbps', label: $t('stats.download') },
+    { key: 'bbr_profile', label: $t('types.hy.bbrProfile') },
+    { key: 'network', label: $t('network') },
+  ]">
+    <div class="pop-item"><SwitchLabel v-model="optionObfs" :label="$t('types.hy.obfs')" /></div>
+    <!-- Port hopping and a realm are refused together ("realm and port
+         hopping are mutually exclusive"), so neither is offered while the
+         other is on. A toggle already on stays visible either way: a stored
+         outbound carrying both has to be repairable from here. -->
+    <div v-if="optionMPort || !optionRealm" class="pop-item"><SwitchLabel v-model="optionMPort" :label="$t('rule.portRange')" /></div>
+    <div v-if="optionRealm || !optionMPort" class="pop-item"><SwitchLabel v-model="optionRealm" :label="$t('types.hy.realm')" /></div>
+    <div class="pop-item"><SwitchLabel v-model="disableChromeParrot" :label="$t('types.hy.disableChromeParrot')" /></div>
+  </FormOptions>
   <div class="grid2" style="margin-bottom: 15px;">
-    <Field :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'" :mb="0">
+    <Field v-if="'up_mbps' in data" :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'" :mb="0">
       <input class="input mono" type="number" min="0" v-model.number="upMbps" />
     </Field>
-    <Field :label="$t('stats.download') + ' (' + $t('stats.Mbps') + ')'" :mb="0">
+    <Field v-if="'down_mbps' in data" :label="$t('stats.download') + ' (' + $t('stats.Mbps') + ')'" :mb="0">
       <input class="input mono" type="number" min="0" v-model.number="downMbps" />
     </Field>
     <Field :label="$t('types.pw')" :mb="0">
       <input class="input mono" v-model="data.password" />
     </Field>
-    <Field :label="$t('types.hy.bbrProfile')" :mb="0">
+    <Field v-if="'bbr_profile' in data" :label="$t('types.hy.bbrProfile')" :mb="0">
       <Select v-model="bbrProfile">
         <option value="">{{ $t('ui.none') }}</option>
         <option v-for="p in bbrProfiles" :key="p" :value="p">{{ p }}</option>
       </Select>
     </Field>
-    <Network :data="data" />
+    <Network v-if="'network' in data" :data="data" />
   </div>
   <Hysteria2Obfs v-if="data.obfs != undefined" :data="data" />
   <PortHopping v-if="optionMPort" :data="data" with-max />
@@ -43,6 +39,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed } from 'vue'
 import QuicFields from '../QuicFields.vue'
@@ -50,10 +47,7 @@ import Hysteria2Obfs from '../Hysteria2Obfs.vue'
 import Hysteria2Realm from '../Hysteria2Realm.vue'
 import { bbrProfiles, createHysteria2Realm, setPortHopping } from '@/types/hysteria2'
 import Field from '@/components/ui/Field.vue'
-import Btn from '@/components/ui/Btn.vue'
-import Pop from '@/components/ui/Pop.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
 import PortHopping from '../PortHopping.vue'
 import Network from '../Network.vue'
 
@@ -70,8 +64,7 @@ const upMbps = computed({
 const bbrProfile = computed({
   get: (): string => props.data.bbr_profile ?? '',
   set: (v: string) => {
-    if (v.length > 0) props.data.bbr_profile = v
-    else delete props.data.bbr_profile
+    props.data.bbr_profile = v || undefined
   },
 })
 const disableChromeParrot = computed({

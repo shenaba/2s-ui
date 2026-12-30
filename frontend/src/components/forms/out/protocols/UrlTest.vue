@@ -7,6 +7,7 @@
         <Btn variant="subtle" sm @click="toggle">{{ $t('types.lb.urlTestOptions') }}</Btn>
       </template>
       <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
+        <SwitchLabel class="pop-item" v-model="interrupt" :label="$t('types.lb.interruptConn')" />
         <div class="pop-item"><SwitchLabel v-model="optionUrl" :label="$t('types.lb.testUrl')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionInterval" :label="$t('types.lb.interval')" /></div>
         <div class="pop-item"><SwitchLabel v-model="optionTolerance" :label="$t('types.lb.tolerance')" /></div>
@@ -32,9 +33,6 @@
       <input class="input mono" type="number" min="0" v-model.number="idleTimeout" />
     </Field>
   </div>
-  <div style="margin-bottom: 15px;">
-    <CheckLabel v-model="interrupt" :label="$t('types.lb.interruptConn')" />
-  </div>
 </template>
 
 <script lang="ts" setup>
@@ -43,7 +41,6 @@ import Field from '@/components/ui/Field.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Pop from '@/components/ui/Pop.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
-import CheckLabel from '@/components/ui/CheckLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import MultiPick from '@/components/ui/MultiPick.vue'
 
@@ -55,7 +52,7 @@ const outboundsValue = computed({
 })
 const interrupt = computed({
   get: () => props.data.interrupt_exist_connections ?? false,
-  set: (v: boolean) => { props.data.interrupt_exist_connections = v },
+  set: (v: boolean) => { props.data.interrupt_exist_connections = v || undefined },
 })
 const optionUrl = computed({
   get: (): boolean => props.data.url != undefined,

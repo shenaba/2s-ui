@@ -1,33 +1,24 @@
 <template>
   <div>
-    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-      <SectionLabel style="flex: 1;">Hysteria2</SectionLabel>
-      <Pop :min-width="220">
-        <template #trigger="{ toggle }">
-          <Btn sm @click="toggle">
-            <Ico name="settings" :size="14" /> {{ $t('types.hy.hy2Options') }}
-          </Btn>
-        </template>
-        <div style="display: flex; flex-direction: column; gap: 2px; padding: 5px;">
-          <SwitchLabel v-model="optionObfs" :label="$t('types.hy.obfs')" />
-          <SwitchLabel v-model="optionMasq" label="Masquerade" />
-          <SwitchLabel v-model="optionRealm" :label="$t('types.hy.realm')" />
-        </div>
-      </Pop>
-    </div>
-    <div style="display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 15px;">
-      <SwitchLabel :model-value="data.ignore_client_bandwidth ?? false" :label="$t('types.hy.ignoreBw')"
-        @update:model-value="data.ignore_client_bandwidth = $event" />
-    </div>
+    <FormOptions title="Hysteria2" :data="data" :fields="[
+      { key: 'up_mbps', label: $t('stats.upload'), when: !data.ignore_client_bandwidth },
+      { key: 'down_mbps', label: $t('stats.download'), when: !data.ignore_client_bandwidth },
+      { key: 'bbr_profile', label: $t('types.hy.bbrProfile') },
+      { key: 'ignore_client_bandwidth', label: $t('types.hy.ignoreBw'), flag: true },
+    ]">
+      <SwitchLabel class="pop-item" v-model="optionObfs" :label="$t('types.hy.obfs')" />
+      <SwitchLabel class="pop-item" v-model="optionMasq" label="Masquerade" />
+      <SwitchLabel class="pop-item" v-model="optionRealm" :label="$t('types.hy.realm')" />
+    </FormOptions>
     <div v-if="!data.ignore_client_bandwidth" class="grid2 fade-up">
-      <Field :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'">
+      <Field v-if="'up_mbps' in data" :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'">
         <input class="input mono" type="number" min="0" v-model.number="up_mbps" />
       </Field>
-      <Field :label="$t('stats.download') + ' (' + $t('stats.Mbps') + ')'">
+      <Field v-if="'down_mbps' in data" :label="$t('stats.download') + ' (' + $t('stats.Mbps') + ')'">
         <input class="input mono" type="number" min="0" v-model.number="down_mbps" />
       </Field>
     </div>
-    <Field :label="$t('types.hy.bbrProfile')">
+    <Field v-if="'bbr_profile' in data" :label="$t('types.hy.bbrProfile')">
       <Select v-model="bbrProfile">
         <option value="">{{ $t('ui.none') }}</option>
         <option v-for="p in bbrProfiles" :key="p" :value="p">{{ p }}</option>
@@ -71,6 +62,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed } from 'vue'
 import QuicFields from '@/components/forms/out/QuicFields.vue'
@@ -78,9 +70,6 @@ import { useI18n } from 'vue-i18n'
 import Field from '@/components/ui/Field.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
-import Pop from '@/components/ui/Pop.vue'
-import Ico from '@/components/ui/Ico.vue'
-import Btn from '@/components/ui/Btn.vue'
 import Headers from '../out/Headers.vue'
 import Hysteria2Obfs from '../out/Hysteria2Obfs.vue'
 import Hysteria2Realm from '../out/Hysteria2Realm.vue'
@@ -138,8 +127,7 @@ const optionRealm = computed({
 const bbrProfile = computed({
   get: (): string => props.data.bbr_profile ?? '',
   set: (v: string) => {
-    if (v.length > 0) props.data.bbr_profile = v
-    else delete props.data.bbr_profile
+    props.data.bbr_profile = v || undefined
   },
 })
 </script>

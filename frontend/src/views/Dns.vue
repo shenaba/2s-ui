@@ -49,7 +49,17 @@
     <template v-if="ready">
       <!-- ===================== dns base config ===================== -->
       <div>
-        <SectionLabel>{{ $t('ui.basics') }}</SectionLabel>
+        <FormOptions :title="$t('ui.basics')" :data="dns" :fields="[
+          { key: 'strategy', label: $t('dns.domainStrategy') },
+          { key: 'client_subnet', label: $t('dns.rule.action.clientSubnet') },
+          { key: 'cache_capacity', label: $t('dns.cacheCapacity') },
+          { key: 'timeout', label: $t('dns.timeout') },
+          { key: 'disable_cache', label: $t('dns.disableCache'), flag: true },
+          { key: 'disable_expire', label: $t('dns.disableExpire'), flag: true },
+          { key: 'reverse_mapping', label: $t('dns.reverseMapping'), flag: true },
+        ]">
+          <SwitchLabel class="pop-item" v-model="optimistic" :label="$t('dns.optimistic')" />
+        </FormOptions>
         <div class="card" style="padding: 18px; margin-top: 10px;">
           <div class="field-grid">
             <Field :label="$t('dns.final')" :mb="0">
@@ -58,30 +68,24 @@
                 <option v-for="tag in dnsServerTags" :key="tag" :value="tag">{{ tag }}</option>
               </Select>
             </Field>
-            <Field :label="$t('dns.domainStrategy')" :mb="0">
+            <Field v-if="'strategy' in dns" :label="$t('dns.domainStrategy')" :mb="0">
               <Select v-model="dnsStrategy">
                 <option value="">{{ $t('ui.none') }}</option>
                 <option v-for="s in strategies" :key="s" :value="s">{{ s }}</option>
               </Select>
             </Field>
-            <Field :label="$t('dns.rule.action.clientSubnet')" :mb="0">
+            <Field v-if="'client_subnet' in dns" :label="$t('dns.rule.action.clientSubnet')" :mb="0">
               <input class="input mono" v-model="clientSubnet" placeholder="0.0.0.0/0" />
             </Field>
-            <Field :label="$t('dns.cacheCapacity')" :mb="0">
+            <Field v-if="'cache_capacity' in dns" :label="$t('dns.cacheCapacity')" :mb="0">
               <input class="input mono" type="number" min="1024" v-model="cacheCapacity" />
             </Field>
-            <Field :label="$t('dns.timeout')" :mb="0">
+            <Field v-if="'timeout' in dns" :label="$t('dns.timeout')" :mb="0">
               <input class="input mono" placeholder="10s" v-model="dnsTimeout" />
             </Field>
             <Field v-if="optimistic" :label="$t('dns.optimisticTimeout')" :mb="0">
               <input class="input mono" placeholder="1m" v-model="optimisticTimeout" />
             </Field>
-          </div>
-          <div style="display: flex; gap: 24px; flex-wrap: wrap; margin-top: 16px;">
-            <CheckLabel v-model="disableCache" :label="$t('dns.disableCache')" />
-            <CheckLabel v-model="disableExpire" :label="$t('dns.disableExpire')" />
-            <CheckLabel v-model="optimistic" :label="$t('dns.optimistic')" />
-            <CheckLabel v-model="reverseMapping" :label="$t('dns.reverseMapping')" />
           </div>
           <div class="toolbar" style="justify-content: flex-end; margin-top: 16px;">
             <Btn :variant="unchanged ? 'ghost' : 'primary'" sm :loading="loading" :disabled="busy || unchanged || conflicts.length > 0 || optimisticConflict" @click="saveConfig">
@@ -134,6 +138,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import Select from '@/components/ui/Select.vue'
 import { computed, ref } from 'vue'
 import Data from '@/store/modules/data'
@@ -148,7 +153,7 @@ import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import DeleteConfirm from '@/components/ui/DeleteConfirm.vue'
 import Field from '@/components/ui/Field.vue'
-import CheckLabel from '@/components/ui/CheckLabel.vue'
+import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import EntityCard from '@/components/ui/EntityCard.vue'
 import RuleTable from '@/components/RuleTable.vue'
@@ -196,7 +201,7 @@ const dnsStrategy = computed({
   get: () => dns.value?.strategy ?? '',
   set: (v: string) => {
     if (v.length > 0) dns.value.strategy = v
-    else delete dns.value.strategy
+    else dns.value.strategy = undefined
   },
 })
 
@@ -204,7 +209,7 @@ const clientSubnet = computed({
   get: () => dns.value?.client_subnet ?? '',
   set: (v: string) => {
     if (v.length > 0) dns.value.client_subnet = v
-    else delete dns.value.client_subnet
+    else dns.value.client_subnet = undefined
   },
 })
 
@@ -213,31 +218,18 @@ const cacheCapacity = computed({
   set: (v: any) => {
     const n = parseInt(v)
     if (!isNaN(n)) dns.value.cache_capacity = n
-    else delete dns.value.cache_capacity
+    else dns.value.cache_capacity = undefined
   },
 })
 
-const disableCache = computed({
-  get: () => dns.value?.disable_cache ?? false,
-  set: (v: boolean) => { dns.value.disable_cache = v },
-})
 
-const disableExpire = computed({
-  get: () => dns.value?.disable_expire ?? false,
-  set: (v: boolean) => { dns.value.disable_expire = v },
-})
-
-const reverseMapping = computed({
-  get: () => dns.value?.reverse_mapping ?? false,
-  set: (v: boolean) => { dns.value.reverse_mapping = v },
-})
 
 const dnsTimeout = computed({
   get: (): string => dns.value?.timeout ?? '',
   set: (v: string) => {
     const trimmed = (v ?? '').trim()
     if (trimmed) dns.value.timeout = trimmed
-    else delete dns.value.timeout
+    else dns.value.timeout = undefined
   },
 })
 
@@ -251,7 +243,7 @@ const optimistic = computed({
   },
 })
 
-const optimisticConflict = computed(() => optimistic.value && (disableCache.value || disableExpire.value))
+const optimisticConflict = computed(() => optimistic.value && (dns.value.disable_cache || dns.value.disable_expire))
 
 const optimisticTimeout = computed({
   get: (): string => dns.value?.optimistic?.timeout ?? '',
