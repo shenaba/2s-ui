@@ -226,7 +226,10 @@ func resetLinkHost(tx *gorm.DB, inb *model.Inbound) (string, error) {
 			return "", err
 		}
 	}
-	return util.BareHost(out.Server), nil
+	if host := util.BareHost(out.Server); util.LinkHostUsable(host) {
+		return host, nil
+	}
+	return "", nil
 }
 
 func publishInboundDepleted(tags []string) {

@@ -1,6 +1,7 @@
 package util
 
 import (
+	"encoding/json"
 	"net/netip"
 	"strings"
 	"unicode"
@@ -31,4 +32,17 @@ func LinkHostUsable(host string) bool {
 	}
 	addr = addr.Unmap()
 	return !addr.IsLoopback() && !addr.IsUnspecified()
+}
+
+func firstLinkHost(raw json.RawMessage) string {
+	var addrs []struct{ Server string }
+	if json.Unmarshal(raw, &addrs) != nil {
+		return ""
+	}
+	for _, addr := range addrs {
+		if host := NormalizeHost(strings.TrimSpace(addr.Server)); LinkHostUsable(host) {
+			return host
+		}
+	}
+	return ""
 }
