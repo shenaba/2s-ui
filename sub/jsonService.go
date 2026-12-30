@@ -77,6 +77,7 @@ func (j *JsonService) GetJson(subId string, format string) (*string, []string, e
 	// build fails the whole subscription.
 	for _, out := range *outbounds {
 		util.StripNaiveTls(out)
+		util.StripAnyTLSTcpFastOpen(out)
 	}
 
 	template, err := j.template()
@@ -249,6 +250,9 @@ func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []
 		// Stored out_json may also predate dropping uTLS from QUIC protocols,
 		// which a sing-box client refuses outright on them.
 		util.StripQuicOutboundTls(outbound)
+		// ...and anytls out_json may predate sing-box rejecting TCP Fast Open
+		// on anytls outbounds.
+		util.StripAnyTLSTcpFastOpen(outbound)
 		// Stored out_json may predate the IPv6 normalisation in FillOutJson and
 		// still hold a bracketed literal, which sing-box would resolve as a
 		// domain name (#1220). It is only rewritten when the inbound is saved.

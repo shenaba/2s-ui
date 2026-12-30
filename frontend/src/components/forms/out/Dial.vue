@@ -58,7 +58,7 @@
     >
       <SwitchLabel v-if="optionBindNoPort" v-model="bindNoPort" :label="$t('dial.bindNoPort')" />
       <SwitchLabel v-if="optionRA" v-model="reuseAddr" :label="$t('dial.reuseAddr')" />
-      <SwitchLabel v-if="optionTCP" v-model="tcpFastOpen" label="TCP Fast Open" />
+      <SwitchLabel v-if="optionTCP && tcpFastOpenSupported" v-model="tcpFastOpen" label="TCP Fast Open" />
       <SwitchLabel v-if="optionTCP" v-model="tcpMultiPath" label="TCP Multi Path" />
       <SwitchLabel v-if="optionUDP" v-model="udpFragment" label="UDP Fragment" />
     </div>
@@ -81,7 +81,7 @@
 
 <script lang="ts" setup>
 import Select from '@/components/ui/Select.vue'
-import { computed } from 'vue'
+import { computed, watchEffect } from 'vue'
 import Data from '@/store/modules/data'
 import Field from '@/components/ui/Field.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -89,6 +89,7 @@ import Pop from '@/components/ui/Pop.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import SectionLabel from '@/components/ui/SectionLabel.vue'
 import { optionField, valueField } from '@/plugins/formField'
+import { stripUnsupportedDialOptions, supportsTcpFastOpen } from '@/types/dial'
 
 // mode="client" hides the toggles that only make sense server-side; the fields
 // themselves still render if the entity already carries those keys.
@@ -98,7 +99,14 @@ import { optionField, valueField } from '@/plugins/formField'
 // the inbound drawer passes the inbounds whose client configs it can ride,
 // and the subscription rewrites the tag to theirs (#255). In client mode the
 // detour toggle shows only when there is one to pick, or one to take back.
-const props = defineProps<{ dial: any; mode?: string; detourTags?: string[] }>()
+const props = defineProps<{ dial: any; mode?: string; detourTags?: string[]; protocol?: string }>()
+
+const tcpFastOpenSupported = computed(() => supportsTcpFastOpen(props.protocol))
+// Older client configs (and JSON edits) may still carry tcp_fast_open on an
+// anytls outbound. Drop it as soon as the form sees it.
+watchEffect(() => {
+  stripUnsupportedDialOptions(props.protocol, props.dial)
+})
 
 const d = () => props.dial
 
@@ -154,11 +162,12 @@ const optionRM = optionField(d, 'routing_mark', () => 0, 'delete')
 const optionRA = optionField(d, 'reuse_addr', () => true, 'delete')
 const optionTCP = computed({
   get: (): boolean =>
-    props.dial.tcp_fast_open != undefined &&
-    props.dial.tcp_multi_path != undefined,
+    tcpFastOpenSupported.value
+      ? props.dial.tcp_fast_open != undefined && props.dial.tcp_multi_path != undefined
+      : props.dial.tcp_multi_path != undefined,
   set: (v: boolean) => {
     if (v) {
-      props.dial.tcp_fast_open = false
+      if (tcpFastOpenSupported.value) props.dial.tcp_fast_open = false
       props.dial.tcp_multi_path = false
     } else {
       delete props.dial.tcp_fast_open

@@ -679,3 +679,46 @@ func TestStripNaiveTlsLeavesOtherTypes(t *testing.T) {
 	}
 	StripNaiveTls(map[string]interface{}{"type": "naive"}) // no tls: no panic
 }
+
+// sing-box refuses tcp_fast_open on anytls outbounds (TFO's lazy connection is
+// incompatible with the anytls handshake). Older client configs may still carry
+// it; saving the inbound must drop it while keeping other dial options.
+func TestFillOutJsonAnyTLSDropsTcpFastOpen(t *testing.T) {
+	inbound := &model.Inbound{
+		Type: "anytls", Tag: "anytls-in",
+		Options: json.RawMessage(`{"listen_port":443,"password":"p"}`),
+		OutJson: json.RawMessage(`{"type":"anytls","tag":"anytls-in","server":"example.com","server_port":443,"password":"p","tcp_fast_open":true,"tcp_multi_path":true,"udp_fragment":true}`),
+	}
+	if err := FillOutJson(inbound, "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(inbound.OutJson, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out["tcp_fast_open"]; ok {
+		t.Errorf("tcp_fast_open reached an anytls client config: %v", out)
+	}
+	if out["tcp_multi_path"] != true || out["udp_fragment"] != true {
+		t.Errorf("other dial options were dropped: %v", out)
+	}
+}
+
+// Only an anytls outbound is touched: the same field is valid on every other
+// protocol, so stripping it globally would silently change those clients.
+func TestStripAnyTLSTcpFastOpenLeavesOtherTypes(t *testing.T) {
+	anytls := map[string]interface{}{"type": "anytls", "tcp_fast_open": true, "tcp_multi_path": true}
+	StripAnyTLSTcpFastOpen(anytls)
+	if _, ok := anytls["tcp_fast_open"]; ok {
+		t.Errorf("anytls kept tcp_fast_open: %v", anytls)
+	}
+	if anytls["tcp_multi_path"] != true {
+		t.Errorf("anytls lost tcp_multi_path: %v", anytls)
+	}
+	vless := map[string]interface{}{"type": "vless", "tcp_fast_open": true}
+	StripAnyTLSTcpFastOpen(vless)
+	if vless["tcp_fast_open"] != true {
+		t.Errorf("vless lost tcp_fast_open: %v", vless)
+	}
+	StripAnyTLSTcpFastOpen(map[string]interface{}{"type": "anytls"}) // absent field: no panic
+}

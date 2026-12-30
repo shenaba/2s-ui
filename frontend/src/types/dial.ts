@@ -16,3 +16,16 @@ export interface Dial {
   tcp_keep_alive?: string
   tcp_keep_alive_interval?: string
 }
+
+// sing-box refuses tcp_fast_open on anytls outbounds: TFO creates a lazy
+// connection that only establishes on first write, while the anytls handshake
+// dereferences the remote address before that (upstream sing-box ef14c8ca0e,
+// v1.12.10+). Keep the switch off anytls forms and drop stale values from older
+// client configs; other protocols still support it.
+export function supportsTcpFastOpen(protocol?: string) {
+  return protocol !== 'anytls'
+}
+
+export function stripUnsupportedDialOptions(protocol: string | undefined, dial?: Record<string, any>) {
+  if (!supportsTcpFastOpen(protocol) && dial) delete dial.tcp_fast_open
+}

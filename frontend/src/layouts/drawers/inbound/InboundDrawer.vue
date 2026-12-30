@@ -119,7 +119,7 @@
       <template v-else>
         <OutJson :in-data="inbound" :type="inbound.type" />
         <Multiplex v-if="Object.hasOwn(inbound, 'multiplex')" direction="out" :data="inbound.out_json" />
-        <Dial v-if="inbound.out_json" :dial="inbound.out_json" mode="client" :detour-tags="detourTags" />
+        <Dial v-if="inbound.out_json" :dial="inbound.out_json" mode="client" :detour-tags="detourTags" :protocol="inbound.type" />
         <hr class="form-divider" />
         <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
           <SectionLabel style="flex: 1;">{{ $t('in.multiDomain') }}</SectionLabel>
@@ -158,6 +158,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Data from '@/store/modules/data'
 import { InTypes, ProxyProtocolTypes, InboundTypesWithUsers, createInbound, Addr, followListenPort } from '@/types/inbounds'
+import { stripUnsupportedDialOptions } from '@/types/dial'
 import { InitUsers, bindableClients, initUsersIncomplete, resolveInitUsers } from '@/types/clients'
 import { checkHopInterval } from '@/types/hysteria2'
 import { hasTuicUdpConflict } from '@/types/outbounds'
@@ -514,6 +515,7 @@ const saveChanges = async () => {
 
   // save data
   loading.value = true
+  stripUnsupportedDialOptions(inbound.value.type, inbound.value.out_json)
   const clientIds = hasUser.value ? resolveInitUsers(clients.value, initUsers.value) : []
   // Remapped on the payload, not on the form: a save that fails leaves the
   // rows as shown, still keyed to originalPort for the next attempt.

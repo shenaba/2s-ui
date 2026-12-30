@@ -61,7 +61,7 @@
       <Transport v-if="Object.hasOwn(outbound, 'transport')" :data="outbound" />
       <OutTLS v-if="Object.hasOwn(outbound, 'tls')" :outbound="outbound" />
       <Multiplex v-if="Object.hasOwn(outbound, 'multiplex')" :data="outbound" />
-      <Dial v-if="!NoDial.includes(outbound.type)" :dial="outbound" />
+      <Dial v-if="!NoDial.includes(outbound.type)" :dial="outbound" :protocol="outbound.type" />
     </div>
 
     <!-- ===================== external link ===================== -->
@@ -88,6 +88,7 @@ import HttpUtils from '@/plugins/httputil'
 import RandomUtil from '@/plugins/randomUtil'
 import { outColor } from '@/plugins/colors'
 import { OutTypes, Outbound, createOutbound, hasTuicUdpConflict } from '@/types/outbounds'
+import { stripUnsupportedDialOptions } from '@/types/dial'
 import { checkHopInterval } from '@/types/hysteria2'
 import MHint from '@/components/ui/MHint.vue'
 import { push } from 'notivue'
@@ -200,6 +201,7 @@ const saveChanges = async () => {
 
   // save data
   loading.value = true
+  stripUnsupportedDialOptions(outbound.value.type, outbound.value)
   const success = await Data().save('outbounds', props.id == 0 ? 'new' : 'edit', outbound.value)
   if (success) emit('close')
   loading.value = false
