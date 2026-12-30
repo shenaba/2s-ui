@@ -710,7 +710,7 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 			if !ok {
 				continue
 			}
-			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
+			newLinks := inboundLinks(client.Config, inbound, clientLinks, "", hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -817,7 +817,7 @@ func (s *ClientService) AddInboundsToClients(tx *gorm.DB, clientIds []uint, inbo
 		json.Unmarshal(client.Links, &clientLinks)
 		for i := range inbounds {
 			inbound := &inbounds[i]
-			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
+			newLinks := inboundLinks(client.Config, inbound, clientLinks, "", hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -930,7 +930,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			var clientLinks []map[string]string
 			newClientLinks := []map[string]string{}
 			json.Unmarshal(client.Links, &clientLinks)
-			newLinks := inboundLinks(client.Config, &inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
+			newLinks := inboundLinks(client.Config, &inbound, clientLinks, oldTag, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
 					"remark": inbound.Tag,
@@ -955,7 +955,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 				return err
 			}
 		}
-		if linkHost != "" && linkHost != inbound.LinkHost {
+		if util.LinkHostUsable(linkHost) && linkHost != inbound.LinkHost {
 			if err := tx.Model(&inbound).UpdateColumn("link_host", linkHost).Error; err != nil {
 				return err
 			}
@@ -1875,7 +1875,7 @@ func storedLinkHosts(tx *gorm.DB) (map[string]string, error) {
 			if link["type"] != "local" || link["remark"] == "" || hosts[link["remark"]] != "" {
 				continue
 			}
-			if host := util.LinkHost(link["uri"]); host != "" {
+			if host := util.LinkHost(link["uri"]); util.LinkHostUsable(host) {
 				hosts[link["remark"]] = host
 			}
 		}
@@ -1901,11 +1901,29 @@ func hasAddrs(raw json.RawMessage) bool {
 // realityMLKEM is the subRealityMLKEM setting. util.WithRealityMLKEM leaves a
 // node replica's links alone: its Reality server is the node's, of a version
 // not known here, not the embedded sing-box.
-func inboundLinks(config json.RawMessage, inbound *model.Inbound, hostname, remark string, realityMLKEM bool) []string {
+func inboundLinks(config json.RawMessage, inbound *model.Inbound, stored []map[string]string, oldTag, hostname, remark string, realityMLKEM bool) []string {
 	if !inbound.Enable {
 		return nil
 	}
-	links := util.LinkGenerator(config, inbound, hostname, remark)
+	host := linkHostFor(inbound, hostname)
+	if host == "" && !hasAddrs(inbound.Addrs) {
+		// Legacy snapshots can lack a usable server even though the client's
+		// link has one. Recover only its host, so changes to credentials,
+		// port, TLS and remarks still reach the regenerated link.
+		for _, link := range stored {
+			if link["type"] != "local" || (link["remark"] != inbound.Tag && (oldTag == "" || link["remark"] != oldTag)) {
+				continue
+			}
+			if h := util.LinkHost(link["uri"]); util.LinkHostUsable(h) {
+				host = h
+				break
+			}
+		}
+		if host == "" {
+			return nil
+		}
+	}
+	links := util.LinkGenerator(config, inbound, host, remark)
 	if realityMLKEM {
 		links = util.WithRealityMLKEM(links, inbound)
 	}

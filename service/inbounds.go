@@ -196,7 +196,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		// it, so there is nothing to rename, replace or remove.
 		oldRunning := false
 		if act == "edit" {
-			err = tx.Model(model.Inbound{}).Select("tag", "node_id", "enable", "volume", "up", "down", "panel_uid",
+			err = tx.Model(model.Inbound{}).Select("tag", "out_json", "node_id", "enable", "volume", "up", "down", "panel_uid",
 				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset", "require_clients").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
@@ -231,7 +231,10 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			return err
 		}
 		inbound.LinkHost = old.LinkHost
-		if hostname != "" && (!inbound.DisabledByLimit || inbound.LinkHost == "") {
+		if !util.LinkHostUsable(hostname) {
+			hostname = linkHostFor(&old, hostname)
+		}
+		if util.LinkHostUsable(hostname) && (!inbound.DisabledByLimit || inbound.LinkHost == "") {
 			inbound.LinkHost = hostname
 		}
 		err = tagFreeAcross(tx, model.Inbound{}, "inbound", inbound.Tag, inbound.Id)

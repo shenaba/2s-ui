@@ -183,8 +183,8 @@ func TestSubRealityMLKEMRebuildsLinks(t *testing.T) {
 
 // Flipping a setting from another host (127.0.0.1, an SSH tunnel) must not move
 // an address-less inbound's links there: RebuildLocalLinks keeps the server the
-// stored links already name, and uses the request's host only for an inbound
-// that has none yet.
+// stored links already name, and uses a reachable request host only
+// for an inbound that has none yet.
 func TestRebuildLocalLinksKeepsStoredHost(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
@@ -208,27 +208,33 @@ func TestRebuildLocalLinksKeepsStoredHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := (&ClientService{}).RebuildLocalLinks(db, "127.0.0.1"); err != nil {
-		t.Fatal(err)
-	}
-	var stored model.Client
-	if err := db.First(&stored, client.Id).Error; err != nil {
-		t.Fatal(err)
-	}
-	var links []map[string]string
-	if err := json.Unmarshal(stored.Links, &links); err != nil {
-		t.Fatal(err)
-	}
-	hosts := map[string]string{}
-	for _, l := range links {
-		if l["type"] == "local" {
-			hosts[l["remark"]] = util.LinkHost(l["uri"])
+	check := func(request, wantFresh string) {
+		t.Helper()
+		if err := (&ClientService{}).RebuildLocalLinks(db, request); err != nil {
+			t.Fatal(err)
+		}
+		var stored model.Client
+		if err := db.First(&stored, client.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		var links []map[string]string
+		if err := json.Unmarshal(stored.Links, &links); err != nil {
+			t.Fatal(err)
+		}
+		hosts := map[string]string{}
+		for _, l := range links {
+			if l["type"] == "local" {
+				hosts[l["remark"]] = util.LinkHost(l["uri"])
+			}
+		}
+		if hosts["known"] != "panel.example.com" {
+			t.Errorf("an inbound's stored host moved to the request's: got %q, links %s", hosts["known"], stored.Links)
+		}
+		if hosts["fresh"] != wantFresh {
+			t.Errorf("request %q: fresh host should be %q, got %q, links %s", request, wantFresh, hosts["fresh"], stored.Links)
 		}
 	}
-	if hosts["known"] != "panel.example.com" {
-		t.Errorf("an inbound's stored host moved to the request's: got %q, links %s", hosts["known"], stored.Links)
-	}
-	if hosts["fresh"] != "127.0.0.1" {
-		t.Errorf("an inbound with no stored link should take the request host: got %q, links %s", hosts["fresh"], stored.Links)
-	}
+	check("127.0.0.1", "")
+	check("new.example.com", "new.example.com")
+	check("::1", "new.example.com")
 }
