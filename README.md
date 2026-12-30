@@ -361,6 +361,11 @@ select one node to browse further. The authenticated `api/accessRecords` endpoin
 aggregates enabled nodes. A token request to `apiv2/accessRecords` returns only
 that node's history.
 
+Click an outbound tag in a row to give it a display name. The table and filter
+show the alias alongside the original tag. Filters and routing still use the
+exact tag. Aliases are saved locally for this panel in your browser and survive
+history cleanup. Clear the name and save to remove an alias.
+
 ## Routing and DNS
 
 **Back up the database before upgrading.** On first startup the panel moves
