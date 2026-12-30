@@ -74,6 +74,13 @@ func (o *OutboundService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 		return nil, err
 	}
 	for _, outbound := range outbounds {
+		// Rows saved before the anytls TFO filter may still carry it; strip it
+		// from the copy handed to the core so it can start.
+		if outbound.Type == "anytls" {
+			if err := stripOutboundOption(outbound, "tcp_fast_open"); err != nil {
+				return nil, err
+			}
+		}
 		outboundJson, err := outbound.MarshalJSON()
 		if err != nil {
 			return nil, err
@@ -81,6 +88,29 @@ func (o *OutboundService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 		outboundsJson = append(outboundsJson, outboundJson)
 	}
 	return outboundsJson, nil
+}
+
+// stripOutboundOption removes one top-level option from a stored outbound row.
+// The caller is responsible for deciding whether the option is unsupported
+// for that outbound type.
+func stripOutboundOption(outbound *model.Outbound, key string) error {
+	if len(outbound.Options) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(outbound.Options, &fields); err != nil {
+		return err
+	}
+	if _, ok := fields[key]; !ok {
+		return nil
+	}
+	delete(fields, key)
+	raw, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return err
+	}
+	outbound.Options = raw
+	return nil
 }
 
 // Save writes an outbound and applies it to the running core. restartCore
@@ -94,6 +124,13 @@ func (s *OutboundService) Save(tx *gorm.DB, act string, data json.RawMessage) (r
 		err = outbound.UnmarshalJSON(data)
 		if err != nil {
 			return false, err
+		}
+		// sing-box refuses TCP Fast Open on anytls outbounds; drop it before
+		// it reaches the core or the stored row (JSON editor, imports, old rows).
+		if outbound.Type == "anytls" {
+			if err = stripOutboundOption(&outbound, "tcp_fast_open"); err != nil {
+				return false, err
+			}
 		}
 
 		if act == "new" {

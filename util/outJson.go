@@ -88,6 +88,7 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 		}
 	}
 	StripQuicOutboundTls(outJson)
+	StripAnyTLSTcpFastOpen(outJson)
 
 	i.OutJson, err = json.MarshalIndent(outJson, "", "  ")
 	if err != nil {
@@ -276,6 +277,19 @@ var naiveUnsupportedTls = []string{
 	"client_certificate", "client_certificate_path", "client_key", "client_key_path",
 	"fragment", "fragment_fallback_delay", "record_fragment",
 	"kernel_tx", "kernel_rx", "utls", "reality",
+}
+
+// StripAnyTLSTcpFastOpen removes tcp_fast_open from an anytls outbound.
+//
+// sing-box refuses TCP Fast Open on anytls: TFO creates a lazy connection that
+// only establishes on first write, while the anytls handshake dereferences the
+// remote address before that (upstream sing-box ef14c8ca0e, released in
+// v1.12.10 and still enforced in 1.14). Other outbound types keep the field.
+func StripAnyTLSTcpFastOpen(out map[string]interface{}) {
+	if t, _ := out["type"].(string); t != "anytls" {
+		return
+	}
+	delete(out, "tcp_fast_open")
 }
 
 // StripNaiveTls removes from a naive outbound's TLS object, in place, the
