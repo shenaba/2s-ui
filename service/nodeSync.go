@@ -219,7 +219,7 @@ func replicaRejected(r model.Inbound, matched map[uint]remoteInbound, inv nodeIn
 // newer node's type would bind clients the node then serves none of.
 func nodeInboundTakesUsers(inboundType string, users json.RawMessage) bool {
 	listed := len(users) > 0 && string(users) != "null"
-	return listed && (&InboundService{}).hasUser(inboundType)
+	return listed && (inboundType == "openvpn" || (&InboundService{}).hasUser(inboundType))
 }
 
 // nodePushClient builds a short-lived HTTP client honouring the node's TLS mode,

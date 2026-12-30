@@ -542,6 +542,16 @@ export default {
   types: {
     un: "Tên người dùng",
     pw: "Mật khẩu",
+    openvpn: {
+      proto: "Giao thức",
+      cipher: "Mã hóa",
+      auth: "Băm xác thực",
+      pool: "Dải địa chỉ",
+      maxClients: "Số máy khách tối đa",
+      description: "Mô tả node",
+      descriptionPlaceholder: "Hiển thị là Organization trong client Pritunl; để trống thì dùng tên node",
+      hint: "Kết nối đến cục bộ cần Linux, OpenVPN, iptables và chuyển tiếp IPv4. Dùng HTTPS cho đăng ký có khóa riêng của máy khách. Chỉ các kết nối đã gán mới có thể dùng làm dự phòng.",
+    },
     direct: {
       overrideAddr: "Ghi đè Địa chỉ",
       overridePort: "Ghi đè Cổng",

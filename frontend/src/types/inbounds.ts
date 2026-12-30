@@ -27,6 +27,7 @@ export const InTypes = {
   Redirect: 'redirect',
   TProxy: 'tproxy',
   Cloudflared: 'cloudflared',
+  Openvpn: 'openvpn',
 }
 
 type InType = typeof InTypes[keyof typeof InTypes]
@@ -41,7 +42,7 @@ export const ProxyProtocolTypes: string[] = [InTypes.VLESS, InTypes.VMess, InTyp
 // the node import modal both gate the clients picker on it.
 export const InboundTypesWithUsers: string[] = [
   'mixed', 'socks', 'http', 'shadowsocks', 'snell', 'vmess', 'trojan', 'naive',
-  'hysteria', 'shadowtls', 'tuic', 'hysteria2', 'vless', 'anytls', 'mieru',
+  'hysteria', 'shadowtls', 'tuic', 'hysteria2', 'vless', 'anytls', 'mieru', 'openvpn',
 ]
 
 export interface Addr {
@@ -275,6 +276,22 @@ export interface Cloudflared extends InboundBasics {
   region?: string
 }
 export interface Redirect extends InboundBasics {}
+// OpenVPN does not run inside sing-box: the panel drives an external
+// `openvpn` process per inbound (certificates, server.conf, watchdog are all
+// the backend's job). Its subscriber-facing config is a generated .ovpn
+// profile served under /sub/pritunl/..., never a sing-box outbound — which is
+// why it carries no out_json and must stay out of the client-config system.
+export interface Openvpn extends InboundBasics {
+  proto?: 'udp' | 'tcp'
+  dev?: 'tun'
+  cipher?: string
+  auth?: string
+  pool?: string
+  max_clients?: number
+  // Operator's note for the node. Published in the .ovpn as the Organization
+  // the Pritunl client shows; never used by the server.
+  description?: string
+}
 // Only tproxy carries these: RedirectInboundOptions is ListenOptions and
 // nothing else.
 export interface TProxy extends InboundBasics, UdpNatFields {
@@ -303,6 +320,7 @@ type InterfaceMap = {
   redirect: Redirect
   tproxy: TProxy
   cloudflared: Cloudflared
+  openvpn: Openvpn
 }
 
 // Create union type from InterfaceMap
@@ -332,6 +350,17 @@ const defaultValues: Record<InType, Inbound> = {
   redirect: <Redirect>{ type: InTypes.Redirect },
   tproxy: <TProxy>{ type: InTypes.TProxy },
   cloudflared: <Cloudflared>{ type: InTypes.Cloudflared, token: '' },
+  openvpn: <Openvpn>{
+    type: InTypes.Openvpn,
+    listen: '0.0.0.0',
+    proto: 'udp',
+    dev: 'tun',
+    cipher: 'AES-256-GCM',
+    auth: 'SHA256',
+    pool: '10.8.0.0/24',
+    max_clients: 0,
+    description: '',
+  },
 }
 
 // Secrets sing-box requires on the inbound itself (as opposed to per-client

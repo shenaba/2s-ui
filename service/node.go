@@ -126,19 +126,24 @@ func pinVerifier(pin string) func([][]byte, [][]*x509.Certificate) error {
 	}
 }
 
+// NodeTLSConfig applies the same trust policy to panel and subscription HTTPS.
+func NodeTLSConfig(n *model.Node) *tls.Config {
+	tlsConfig := &tls.Config{}
+	if pin := normalizeCertPin(n.CertPin); pin != "" {
+		// Pin replaces chain validation entirely: the leaf hash is the trust.
+		tlsConfig.InsecureSkipVerify = true
+		tlsConfig.VerifyPeerCertificate = pinVerifier(pin)
+	} else if n.Insecure {
+		tlsConfig.InsecureSkipVerify = true
+	}
+	return tlsConfig
+}
+
 func buildNodeHTTPClient(n *model.Node) *http.Client {
 	client := &http.Client{Timeout: nodeProbeTimeout}
 	if strings.HasPrefix(strings.ToLower(n.BaseUrl), "https://") {
-		tlsConfig := &tls.Config{}
-		if pin := normalizeCertPin(n.CertPin); pin != "" {
-			// Pin replaces chain validation entirely: the leaf hash is the trust.
-			tlsConfig.InsecureSkipVerify = true
-			tlsConfig.VerifyPeerCertificate = pinVerifier(pin)
-		} else if n.Insecure {
-			tlsConfig.InsecureSkipVerify = true
-		}
 		client.Transport = &http.Transport{
-			TLSClientConfig: tlsConfig,
+			TLSClientConfig: NodeTLSConfig(n),
 			IdleConnTimeout: nodeIdleConnTimeout,
 		}
 	}

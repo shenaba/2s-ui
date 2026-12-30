@@ -16,7 +16,12 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 	// Listeners with no client half at all: they either accept nothing from
 	// outside (direct, tun, redirect, tproxy) or dial out to reach their own
 	// edge (cloudflared).
-	case "direct", "tun", "redirect", "tproxy", "cloudflared":
+	//
+	// openvpn joins them, but with nothing stored at all: its client config
+	// is a generated .ovpn profile served by the subscription, never a
+	// sing-box outbound. jsonService already skips an inbound whose out_json
+	// is under 5 bytes, so the JSON subscription never sees it.
+	case "direct", "tun", "redirect", "tproxy", "cloudflared", "openvpn":
 		return nil
 	}
 	var outJson map[string]interface{}

@@ -58,6 +58,14 @@ func (s *SubHandler) initRouter(g *gin.RouterGroup, assets fs.FS) error {
 	})
 	g.StaticFS("/assets", http.FS(assets))
 
+	// All three formats contain per-client private keys.
+	privateProfile := func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") }
+	g.GET("/pritunl/:subid", privateProfile, s.pritunl)
+	g.GET("/ovpn/:subid/:node", privateProfile, s.ovpnFile)
+	// The phone's door: sing-box for Android cannot read the Pritunl JSON map
+	// (Pritunl ships no mobile client at all), so the same nodes are also
+	// served as a sing-box config it can hold as a remote profile.
+	g.GET("/singbox/:subid", privateProfile, s.singboxOpenvpn)
 	g.GET("/:subid", s.subs)
 	g.HEAD("/:subid", s.subHeaders)
 	return nil

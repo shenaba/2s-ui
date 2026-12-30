@@ -84,7 +84,7 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 		}
 		// The list's "users" key is present exactly when the inbound takes
 		// users: a master adopting from this panel reads it that way
-		// (nodeInboundTakesUsers), so it must stay on takesUsers.
+		// (nodeInboundTakesUsers). Group changes use this same decision.
 		accepts, version := inboundAssignment(inbound.Type, restFields)
 		if inbound.Type == "shadowtls" {
 			// Only v3 has a client config, so only v3 is offered to ride (#255).
@@ -191,7 +191,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		// it, so there is nothing to rename, replace or remove.
 		oldRunning := false
 		if act == "edit" {
-			err = tx.Model(model.Inbound{}).Select("tag", "out_json", "node_id", "enable", "volume", "up", "down", "panel_uid",
+			err = tx.Model(model.Inbound{}).Select("tag", "type", "out_json", "node_id", "enable", "volume", "up", "down", "panel_uid",
 				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset", "require_clients").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
@@ -209,7 +209,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 				return common.NewError("inbound belongs to a node: manage it on the node panel")
 			}
 			oldTag = old.Tag
-			oldRunning = old.Enable
+			oldRunning = old.Enable && old.Type != "openvpn"
 			// An edit that does not say keeps what is stored. Read as "on" --
 			// the default a new inbound gets -- a caller that predates the
 			// switch, or a form that rebuilt the object, would turn a
@@ -277,7 +277,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			}
 		}
 
-		applyNow := inbound.NodeId == nil && corePtr.IsRunning() && inbound.Enable
+		applyNow := inbound.NodeId == nil && inbound.Type != "openvpn" && corePtr.IsRunning() && inbound.Enable
 		var inboundConfig []byte
 		if applyNow {
 			inboundConfig, err = s.runtimeInboundConfig(tx, &inbound, initUserIds)
@@ -322,8 +322,17 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		}
 		// Switched off: out of the core under the tag it ran as, once the
 		// save has committed (see Save).
-		if inbound.NodeId == nil && oldRunning && !inbound.Enable {
+		if oldRunning && (!inbound.Enable || inbound.Type == "openvpn") {
 			*afterCommit = removeFromCore(oldTag)
+		}
+
+		if old.Type == "openvpn" && (!inbound.Enable || inbound.Type != "openvpn" || oldTag != inbound.Tag) {
+			*afterCommit = func() { removeOpenVPN(oldTag) }
+		}
+		if isOurOpenVPN(inbound.NodeId, inbound.Type) && inbound.Enable {
+			if err := applyOpenVPN(inbound.Tag, inbound.Options); err != nil {
+				return err
+			}
 		}
 
 	case "del":
@@ -333,7 +342,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			return err
 		}
 		var old model.Inbound
-		err = tx.Model(model.Inbound{}).Select("id", "node_id").Where("tag = ?", tag).Scan(&old).Error
+		err = tx.Model(model.Inbound{}).Select("id", "node_id", "type").Where("tag = ?", tag).Scan(&old).Error
 		if err != nil {
 			return err
 		}
@@ -350,7 +359,9 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		// Deleting a replica (de-adopt) is DB-only; the inbound keeps running
 		// on its node and reconciliation strips the pushed users afterwards.
 		// A local one leaves the core once the delete has committed.
-		if old.NodeId == nil {
+		if isOurOpenVPN(old.NodeId, old.Type) {
+			*afterCommit = func() { removeOpenVPN(tag) }
+		} else if old.NodeId == nil {
 			*afterCommit = removeFromCore(tag)
 		}
 		id := old.Id
@@ -398,7 +409,7 @@ func (s *InboundService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 	// node_id IS NULL: replicas of remote inbounds must never reach the local
 	// core — their ports live on other machines and binding them here would
 	// wedge the core in its 15s restart loop. A disabled inbound stays out too.
-	err := db.Model(model.Inbound{}).Preload("Tls").Where("node_id IS NULL AND enable = ?", true).Find(&inbounds).Error
+	err := db.Model(model.Inbound{}).Preload("Tls").Where("node_id IS NULL AND enable = ? AND type <> ?", true, "openvpn").Find(&inbounds).Error
 	if err != nil {
 		return nil, err
 	}
@@ -500,6 +511,10 @@ func inboundAssignment(protocol string, options map[string]json.RawMessage) (boo
 	var version uint
 	var managed bool
 	switch protocol {
+	case "openvpn":
+		// The admission hook checks panel assignments. There is no
+		// sing-box user table for the external listener.
+		return true, 0
 	case "shadowtls":
 		json.Unmarshal(options["version"], &version)
 	case "shadowsocks":
@@ -727,7 +742,7 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 	// core, so the fallback below would AddInbound them here and bind the remote
 	// node's port locally. A disabled inbound is not in the core either, and
 	// the fallback would switch it back on.
-	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ?", ids).Where("node_id IS NULL AND enable = ?", true).Find(&inbounds).Error
+	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ?", ids).Where("node_id IS NULL AND enable = ? AND type <> ?", true, "openvpn").Find(&inbounds).Error
 	if err != nil {
 		return err
 	}
@@ -806,7 +821,7 @@ func (s *InboundService) RestartInbounds(tx *gorm.DB, ids []uint) error {
 	// Client edits pass in the union of their inbound ids, which may include
 	// node replicas — those must not be hot-plugged into the local core. Nor
 	// a disabled inbound: a TLS edit would otherwise switch it back on.
-	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ?", ids).Where("node_id IS NULL AND enable = ?", true).Find(&inbounds).Error
+	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ?", ids).Where("node_id IS NULL AND enable = ? AND type <> ?", true, "openvpn").Find(&inbounds).Error
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/shenaba/2s-ui/cmd/migration"
 	"github.com/shenaba/2s-ui/config"
+	"github.com/shenaba/2s-ui/service/openvpn"
 )
 
 func ParseCmd() {
@@ -148,6 +149,12 @@ func ParseCmd() {
 			return
 		}
 		backupDb(output, exclude)
+	case "openvpn-hook":
+		// Not a user-facing command: server.conf's client-connect/-disconnect
+		// scripts exec `sui openvpn-hook connect|disconnect <tag>` and judge
+		// the handshake by the exit code. Runs on every client connect, so it
+		// stays quiet and fast (service/openvpn/hook.go).
+		openvpn.RunHook(os.Args[2:])
 	default:
 		fmt.Println("Invalid subcommands")
 		flag.Usage()

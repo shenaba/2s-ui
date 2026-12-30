@@ -548,6 +548,16 @@ export default {
   types: {
     un: "Username",
     pw: "Password",
+    openvpn: {
+      proto: "Protocol",
+      cipher: "Cipher",
+      auth: "Auth Digest",
+      pool: "Address Pool",
+      maxClients: "Max Clients",
+      description: "Node Label",
+      descriptionPlaceholder: "Shown as Organization in the Pritunl client; falls back to the node name",
+      hint: "Local inbounds require Linux, OpenVPN, iptables and IPv4 forwarding. Use HTTPS for subscriptions containing client private keys. Only assigned inbounds can serve as backups.",
+    },
     direct: {
       overrideAddr: "Override Address",
       overridePort: "Override Port",

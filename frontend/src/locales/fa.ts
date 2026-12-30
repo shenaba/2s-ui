@@ -542,6 +542,16 @@ export default {
   types: {
     un: "نام کاربری",
     pw: "رمز",
+    openvpn: {
+      proto: "پروتکل",
+      cipher: "رمزنگاری",
+      auth: "خلاصه احراز",
+      pool: "استخر آدرس",
+      maxClients: "حداکثر کاربران",
+      description: "توضیح گره",
+      descriptionPlaceholder: "در کلاینت Pritunl به‌عنوان Organization نمایش داده می‌شود؛ خالی یعنی نام گره",
+      hint: "ورودی محلی به لینوکس، OpenVPN، ‏iptables و هدایت IPv4 نیاز دارد. برای اشتراک حاوی کلید خصوصی کاربر از HTTPS استفاده کنید. فقط ورودی‌های تخصیص‌یافته می‌توانند نقش پشتیبان داشته باشند.",
+    },
     direct: {
       overrideAddr: "جایگزین آدرس",
       overridePort: "جایگزین پورت",

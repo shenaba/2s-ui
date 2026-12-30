@@ -542,6 +542,16 @@ export default {
   types: {
     un: "用戶名",
     pw: "密碼",
+    openvpn: {
+      proto: "協定",
+      cipher: "加密",
+      auth: "認證摘要",
+      pool: "位址池",
+      maxClients: "最大用戶端數",
+      description: "節點說明",
+      descriptionPlaceholder: "顯示為 Pritunl 用戶端裡的 Organization，留空則用節點名稱",
+      hint: "本機入站需要 Linux、OpenVPN、iptables 和 IPv4 轉送。訂閱含用戶端私鑰，請使用 HTTPS。僅已指派的入站可作為備援線路。",
+    },
     direct: {
       overrideAddr: "覆蓋地址",
       overridePort: "覆蓋端口",
