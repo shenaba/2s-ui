@@ -325,6 +325,18 @@ a single-row `new` or `edit`. Fetch anything else through the read endpoints, e.
 
 </details>
 
+### Sync WireGuard routes
+
+On the master, open **Endpoints → Sync WireGuard routes** and select the
+endpoints and nodes to update. Both panels must support this action. Use HTTPS
+with a trusted certificate or a configured certificate pin.
+
+Each side must already have a WireGuard endpoint with the same tag and one
+consecutive group of active route rules for that tag. The rules must match
+the same set of `auth_user` values and use only domain or `ip_cidr` destination
+conditions. The node replaces that group in place. Keys, addresses, peers and
+all other endpoint settings stay local. A change may restart the node's core.
+
 ### Access history
 
 Open **Access history** on the master to find recent TCP streams or UDP
