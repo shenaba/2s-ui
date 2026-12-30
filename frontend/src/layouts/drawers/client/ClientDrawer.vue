@@ -54,6 +54,7 @@
         <!-- 入站 -->
         <div class="access-head">
           <SectionLabel>{{ $t('ui.nav.inbounds') }}</SectionLabel>
+          <GroupDefaults v-model="client.inbounds" :group="client.group" />
         </div>
         <Field :hint="$t('ui.selectInbounds')">
           <InboundsSelect v-model="client.inbounds" :items="inboundItems" />
@@ -234,6 +235,7 @@ import { HumanReadable } from '@/plugins/utils'
 import Drawer from '@/components/ui/Drawer.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import Field from '@/components/ui/Field.vue'
+import GroupDefaults from './GroupDefaults.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import Avatar from '@/components/ui/Avatar.vue'

@@ -313,6 +313,8 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			return nil, err
 		}
 		savedIds = clientIds(clients)
+	case "groupinbounds":
+		return s.saveGroupInbounds(tx, data, hostname)
 	case "editbulk":
 		// New drawers include their starting expiry. Old clients send the
 		// list projection alone, where a zero may predate first use.

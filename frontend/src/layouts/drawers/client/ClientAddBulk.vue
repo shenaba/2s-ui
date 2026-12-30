@@ -73,6 +73,7 @@
     <Field :label="$t('client.inboundTags')">
       <div style="display: flex; flex-direction: column; gap: 8px;">
         <div style="display: flex;">
+          <GroupDefaults v-model="bulkData.clientInbounds" :group="bulkData.group" />
           <Btn sm variant="subtle" style="margin-inline-start: auto;" @click="setAllInbounds">{{ $t('all') }}</Btn>
         </div>
         <label
@@ -104,6 +105,7 @@ import RandomUtil from '@/plugins/randomUtil'
 import { Client, createClient, randomConfigs } from '@/types/clients'
 import MDrawer from '@/components/ui/MDrawer.vue'
 import Field from '@/components/ui/Field.vue'
+import GroupDefaults from './GroupDefaults.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import Chip from '@/components/ui/Chip.vue'

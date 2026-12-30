@@ -60,8 +60,7 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 	}
 	var data []map[string]interface{}
 	for _, inbound := range inbounds {
-		var shadowtls_version uint
-		ss_managed := false
+		var restFields map[string]json.RawMessage
 		inbData := map[string]interface{}{
 			"id":        inbound.Id,
 			"type":      inbound.Type,
@@ -77,25 +76,21 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 			inbData["node_id"] = *inbound.NodeId
 		}
 		if inbound.Options != nil {
-			var restFields map[string]json.RawMessage
 			if err := json.Unmarshal(inbound.Options, &restFields); err != nil {
 				return nil, err
 			}
 			inbData["listen"] = restFields["listen"]
 			inbData["listen_port"] = restFields["listen_port"]
-			if inbound.Type == "shadowtls" {
-				json.Unmarshal(restFields["version"], &shadowtls_version)
-				// Only v3 has a client config, so only v3 is offered to ride (#255).
-				inbData["version"] = shadowtls_version
-			}
-			if inbound.Type == "shadowsocks" {
-				json.Unmarshal(restFields["managed"], &ss_managed)
-			}
 		}
 		// The list's "users" key is present exactly when the inbound takes
 		// users: a master adopting from this panel reads it that way
 		// (nodeInboundTakesUsers), so it must stay on takesUsers.
-		if takesUsers(inbound.Type, int(shadowtls_version), ss_managed) {
+		accepts, version := inboundAssignment(inbound.Type, restFields)
+		if inbound.Type == "shadowtls" {
+			// Only v3 has a client config, so only v3 is offered to ride (#255).
+			inbData["version"] = version
+		}
+		if accepts {
 			users := []string{}
 			err = db.Raw("SELECT clients.name FROM clients, "+jsonsql.Each("clients.inbounds")+" AS je WHERE je.value = ?", inbound.Id).Scan(&users).Error
 			if err != nil {
@@ -495,6 +490,19 @@ func (s *InboundService) hasUser(inboundType string) bool {
 		}
 	}
 	return false
+}
+
+// Keep the group editor and the list of assignable inbounds in sync.
+func inboundAssignment(protocol string, options map[string]json.RawMessage) (bool, uint) {
+	var version uint
+	var managed bool
+	switch protocol {
+	case "shadowtls":
+		json.Unmarshal(options["version"], &version)
+	case "shadowsocks":
+		json.Unmarshal(options["managed"], &managed)
+	}
+	return takesUsers(protocol, int(version), managed), version
 }
 
 // takesUsers is the one rule for whether an inbound carries a

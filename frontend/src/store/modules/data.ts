@@ -226,7 +226,9 @@ const Data = defineStore('Data', {
         push.success({
           title: i18n.global.t('success'),
           duration: 5000,
-          message: i18n.global.t('actions.' + action) + " " + i18n.global.t('objects.' + objectName)
+          message: action === 'groupinbounds'
+            ? i18n.global.t('groupNodes.saved', { group: data.group, n: msg.obj?.ids?.length ?? 0 })
+            : i18n.global.t('actions.' + action) + " " + i18n.global.t('objects.' + objectName)
         })
         // The save reply now describes the write, not the new panel state -- it
         // carries the rows it touched and nothing else. Refresh through the read
