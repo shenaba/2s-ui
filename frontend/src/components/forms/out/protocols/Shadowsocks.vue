@@ -1,18 +1,23 @@
 <template>
+  <FormOptions :data="data" :fields="[
+    { key: 'network', label: $t('network') },
+    { key: 'udp_over_tcp', initial: () => ({ enabled: true, version: 2 }), label: 'UDP over TCP' },
+    { key: 'plugin', label: 'Plugin', clear: ['plugin_opts'] },
+  ]" />
   <div class="grid2" style="margin-bottom: 15px;">
     <Field :label="$t('in.ssMethod')" :mb="0">
       <Select v-model="data.method">
         <option v-for="m in ssMethods" :key="m" :value="m">{{ m }}</option>
       </Select>
     </Field>
-    <Network :data="data" />
-    <UoT :data="data" />
+    <Network v-if="'network' in data" :data="data" />
+    <UoT v-if="'udp_over_tcp' in data" :data="data" />
   </div>
   <Field :label="$t('types.pw')">
     <input class="input mono" v-model="data.password" />
   </Field>
   <div class="grid2">
-    <Field label="Plugin" :mb="0">
+    <Field v-if="'plugin' in data" label="Plugin" :mb="0">
       <input class="input mono" v-model="plugin" />
     </Field>
     <Field v-if="data.plugin" label="Plugin Options" :mb="0">
@@ -22,6 +27,7 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import Select from '@/components/ui/Select.vue'
 import Field from '@/components/ui/Field.vue'
@@ -36,7 +42,7 @@ const plugin = computed({
   get: (): string => props.data.plugin ?? '',
   set: (v: string) => {
     props.data.plugin = v.length > 0 ? v : undefined
-    if (!props.data.plugin) props.data.plugin_opts = undefined
+    if (!props.data.plugin) delete props.data.plugin_opts
   },
 })
 const pluginOpts = computed({

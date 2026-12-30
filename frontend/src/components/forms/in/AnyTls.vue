@@ -1,9 +1,14 @@
 <template>
   <div>
-    <SectionLabel v-if="direction != 'out_json'" style="margin-bottom: 12px;">AnyTls</SectionLabel>
+    <FormOptions :title="direction === 'in' ? 'AnyTLS' : undefined" :data="data" :fields="[
+      { key: 'padding_scheme', label: 'Padding scheme', when: direction === 'in' },
+      { key: 'idle_session_check_interval', initial: '30s', label: $t('types.anytls.idleInterval'), when: direction !== 'in' },
+      { key: 'idle_session_timeout', initial: '30s', label: $t('types.anytls.idleTimeout'), when: direction !== 'in' },
+      { key: 'min_idle_session', initial: 0, label: $t('types.anytls.minIdle'), when: direction !== 'in' },
+    ]" />
     <!-- Inbound -->
     <template v-if="direction == 'in'">
-      <Field label="Padding scheme">
+      <Field v-if="'padding_scheme' in data" label="Padding scheme">
         <textarea
           class="input mono"
           rows="9"
@@ -21,14 +26,14 @@
     <!-- client side (out_json) -->
     <template v-else>
       <div class="grid2">
-        <Field :label="$t('types.anytls.idleInterval') + ' (' + $t('date.s') + ')'">
+        <Field v-if="'idle_session_check_interval' in data" :label="$t('types.anytls.idleInterval') + ' (' + $t('date.s') + ')'">
           <input class="input mono" type="number" min="0" v-model.number="idleInterval" />
         </Field>
-        <Field :label="$t('types.anytls.idleTimeout') + ' (' + $t('date.s') + ')'">
+        <Field v-if="'idle_session_timeout' in data" :label="$t('types.anytls.idleTimeout') + ' (' + $t('date.s') + ')'">
           <input class="input mono" type="number" min="0" v-model.number="idleTimeout" />
         </Field>
       </div>
-      <Field :label="$t('types.anytls.minIdle')">
+      <Field v-if="'min_idle_session' in data" :label="$t('types.anytls.minIdle')">
         <input class="input mono" type="number" min="0" v-model.number="minIdle" />
       </Field>
     </template>
@@ -36,10 +41,10 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Field from '@/components/ui/Field.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
 import Segmented from '@/components/ui/Segmented.vue'
 import { DefaultPaddingScheme, generatePaddingScheme, paddingSchemeMode } from '@/plugins/paddingScheme'
 

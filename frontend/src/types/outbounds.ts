@@ -272,7 +272,7 @@ const defaultValues: Record<OutType, Outbound> = {
   http: { type: OutTypes.HTTP, tls: {} },
   shadowsocks: { type: OutTypes.Shadowsocks, method: 'none', multiplex: {} },
   snell: { type: OutTypes.Snell, version: 6, psk: '' },
-  vmess: { type: OutTypes.VMess, tls: {}, multiplex: {}, transport: {}, security: 'auto', global_padding: false },
+  vmess: { type: OutTypes.VMess, tls: {}, multiplex: {}, transport: {}, security: 'auto' },
   trojan: { type: OutTypes.Trojan, tls: {}, multiplex: {}, transport: {} },
   naive: { type: OutTypes.Naive, tls: { enabled: true } },
   hysteria: { type: OutTypes.Hysteria, up_mbps: 100, down_mbps: 100, tls: { enabled: true } },

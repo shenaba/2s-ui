@@ -102,10 +102,6 @@
         </Field>
       </template>
 
-      <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-        <SwitchLabel v-model="disableSni" :label="$t('tls.disableSni')" />
-        <SwitchLabel v-model="insecure" :label="$t('tls.insecure')" />
-      </div>
 
       <!-- VPN endpoint: how an OpenConnect / OpenVPN endpoint using this config
            checks its server and proves itself to it. Kept out of every
@@ -178,7 +174,7 @@
       <Field label="Short IDs">
         <KeyInput v-model="short_id" :title="$t('actions.generate')" @regenerate="randomSID" />
       </Field>
-      <Field v-if="optionTime" :label="'Max Time Diference (' + $t('date.m') + ')'">
+      <Field v-if="optionTime" :label="$t('tls.maxTimeDifference') + ' (' + $t('date.m') + ')'">
         <input class="input mono" type="number" min="1" v-model.number="max_time" />
       </Field>
     </template>
@@ -227,12 +223,15 @@
 
     <div style="display: flex; margin-bottom: 14px;">
       <div style="flex: 1;" />
+      <SwitchLabel v-if="tlsType == 0 && insecure" v-model="insecure" :label="$t('tls.insecure')" />
       <Pop :min-width="210" direction="up">
         <template #trigger="{ toggle }">
           <Btn variant="subtle" sm @click="toggle">{{ $t('tls.options') }}</Btn>
         </template>
-        <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px;">
+        <div style="display: flex; flex-direction: column; gap: 2px; padding: 4px; max-height: 60vh; overflow-y: auto;">
           <template v-if="tlsType == 0">
+            <SwitchLabel class="pop-item" v-model="disableSni" :label="$t('tls.disableSni')" />
+            <SwitchLabel class="pop-item" v-model="insecure" :label="$t('tls.insecure')" />
             <div class="pop-item"><SwitchLabel v-model="optionSNI" label="SNI" /></div>
             <div class="pop-item"><SwitchLabel v-model="optionALPN" label="ALPN" /></div>
             <div class="pop-item"><SwitchLabel v-model="optionMinV" :label="$t('tls.minVer')" /></div>
@@ -245,7 +244,7 @@
             <div class="pop-item"><SwitchLabel v-model="optionEndpointTls" :label="$t('tls.endpoint')" /></div>
           </template>
           <template v-else>
-            <div class="pop-item"><SwitchLabel v-model="optionTime" label="Max Time Difference" /></div>
+            <div class="pop-item"><SwitchLabel v-model="optionTime" :label="$t('tls.maxTimeDifference')" /></div>
           </template>
         </div>
       </Pop>

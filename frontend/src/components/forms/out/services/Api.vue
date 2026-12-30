@@ -1,16 +1,17 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">API</SectionLabel>
+    <FormOptions title="API" :data="data" :fields="[
+      { key: 'access_control_allow_origin', label: $t('types.api.allowOrigin') },
+      { key: 'access_control_allow_private_network', label: $t('types.api.allowPrivateNetwork'), flag: true },
+    ]">
+      <SwitchLabel class="pop-item" v-model="dashboardEnabled" :label="$t('types.api.dashboard')" />
+    </FormOptions>
     <Field :label="$t('types.api.secret')">
       <input class="input mono" type="password" autocomplete="new-password" v-model="secret" />
     </Field>
-    <Field :label="$t('types.api.allowOrigin') + ' ' + $t('commaSeparated')">
+    <Field v-if="'access_control_allow_origin' in data" :label="$t('types.api.allowOrigin') + ' ' + $t('commaSeparated')">
       <input class="input mono" v-model="allowOrigin" />
     </Field>
-    <div style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 14px;">
-      <SwitchLabel v-model="allowPrivateNetwork" :label="$t('types.api.allowPrivateNetwork')" />
-      <SwitchLabel v-model="dashboardEnabled" :label="$t('types.api.dashboard')" />
-    </div>
 
     <template v-if="dashboardEnabled">
       <Field :label="$t('types.api.dashboardPath')">
@@ -40,10 +41,10 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed, ref, watch } from 'vue'
 import Field from '@/components/ui/Field.vue'
 import Select from '@/components/ui/Select.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
 import SwitchLabel from '@/components/ui/SwitchLabel.vue'
 import { httpClientTags, refTag } from '@/plugins/httpClient'
 
@@ -60,13 +61,6 @@ const allowOrigin = computed({
   set: (v: string) => {
     if (v.endsWith(',')) return
     props.data.access_control_allow_origin = v.length > 0 ? v.split(',') : undefined
-  },
-})
-const allowPrivateNetwork = computed({
-  get: (): boolean => props.data.access_control_allow_private_network ?? false,
-  set: (v: boolean) => {
-    if (v) props.data.access_control_allow_private_network = true
-    else delete props.data.access_control_allow_private_network
   },
 })
 

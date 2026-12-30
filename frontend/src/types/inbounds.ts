@@ -236,8 +236,8 @@ export interface Tun extends InboundBasics, UdpNatFields {
   auto_redirect_iproute2_fallback_rule_index?: number
   // auto_redirect_input_mark?: string
   // auto_redirect_output_mark?: string
-  // route_address?: string[]
-  // route_exclude_address?: string[]
+  route_address?: string[]
+  route_exclude_address?: string[]
   // include_interface?: string[]
   // exclude_interface?: string[]
   // include_uid?: string[]
@@ -328,10 +328,10 @@ const defaultValues: Record<InType, Inbound> = {
   // the library. The form's Default / Random switch is where it changes.
   anytls: <AnyTls>{ type: InTypes.AnyTls, tls_id: 0 },
   mieru: <Mieru>{ type: InTypes.Mieru, transport: "TCP" },
-  tun: <Tun>{ type: InTypes.Tun, mtu: 9000, stack: 'system', udp_timeout: '5m', auto_route: false },
+  tun: <Tun>{ type: InTypes.Tun, mtu: 9000, stack: 'system' },
   redirect: <Redirect>{ type: InTypes.Redirect },
   tproxy: <TProxy>{ type: InTypes.TProxy },
-  cloudflared: <Cloudflared>{ type: InTypes.Cloudflared, token: '', protocol: 'auto' },
+  cloudflared: <Cloudflared>{ type: InTypes.Cloudflared, token: '' },
 }
 
 // Secrets sing-box requires on the inbound itself (as opposed to per-client

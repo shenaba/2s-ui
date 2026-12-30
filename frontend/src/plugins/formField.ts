@@ -24,8 +24,8 @@ import { computed, type WritableComputedRef } from 'vue'
  *
  * `clear` has no default on purpose. `delete o[k]` and `o[k] = undefined` are in
  * fact indistinguishable here — FindDiff.deepCompare filters undefined-valued
- * keys before comparing, JSON.stringify drops them, and none of the Object.hasOwn
- * readers look at these sub-fields (they check entity-level tls/transport/multiplex).
+ * keys before comparing, JSON.stringify drops them, and this helper reads the value.
+ * FormOptions menus use property presence instead, so a cleared field stays visible.
  * But the existing code mixes both spellings, sometimes within one file, and this
  * helper is meant to preserve each site as written rather than quietly pick one.
  */

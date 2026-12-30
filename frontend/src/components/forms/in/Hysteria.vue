@@ -1,6 +1,8 @@
 <template>
   <div>
-    <SectionLabel style="margin-bottom: 12px;">Hysteria</SectionLabel>
+    <FormOptions title="Hysteria" :data="data" :fields="[
+      { key: 'obfs', label: $t('types.hy.obfs') },
+    ]" />
     <div class="grid2">
       <Field :label="$t('stats.upload') + ' (' + $t('stats.Mbps') + ')'">
         <input class="input mono" type="number" v-model.number="up_mbps" />
@@ -9,7 +11,7 @@
         <input class="input mono" type="number" min="0" v-model.number="down_mbps" />
       </Field>
     </div>
-    <Field :label="$t('types.hy.obfs')">
+    <Field v-if="'obfs' in data" :label="$t('types.hy.obfs')">
       <input class="input mono" v-model="data.obfs" />
     </Field>
     <!-- recv_window_conn / recv_window_client / max_conn_client /
@@ -21,9 +23,9 @@
 </template>
 
 <script lang="ts" setup>
+import FormOptions from '@/components/forms/FormOptions.vue'
 import { computed } from 'vue'
 import Field from '@/components/ui/Field.vue'
-import SectionLabel from '@/components/ui/SectionLabel.vue'
 import QuicFields from '@/components/forms/out/QuicFields.vue'
 
 const props = defineProps<{ data: any }>()
