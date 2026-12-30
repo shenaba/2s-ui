@@ -313,6 +313,14 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			return nil, err
 		}
 		savedIds = clientIds(clients)
+	case "groupinbounds":
+		write, err := s.saveGroupInbounds(tx, data, hostname)
+		if err != nil {
+			return nil, err
+		}
+		// Like single edits, group changes must reach markClientInbounds
+		// even when the last assignment has just been removed.
+		savedIds, inboundIds = write.Ids, write.InboundIds
 	case "editbulk":
 		// New drawers include their starting expiry. Old clients send the
 		// list projection alone, where a zero may predate first use.
