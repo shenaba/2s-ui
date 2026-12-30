@@ -131,6 +131,7 @@ func TestGroupInbounds(t *testing.T) {
 
 func TestGroupInboundsPreservesAuthenticationAfterLastRemoval(t *testing.T) {
 	s := maintenanceEnv(t)
+	maintenanceMode.Store(true) // Exercise the save without starting a listener.
 	db := database.GetDB()
 	in := model.Inbound{Type: "mixed", Tag: "group", Enable: true, Options: json.RawMessage(`{"listen_port":1080}`),
 		Addrs: json.RawMessage("[]"), OutJson: json.RawMessage("{}")}
