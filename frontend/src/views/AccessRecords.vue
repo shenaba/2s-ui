@@ -34,7 +34,7 @@
           <Select v-model="filters.outbound" :aria-label="$t('ui.sessOutbound')">
             <option value="">{{ $t('all') }}</option>
             <option value="@unknown">{{ $t('ui.access.unknown') }}</option>
-            <option v-for="tag in result?.outbounds" :key="tag" :value="tag">{{ tag }}</option>
+            <option v-for="tag in result?.outbounds" :key="tag" :value="tag">{{ displayOutbound(tag, labels) }}</option>
           </Select>
         </Field>
         <Field :label="$t('ui.access.range')" :mb="0">
@@ -102,7 +102,18 @@
                 <td class="target"><bdi class="mono" dir="ltr">{{ isTarget(item.domain) ? item.domain : '—' }}</bdi></td>
                 <td :data-label="$t('ui.sessInbound')"><bdi>{{ item.inbound || '—' }}</bdi></td>
                 <td :data-label="$t('ui.sessOutbound')">
-                  <bdi v-if="item.source !== 'unpaired' && item.outbound">{{ item.outbound }}</bdi>
+                  <button
+                    v-if="item.source !== 'unpaired' && item.outbound"
+                    type="button"
+                    class="outbound-label"
+                    :title="$t('ui.access.editLabel')"
+                    :aria-label="$t('ui.access.editLabel') + ' · ' + displayOutbound(item.outbound, labels)"
+                    aria-haspopup="dialog"
+                    @click="editLabel(item.outbound)"
+                  >
+                    <bdi>{{ displayOutbound(item.outbound, labels) }}</bdi>
+                    <Ico name="edit" :size="13" aria-hidden="true" />
+                  </button>
                   <span v-else class="unknown">{{ $t('ui.access.unknown') }}</span>
                   <span class="secondary">{{ $t('ui.access.' + item.source) }}</span>
                 </td>
@@ -125,11 +136,33 @@
         </template>
       </template>
     </div>
+    <Modal :open="!!editingTag" :title="$t('ui.access.editLabel')" :width="420" @close="editingTag = ''">
+      <form id="outbound-label" class="label-form" @submit.prevent="saveLabel">
+        <Field :label="$t('ui.tag')"><bdi>{{ editingTag }}</bdi></Field>
+        <Field :label="$t('ui.access.label')" :hint="$t('ui.access.labelHint')" :mb="0">
+          <input
+            v-model="draftLabel"
+            class="input"
+            dir="auto"
+            autocomplete="off"
+            :aria-label="$t('ui.access.label')"
+            :maxlength="maxLabelLength"
+          />
+        </Field>
+        <div v-if="labelFailed" class="invalid" role="alert">{{ $t('ui.access.labelFailed') }}</div>
+      </form>
+      <template #footer>
+        <Btn @click="editingTag = ''">{{ $t('ui.cancel') }}</Btn>
+        <Btn variant="primary" type="submit" form="outbound-label">{{ $t('ui.save') }}</Btn>
+      </template>
+    </Modal>
   </div>
 </template>
 
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { displayOutbound, maxLabelLength, outboundLabelStore } from '@/plugins/outboundLabels'
 import { intlLocale } from '@/locales'
 import HttpUtils from '@/plugins/httputil'
 import { isTarget, pageCount, timeBounds, type AccessPage, type Range } from '@/plugins/accessRecords'
@@ -139,6 +172,7 @@ import DateTimeInput from '@/components/ui/DateTimeInput.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Field from '@/components/ui/Field.vue'
 import Ico from '@/components/ui/Ico.vue'
+import Modal from '@/components/ui/Modal.vue'
 import Select from '@/components/ui/Select.vue'
 
 const ranges: Range[] = ['quarterHour', 'hour', 'day', 'custom']
@@ -147,6 +181,28 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const calendar = computed(() => new Intl.DateTimeFormat(intlLocale()))
 const clock = computed(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: 'medium', hourCycle: 'h23' }))
 const formatStamp = (time: number) => new Date(time * 1000).toLocaleString(intlLocale(), { hourCycle: 'h23' })
+
+const labelStore = outboundLabelStore(useRouter().options.history.base)
+const labels = shallowRef(labelStore?.read() ?? new Map<string, string>())
+const editingTag = ref('')
+const draftLabel = ref('')
+const labelFailed = ref(false)
+
+const editLabel = (tag: string) => {
+  editingTag.value = tag
+  draftLabel.value = labels.value.get(tag) ?? ''
+  labelFailed.value = false
+}
+
+const saveLabel = () => {
+  const next = labelStore?.save(editingTag.value, draftLabel.value)
+  if (!next) {
+    labelFailed.value = true
+    return
+  }
+  labels.value = next
+  editingTag.value = ''
+}
 
 const defaults = () => {
   const to = Math.floor(Date.now() / 60000) * 60
@@ -233,6 +289,13 @@ onBeforeUnmount(() => {
 td.target { font-size: 12.5px; font-weight: 600; }
 .network { width: 10%; }
 .secondary { display: block; }
+.outbound-label {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 24px;
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.outbound-label svg { flex: none; color: var(--text-3); }
+.outbound-label:hover, .outbound-label:focus-visible { color: var(--brand); }
+.label-form { padding: 18px; overflow-wrap: anywhere; }
 .unknown { color: var(--text-2); }
 .pager { justify-content: flex-end; padding: 10px 14px; }
 .prev, [dir="rtl"] .next { transform: rotate(180deg); }
