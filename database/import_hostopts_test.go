@@ -24,6 +24,8 @@ func TestStripImportedHostOptionsEverywhere(t *testing.T) {
 	db := GetDB()
 	options := func(row interface{}) json.RawMessage {
 		switch r := row.(type) {
+		case *model.DnsServer:
+			return r.Options
 		case *model.Outbound:
 			return r.Options
 		case *model.Endpoint:
@@ -57,6 +59,12 @@ func TestStripImportedHostOptionsEverywhere(t *testing.T) {
 		{"tls of an inbound",
 			&model.Inbound{Type: "trojan", Tag: "in", Options: json.RawMessage(`{"listen_port":443,"tls":{"enabled":true,"certificate_provider":{"type":"acme","data_directory":"/imported"}}}`)},
 			`{"listen_port":443,"tls":{"enabled":true,"certificate_provider":{"type":"acme"}}}`},
+		{"file masquerade shadowed by a repeated key",
+			&model.Inbound{Type: "hysteria2", Tag: "hy2-twice", Options: json.RawMessage(`{"listen_port":3,"masquerade":"file:///fixture","masquerade":null}`)},
+			`{"listen_port":3,"masquerade":null}`},
+		{"custom DoH request path",
+			&model.DnsServer{Type: "https", Tag: "doh", Options: json.RawMessage(`{"server":"192.0.2.1","path":"/custom"}`)},
+			`{"server":"192.0.2.1","path":"/custom"}`},
 		{"ssm-api",
 			&model.Service{Type: "ssm-api", Tag: "ssm", Options: json.RawMessage(`{"listen_port":1,"Cache_Path":"/imported/cache","tls":{"acme":{"data_directory":"/imported"}}}`)},
 			`{"listen_port":1,"tls":{"acme":{}}}`},
@@ -81,12 +89,16 @@ func TestStripImportedHostOptionsEverywhere(t *testing.T) {
 			&model.Setting{Key: "config", Value: `{"experimental":{"cache_file":{"enabled":true,"path":"/etc/x"},"cache_file":{}}}`},
 			`{"experimental":{"cache_file":{}}}`},
 	}
+	wantRemoved := 0
 	for _, c := range cases {
+		if string(options(c.row)) != c.want {
+			wantRemoved++
+		}
 		if err := db.Create(c.row).Error; err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
-	if removed, err := stripImportedHostOptions(db); err != nil || len(removed) != len(cases)-1 {
+	if removed, err := stripImportedHostOptions(db); err != nil || len(removed) != wantRemoved {
 		t.Fatalf("preview: %v, %v", removed, err)
 	}
 	for _, c := range cases {
