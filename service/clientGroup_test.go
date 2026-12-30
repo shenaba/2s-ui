@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 	"gorm.io/gorm"
 )
@@ -125,5 +126,37 @@ func TestGroupInbounds(t *testing.T) {
 	}
 	if rows := read(); string(rows[0].Inbounds) != "[1]" || string(rows[1].Inbounds) != "[]" || strings.Contains(string(rows[1].Links), "example.com") {
 		t.Fatal("removing last inbound must store [] and revoke local links")
+	}
+}
+
+func TestGroupInboundsPreservesAuthenticationAfterLastRemoval(t *testing.T) {
+	s := maintenanceEnv(t)
+	db := database.GetDB()
+	in := model.Inbound{Type: "mixed", Tag: "group", Enable: true, Options: json.RawMessage(`{"listen_port":1080}`),
+		Addrs: json.RawMessage("[]"), OutJson: json.RawMessage("{}")}
+	if err := db.Create(&in).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := seedLinkClient(t)
+	if err := db.Model(&c).UpdateColumn("group", "team").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []groupInbounds{
+		{Group: "team", Before: map[uint][]uint{c.Id: {}}, Add: []uint{in.Id}},
+		{Group: "team", Before: map[uint][]uint{c.Id: {in.Id}}, Remove: []uint{in.Id}},
+	} {
+		if _, err := s.Save("clients", "groupinbounds", mustJSONRaw(t, patch), "", "test", "panel.example.org", ""); err != nil {
+			t.Fatal(err)
+		}
+		var stored model.Inbound
+		if err := db.First(&stored, in.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !stored.RequireClients {
+			t.Fatal("group assignment lost the authentication requirement")
+		}
+		if got, want := inCoreConfig(t, s, in.Tag), len(patch.Add) > 0; got != want {
+			t.Fatalf("mixed listener present = %v, want %v", got, want)
+		}
 	}
 }
