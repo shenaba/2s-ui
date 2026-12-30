@@ -13,6 +13,14 @@
     @close="importOpen = false"
     @pick="reviewImportedEndpoint"
   />
+  <ApplyOutboundModal
+    v-if="applyTarget !== undefined"
+    wire-guard
+    :policies="wireGuardPolicies"
+    :initial-id="applyTarget"
+    :nodes="enabledNodes"
+    @close="applyTarget = undefined"
+  />
   <StatsModal
     :visible="stats.visible"
     :resource="stats.resource"
@@ -48,6 +56,9 @@
       >
         <Ico name="chart" :size="15" /> {{ $t('actions.testAll') }}
       </Btn>
+      <Btn v-if="enabledNodes.length && wireGuardPolicies.length" sm @click="applyTarget = null">
+        <Ico name="server" :size="15" /> {{ $t('node.syncWireGuardRoutes') }}
+      </Btn>
       <UrlTestTarget />
     </div>
 
@@ -67,6 +78,14 @@
         </template>
         <template #actions>
           <CardBtn icon="edit" :title="$t('actions.edit')" @click="openDrawer(item.id)" />
+          <CardBtn
+            v-if="enabledNodes.length && item.type === 'wireguard'"
+            icon="server"
+            border
+            :title="$t('node.syncWireGuardRoutes')"
+            :aria-label="$t('node.syncWireGuardRoutes')"
+            @click="applyTarget = item.id"
+          />
           <CardBtn
             icon="bolt"
             border
@@ -108,6 +127,7 @@ import { useI18n } from 'vue-i18n'
 import Data from '@/store/modules/data'
 import { useDelayCheck } from '@/plugins/useDelayCheck'
 import { Endpoint } from '@/types/endpoints'
+import type { Node } from '@/types/node'
 import Btn from '@/components/ui/Btn.vue'
 import Ico from '@/components/ui/Ico.vue'
 import Chip from '@/components/ui/Chip.vue'
@@ -119,6 +139,7 @@ import EndpointDrawer from '@/layouts/drawers/endpoint/EndpointDrawer.vue'
 import EndpointImport from '@/layouts/drawers/endpoint/EndpointImport.vue'
 import WgQrModal from '@/layouts/drawers/endpoint/WgQrModal.vue'
 import OvpnProfileModal from '@/layouts/drawers/endpoint/OvpnProfileModal.vue'
+import ApplyOutboundModal from '@/layouts/drawers/outbound/ApplyOutboundModal.vue'
 import StatsModal from '@/layouts/drawers/StatsModal.vue'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -181,6 +202,12 @@ const reviewImportedEndpoint = (endpoint: Record<string, unknown>) => {
   // removed any persisted ID in the source data.
   drawer.value = { visible: true, id: 0, data: JSON.stringify(endpoint) }
 }
+
+// undefined closes the dialog, null opens the batch picker.
+const applyTarget = ref<number | null>()
+const wireGuardPolicies = computed(() => endpoints.value.filter(e => e.type === 'wireguard')
+  .map(({ id, type, tag }) => ({ id, type, tag })))
+const enabledNodes = computed<Node[]>(() => dataStore.nodes.filter(node => node.enable))
 
 const stats = ref({ visible: false, resource: 'endpoint', tag: '' })
 const showStats = (tag: string) => {

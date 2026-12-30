@@ -19,6 +19,7 @@ import (
 
 var (
 	errPolicyTarget      = errors.New("no matching outbound tag and type")
+	errWireGuardTarget   = errors.New("expected one WireGuard endpoint with this tag and no local tag conflicts")
 	errPolicyCredentials = errors.New("supply credentials on the master or edit the node first to avoid clearing or forwarding its credentials to a different endpoint")
 	errPolicyTLS         = errors.New("only basic, verified HTTP TLS is supported; active TLS cannot be disabled")
 	errPolicyRules       = errors.New("expected one contiguous block of portable authenticated destination rules for this outbound")
@@ -268,6 +269,18 @@ func (b *policyRouteBlock) store(tx *gorm.DB, rules []json.RawMessage, replaceme
 	return nil
 }
 
+func policyRules(tx *gorm.DB, tag string) ([]json.RawMessage, error) {
+	base, err := runtimeBase(tx)
+	if err != nil {
+		return nil, err
+	}
+	block, err := findPolicyBlock([]byte(base), tag)
+	if err != nil {
+		return nil, err
+	}
+	return block.rules[block.first:block.end], nil
+}
+
 // OutboundPolicyForNode reads the saved outbound and its optional route block
 // in one snapshot. Neither remote addresses nor credentials come from the browser.
 func (s *ConfigService) OutboundPolicyForNode(id uint, includeRules bool) (OutboundPolicy, error) {
@@ -288,15 +301,9 @@ func (s *ConfigService) OutboundPolicyForNode(id uint, includeRules bool) (Outbo
 			return err
 		}
 		if includeRules {
-			base, err := runtimeBase(tx)
-			if err != nil {
-				return err
-			}
-			block, err := findPolicyBlock([]byte(base), p.Tag)
-			if err != nil {
-				return err
-			}
-			p.Rules = block.rules[block.first:block.end]
+			var err error
+			p.Rules, err = policyRules(tx, p.Tag)
+			return err
 		}
 		return nil
 	})
@@ -310,7 +317,7 @@ func (s *ConfigService) OutboundPolicyForNode(id uint, includeRules bool) (Outbo
 // potentially containing credentials) out of responses to either caller.
 func policyError(err error) error {
 	switch err {
-	case errPolicyTarget, errPolicyRules, errPolicyUsers, errPolicyConfig, errPolicyData, errPolicyTLS, errPolicyCredentials:
+	case errPolicyTarget, errWireGuardTarget, errPolicyRules, errPolicyUsers, errPolicyConfig, errPolicyData, errPolicyTLS, errPolicyCredentials:
 		return err
 	default:
 		return errPolicySave
@@ -372,28 +379,51 @@ func (s *ConfigService) ApplyOutboundPolicy(p OutboundPolicy, actor string) (boo
 	if err := p.validate(); err != nil {
 		return false, err
 	}
+	return s.applyNodePolicy(p, actor)
+}
+
+func (p OutboundPolicy) stageConnection(tx *gorm.DB) (bool, error) {
+	var out model.Outbound
+	if err := tx.Where("tag = ? AND type = ?", p.Tag, p.Type).Take(&out).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, errPolicyTarget
+		}
+		return false, errPolicySave
+	}
+	opts, changed, err := p.connectionOptions(out.Options)
+	if err != nil || !changed {
+		return false, err
+	}
+	if tx.Model(&out).Update("options", json.RawMessage(opts)).Error != nil {
+		return false, errPolicySave
+	}
+	return true, nil
+}
+
+func (s *ConfigService) applyNodePolicy(p OutboundPolicy, actor string) (bool, error) {
 	startMu.RLock()
 	defer startMu.RUnlock()
 	changed := false
 	// Do not interpolate secrets into SQL error/trace logs for this transfer.
 	db := database.GetDB().Session(&gorm.Session{Logger: gormlog.Discard})
 	err := db.Transaction(func(tx *gorm.DB) error {
-		var out model.Outbound
-		if err := tx.Where("tag = ? AND type = ?", p.Tag, p.Type).Take(&out).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errPolicyTarget
+		key := "outbounds"
+		if p.Type == "wireguard" {
+			key = "rules"
+			if _, err := wireGuardTag(tx, model.Endpoint{Tag: p.Tag}); err != nil {
+				return err
 			}
-			return errPolicySave
-		}
-		opts, connChanged, err := p.connectionOptions(out.Options)
-		if err != nil {
-			return err
+		} else {
+			var err error
+			changed, err = p.stageConnection(tx)
+			if err != nil {
+				return err
+			}
 		}
 		base, err := runtimeBase(tx)
 		if err != nil {
 			return err
 		}
-		rulesChanged := false
 		if p.Rules != nil {
 			b, err := findPolicyBlock([]byte(base), p.Tag)
 			if err != nil {
@@ -404,26 +434,22 @@ func (s *ConfigService) ApplyOutboundPolicy(p OutboundPolicy, actor string) (boo
 				return err
 			}
 			if updated {
-				rulesChanged = true
+				changed = true
 				base = string(replacement)
 				if b.store(tx, p.Rules, replacement) != nil {
 					return errPolicySave
 				}
 			}
 		}
-		changed = connChanged || rulesChanged
 		if !changed {
 			return nil
-		}
-		if connChanged && tx.Model(&out).Update("options", json.RawMessage(opts)).Error != nil {
-			return errPolicySave
 		}
 		candidate, err := s.configFromDB(tx, base)
 		if err != nil || corePtr.CheckConfigRuleActions(*candidate) != nil {
 			return errPolicyConfig
 		}
 		audit, _ := json.Marshal(map[string]string{"tag": p.Tag})
-		return writeChanges(tx, model.Changes{DateTime: time.Now().Unix(), Actor: actor, Key: "outbounds", Action: "edit", Obj: audit})
+		return writeChanges(tx, model.Changes{DateTime: time.Now().Unix(), Actor: actor, Key: key, Action: "edit", Obj: audit})
 	})
 	if err != nil {
 		return false, policyError(err)

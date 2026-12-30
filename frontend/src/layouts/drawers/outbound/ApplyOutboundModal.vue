@@ -1,15 +1,19 @@
 <template>
-  <Modal :open="true" :title="$t(batch ? 'node.syncOutbounds' : 'node.applyOutbound')" :width="620" @close="close">
+  <Modal :open="true" :title="$t(wireGuard ? 'node.syncWireGuardRoutes' : batch ? 'node.syncOutbounds' : 'node.applyOutbound')" :width="620" @close="close">
     <div class="apply-body">
       <template v-if="!started">
-        <p>{{ batch ? $t('node.syncOutboundsHint') : $t('node.applyOutboundHint', { tag: single?.tag }) }}</p>
+        <p v-if="wireGuard">{{ $t('node.wireGuardRoutesHint') }}</p>
+        <p v-else>{{ batch ? $t('node.syncOutboundsHint') : $t('node.applyOutboundHint', { tag: single?.tag }) }}</p>
         <ul>
-          <li>{{ $t('node.outboundCredentialsHint') }}</li>
-          <li>{{ $t('node.outboundLocalHint') }}</li>
+          <li v-if="wireGuard">{{ $t('node.wireGuardRoutesLocalHint') }}</li>
+          <template v-else>
+            <li>{{ $t('node.outboundCredentialsHint') }}</li>
+            <li>{{ $t('node.outboundLocalHint') }}</li>
+          </template>
           <li>{{ $t('node.outboundVersionHint') }}</li>
         </ul>
         <fieldset>
-          <legend>{{ $t('pages.outbounds') }}</legend>
+          <legend>{{ $t(wireGuard ? 'pages.endpoints' : 'pages.outbounds') }}</legend>
           <label v-if="batch" class="choice">
             <input v-model="allPolicies" type="checkbox" />
             {{ $t('all') }}
@@ -19,7 +23,8 @@
               <input v-model="selected" type="checkbox" :value="policy.id" />
               <bdi>{{ policy.tag }}</bdi> · {{ policy.type.toUpperCase() }}
             </label>
-            <label v-if="selected.includes(policy.id)" class="choice" :class="{ nested: batch }">
+            <bdi v-else-if="wireGuard">{{ policy.tag }}</bdi>
+            <label v-if="!wireGuard && selected.includes(policy.id)" class="choice" :class="{ nested: batch }">
               <input v-model="withRules" type="checkbox" :value="policy.id" />
               {{ $t('node.includeOutboundRules') }}
             </label>
@@ -40,7 +45,7 @@
           </div>
         </fieldset>
         <p v-if="batch" role="status">
-          {{ $t('node.syncPlan', { outbounds: picked.length, nodes: destinations.length, total: picked.length * destinations.length }) }}
+          {{ $t(wireGuard ? 'node.wireGuardRoutesPlan' : 'node.syncPlan', { items: picked.length, nodes: destinations.length, total: picked.length * destinations.length }) }}
         </p>
         <p class="restart-warning">{{ $t(batch ? 'node.syncSequential' : 'node.outboundRestartWarning') }}</p>
       </template>
@@ -56,7 +61,7 @@
       <template v-else>
         <Btn @click="close">{{ $t('actions.close') }}</Btn>
         <Btn v-if="!started || tasks.some(unfinished)" variant="primary" :disabled="!started && (!picked.length || !destinations.length)" @click="apply">
-          {{ $t(started ? 'node.syncRetry' : batch ? 'node.syncAction' : 'node.applyOutbound') }}
+          {{ $t(started ? 'node.syncRetry' : batch || wireGuard ? 'node.syncAction' : 'node.applyOutbound') }}
         </Btn>
       </template>
     </template>
@@ -72,12 +77,12 @@ import { canApply, planSync, runSync, staggerSeconds, stillSelected, unfinished,
 import Modal from '@/components/ui/Modal.vue'
 import Btn from '@/components/ui/Btn.vue'
 
-const props = defineProps<{ initialId: number | null; outbounds: Policy[]; nodes: Node[] }>()
+const props = defineProps<{ initialId: number | null; policies: Policy[]; nodes: Node[]; wireGuard?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 const batch = props.initialId === null
-const single = props.outbounds.find(p => p.id === props.initialId)
-const choices = computed(() => batch ? props.outbounds : props.outbounds.filter(p =>
+const single = props.policies.find(p => p.id === props.initialId)
+const choices = computed(() => batch ? props.policies : props.policies.filter(p =>
   single && p.id === single.id && p.tag === single.tag && p.type === single.type))
 const selected = ref<number[]>(single ? [single.id] : [])
 const targets = ref<number[]>([])
@@ -122,15 +127,15 @@ const close = () => {
 
 const apply = async () => {
   if (busy.value) return
-  if (!started.value) tasks.value = planSync(destinations.value, picked.value, withRules.value)
+  if (!started.value) tasks.value = planSync(destinations.value, picked.value, props.wireGuard ? 'wireguard' : withRules.value)
   busy.value = true
   stopping.value = false
   try {
     await runSync(tasks.value, {
-      current: task => stillSelected(task, props.nodes, props.outbounds),
+      current: task => stillSelected(task, props.nodes, props.policies),
       stopped: () => stopping.value,
       wait: () => new Promise(resolve => setTimeout(resolve, staggerSeconds * 1000)),
-      send: data => HttpUtils.post('api/applyOutboundToNode', data, { timeout: 30000 }),
+      send: data => HttpUtils.post('endpointId' in data ? 'api/applyWireGuardRoutesToNode' : 'api/applyOutboundToNode', data, { timeout: 30000 }),
     })
   } finally {
     busy.value = false
