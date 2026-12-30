@@ -12,6 +12,12 @@
     :inbound-tags="inboundTags"
     @close="addBulkVisible = false"
   />
+  <ClientGroupInbounds
+    v-if="groupVisible"
+    :groups="localGroups"
+    :initial-group="groupFilter"
+    @close="groupVisible = false"
+  />
   <ClientEditBulk
     :visible="editBulkVisible"
     :clients="clients"
@@ -49,6 +55,7 @@
           <Ico name="trash" :size="14" />
         </Btn>
       </template>
+      <Btn sm @click="groupVisible = true"><Ico name="clients" :size="15" /> {{ $t('groupNodes.title') }}</Btn>
       <Btn sm @click="addBulkVisible = true"><Ico name="upload" :size="15" /> {{ $t('ui.addBulk') }}</Btn>
       <Btn variant="primary" sm @click="openDrawer(0)"><Ico name="plus" :size="16" /> {{ $t('ui.addClient') }}</Btn>
     </div>
@@ -317,6 +324,7 @@ import DeleteConfirm from '@/components/ui/DeleteConfirm.vue'
 import BarMini from '@/components/charts/BarMini.vue'
 import ClientDrawer from '@/layouts/drawers/client/ClientDrawer.vue'
 import ClientAddBulk from '@/layouts/drawers/client/ClientAddBulk.vue'
+import ClientGroupInbounds from '@/layouts/drawers/client/ClientGroupInbounds.vue'
 import ClientEditBulk from '@/layouts/drawers/client/ClientEditBulk.vue'
 import QrModal from '@/layouts/drawers/QrModal.vue'
 import StatsModal from '@/layouts/drawers/StatsModal.vue'
@@ -358,11 +366,14 @@ const groupColor = (g: string): string => {
 
 // ---------------- filters ----------------
 const q = ref('')
-const groupFilter = ref<string | number>('all')
+const groupVisible = ref(false)
+const localGroups = computed(() => groups.value.filter(g => g.trim() && g !== '@cluster'))
+// Group names are strings, including the literal "all".
+const groupFilter = ref<string | number>(0)
 const stateFilter = ref<string | number>('all')
 
 const groupOptions = computed((): [string | number, string][] => [
-  ['all', t('ui.allGroups')],
+  [0, t('ui.allGroups')],
   ...groups.value.map((g): [string | number, string] => [g, g.length > 0 ? g : t('none')]),
 ])
 const stateOptions = computed((): [string | number, string][] => [
@@ -375,7 +386,7 @@ const stateOptions = computed((): [string | number, string][] => [
 const rows = computed((): any[] => {
   const now = Date.now() / 1000
   return clients.value.filter((c: any) => {
-    if (groupFilter.value !== 'all' && c.group !== groupFilter.value) return false
+    if (groupFilter.value !== 0 && c.group !== groupFilter.value) return false
     if (stateFilter.value === 'online' && !isOnline(c.name)) return false
     if (stateFilter.value === 'disabled' && c.enable) return false
     if (stateFilter.value === 'expired' && !(c.expiry > 0 && c.expiry < now)) return false

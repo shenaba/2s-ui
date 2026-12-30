@@ -216,10 +216,10 @@ func resetLinkHost(tx *gorm.DB, inb *model.Inbound) (string, error) {
 	if err := tx.Where("key = ?", "webDomain").Limit(1).Find(&domain).Error; err != nil {
 		return "", err
 	}
-	if host := util.BareHost(domain.Value); host != "" {
+	if host := util.BareHost(domain.Value); util.LinkHostUsable(host) {
 		return host, nil
 	}
-	if host := util.BareHost(inb.LinkHost); host != "" {
+	if host := util.BareHost(inb.LinkHost); util.LinkHostUsable(host) {
 		return host, nil
 	}
 	var out struct{ Server string }
@@ -228,7 +228,10 @@ func resetLinkHost(tx *gorm.DB, inb *model.Inbound) (string, error) {
 			return "", err
 		}
 	}
-	return util.BareHost(out.Server), nil
+	if host := util.BareHost(out.Server); util.LinkHostUsable(host) {
+		return host, nil
+	}
+	return "", nil
 }
 
 func publishInboundDepleted(tags []string) {

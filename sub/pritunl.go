@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
-	"unicode"
 
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
@@ -53,16 +51,16 @@ func (s *SubHandler) profileHost(requestHost string) string {
 	bare := util.BareHost(requestHost)
 	if subURI, err := s.SettingService.GetFinalSubURI(bare); err == nil {
 		if u, err := url.Parse(subURI); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
-			if host := u.Hostname(); usableProfileHost(host) {
+			if host := u.Hostname(); util.LinkHostUsable(host) {
 				return host
 			}
 		}
 	}
-	if usableProfileHost(bare) {
+	if util.LinkHostUsable(bare) {
 		return bare
 	}
 	if webDomain, err := s.SettingService.GetWebDomain(); err == nil {
-		if host := util.BareHost(webDomain); usableProfileHost(host) {
+		if host := util.BareHost(webDomain); util.LinkHostUsable(host) {
 			return host
 		}
 	}
@@ -78,7 +76,7 @@ func inboundHost(inb *model.Inbound, fallback string) string {
 	if err := json.Unmarshal(inb.Addrs, &book); err == nil {
 		for _, addr := range book {
 			server, _ := addr["server"].(string)
-			if host := util.BareHost(server); usableProfileHost(host) {
+			if host := util.BareHost(server); util.LinkHostUsable(host) {
 				return host
 			}
 		}
@@ -274,25 +272,4 @@ func (s *SubHandler) ovpnFile(c *gin.Context) {
 		return
 	}
 	c.String(404, "Error!")
-}
-
-// usableProfileHost rejects loopback, unspecified, empty, or malformed hosts
-// so generated .ovpn profiles never point clients at themselves.
-func usableProfileHost(host string) bool {
-	host = util.NormalizeHost(strings.TrimSpace(host))
-	if host == "" {
-		return false
-	}
-	host = strings.TrimSuffix(host, ".")
-	if host == "" || strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
-		return false
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return !strings.ContainsAny(host, ":/\\[]?#@%") && strings.IndexFunc(host, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r)
-		}) == -1
-	}
-	addr = addr.Unmap()
-	return !addr.IsLoopback() && !addr.IsUnspecified()
 }

@@ -60,8 +60,7 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 	}
 	var data []map[string]interface{}
 	for _, inbound := range inbounds {
-		var shadowtls_version uint
-		ss_managed := false
+		var restFields map[string]json.RawMessage
 		inbData := map[string]interface{}{
 			"id":        inbound.Id,
 			"type":      inbound.Type,
@@ -77,23 +76,21 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 			inbData["node_id"] = *inbound.NodeId
 		}
 		if inbound.Options != nil {
-			var restFields map[string]json.RawMessage
 			if err := json.Unmarshal(inbound.Options, &restFields); err != nil {
 				return nil, err
 			}
 			inbData["listen"] = restFields["listen"]
 			inbData["listen_port"] = restFields["listen_port"]
-			if inbound.Type == "shadowtls" {
-				json.Unmarshal(restFields["version"], &shadowtls_version)
-				// Only v3 has a client config, so only v3 is offered to ride (#255).
-				inbData["version"] = shadowtls_version
-			}
-			if inbound.Type == "shadowsocks" {
-				json.Unmarshal(restFields["managed"], &ss_managed)
-			}
 		}
-		// OpenVPN uses these assignments for certificate authorization.
-		if inbound.Type == "openvpn" || takesUsers(inbound.Type, int(shadowtls_version), ss_managed) {
+		// The list's "users" key is present exactly when the inbound takes
+		// users: a master adopting from this panel reads it that way
+		// (nodeInboundTakesUsers). Group changes use this same decision.
+		accepts, version := inboundAssignment(inbound.Type, restFields)
+		if inbound.Type == "shadowtls" {
+			// Only v3 has a client config, so only v3 is offered to ride (#255).
+			inbData["version"] = version
+		}
+		if accepts {
 			users := []string{}
 			err = db.Raw("SELECT clients.name FROM clients, "+jsonsql.Each("clients.inbounds")+" AS je WHERE je.value = ?", inbound.Id).Scan(&users).Error
 			if err != nil {
@@ -194,7 +191,7 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 		// it, so there is nothing to rename, replace or remove.
 		oldRunning := false
 		if act == "edit" {
-			err = tx.Model(model.Inbound{}).Select("tag", "type", "node_id", "enable", "volume", "up", "down", "panel_uid",
+			err = tx.Model(model.Inbound{}).Select("tag", "type", "out_json", "node_id", "enable", "volume", "up", "down", "panel_uid",
 				"disabled_by_limit", "link_host", "auto_reset", "reset_days", "reset_day_of_month", "next_reset", "require_clients").
 				Where("id = ?", inbound.Id).First(&old).Error
 			if err != nil {
@@ -229,7 +226,10 @@ func (s *InboundService) save(tx *gorm.DB, act string, data json.RawMessage, ini
 			return err
 		}
 		inbound.LinkHost = old.LinkHost
-		if hostname != "" && (!inbound.DisabledByLimit || inbound.LinkHost == "") {
+		if !util.LinkHostUsable(hostname) {
+			hostname = linkHostFor(&old, hostname)
+		}
+		if util.LinkHostUsable(hostname) && (!inbound.DisabledByLimit || inbound.LinkHost == "") {
 			inbound.LinkHost = hostname
 		}
 		err = tagFreeAcross(tx, model.Inbound{}, "inbound", inbound.Tag, inbound.Id)
@@ -504,6 +504,23 @@ func (s *InboundService) hasUser(inboundType string) bool {
 		}
 	}
 	return false
+}
+
+// Keep the group editor and the list of assignable inbounds in sync.
+func inboundAssignment(protocol string, options map[string]json.RawMessage) (bool, uint) {
+	var version uint
+	var managed bool
+	switch protocol {
+	case "openvpn":
+		// The admission hook checks panel assignments. There is no
+		// sing-box user table for the external listener.
+		return true, 0
+	case "shadowtls":
+		json.Unmarshal(options["version"], &version)
+	case "shadowsocks":
+		json.Unmarshal(options["managed"], &managed)
+	}
+	return takesUsers(protocol, int(version), managed), version
 }
 
 // takesUsers is the one rule for whether an inbound carries a

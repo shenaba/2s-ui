@@ -10,7 +10,7 @@
     >
       <button
         v-for="[v, l] in options"
-        :key="String(v)"
+        :key="v"
         type="button"
         :class="{ active: modelValue === v }"
         @click="$emit('update:modelValue', v)"

@@ -47,7 +47,20 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 
 	outJson["type"] = i.Type
 	outJson["tag"] = i.Tag
-	outJson["server"] = NormalizeHost(hostname)
+	// An address book supplies the actual subscription endpoints. Use its
+	// first usable host for the base snapshot when saving over loopback.
+	server := NormalizeHost(hostname)
+	if !LinkHostUsable(server) {
+		server = firstLinkHost(i.Addrs)
+		if server == "" {
+			prev, _ := outJson["server"].(string)
+			server = NormalizeHost(prev)
+		}
+		if !LinkHostUsable(server) {
+			return common.NewErrorf("inbound %s: no usable address for share links. Set an inbound address or the panel domain, or open the panel on a reachable address", i.Tag)
+		}
+	}
+	outJson["server"] = server
 	outJson["server_port"] = (*inbound)["listen_port"]
 
 	switch i.Type {
