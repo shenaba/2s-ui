@@ -3,6 +3,7 @@ package accesshistory
 import (
 	"cmp"
 	"errors"
+	"iter"
 	"net/url"
 	"slices"
 	"strconv"
@@ -110,15 +111,20 @@ func (m labels) sorted() []string {
 	return out
 }
 
-// Query returns the requested page, newest first. Ties keep reverse insertion
-// order, so equal timestamps cannot shuffle records between pages.
-func (h *History) Query(f Filter) Result {
+func (f Filter) normalized() Filter {
 	if f.Limit <= 0 {
 		f.Limit = defaultLimit
 	}
 	f.Limit = min(f.Limit, MaxLimit)
 	f.Page = min(max(f.Page, 1), maxPage)
 	f.Domain = strings.ToLower(f.Domain)
+	return f
+}
+
+// Query returns the requested page, newest first. Ties keep reverse insertion
+// order, so equal timestamps cannot shuffle records between pages.
+func (h *History) Query(f Filter) Result {
+	f = f.normalized()
 	rows, cutoff, dropped := h.snapshot()
 	slices.Reverse(rows)
 	// Native events normally arrive in order. A clock adjustment or two
@@ -127,9 +133,15 @@ func (h *History) Query(f Filter) Result {
 	if !slices.IsSortedFunc(rows, newest) {
 		slices.SortStableFunc(rows, newest)
 	}
+	return collect(f, slices.All(rows), len(rows), cutoff, dropped)
+}
+
+// collect consumes a repeatable, newest-first stream. Only the selected
+// page and the filter choices need to remain in memory for a disk query.
+func collect(f Filter, rows iter.Seq2[int, *Record], size int, cutoff int64, dropped bool) Result {
 	result := Result{
 		Page: f.Page, Limit: f.Limit, Truncated: dropped,
-		Items: make([]Record, 0, min(f.Limit, len(rows))), Unavailable: []string{},
+		Items: make([]Record, 0, min(f.Limit, size)), Unavailable: []string{},
 	}
 	users, nodes, outbounds := labels{}, labels{}, labels{}
 	offset := (f.Page - 1) * f.Limit

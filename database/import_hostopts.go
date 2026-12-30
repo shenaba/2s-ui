@@ -56,6 +56,15 @@ var (
 // was just imported, and returns a description of each removal.
 func stripImportedHostOptions(tx *gorm.DB) ([]string, error) {
 	var removed []string
+	// A backup cannot opt a different installation into recording destinations
+	// on disk. The history file itself is never part of the settings backup.
+	reset := tx.Model(&model.Setting{}).Where("key = ? AND value <> ?", "accessHistoryDisk", "false").Update("value", "false")
+	if reset.Error != nil {
+		return nil, reset.Error
+	}
+	if reset.RowsAffected > 0 {
+		removed = append(removed, "settings.accessHistoryDisk")
+	}
 	// clean runs strip on the JSON object held in one column of one row and
 	// stores what is left. An object with a repeated key is stored as it was read
 	// even when nothing was removed: here the last value counts, but sing-box

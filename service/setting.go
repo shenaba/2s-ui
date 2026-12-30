@@ -113,6 +113,7 @@ var defaultValueMap = map[string]string{
 	"loginBanDuration":   "15",
 	"trafficAge":         "30",
 	accessHistoryKey:     "false",
+	accessDiskKey:        "false",
 	changesLogKey:        "true",
 	changesAgeKey:        "0",
 	"statsBucketSeconds": "60",
@@ -228,7 +229,7 @@ func (s *SettingService) GetAllSetting() (*map[string]string, error) {
 			// These controls have read-time defaults and a transactional
 			// insert-on-write. A settings GET must not race a first save by
 			// seeding the old default over the new operator choice.
-			if key == changesLogKey || key == changesAgeKey || key == accessHistoryKey {
+			if key == changesLogKey || key == changesAgeKey || key == accessHistoryKey || key == accessDiskKey {
 				allSetting[key] = defaultValue
 				continue
 			}
@@ -1078,7 +1079,7 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 				return err
 			}
 		}
-		if (key == changesLogKey || key == accessHistoryKey) && obj != "true" && obj != "false" {
+		if (key == changesLogKey || key == accessHistoryKey || key == accessDiskKey) && obj != "true" && obj != "false" {
 			return common.NewErrorf("invalid %s: enter true or false", key)
 		}
 		if key == changesAgeKey {
@@ -1095,7 +1096,7 @@ func (s *SettingService) Save(tx *gorm.DB, data json.RawMessage) error {
 		// These policies are not seeded by the settings GET. Insert
 		// a missing policy in this same transaction; other settings retain
 		// their existing write behavior.
-		if write.RowsAffected == 0 && (key == changesLogKey || key == changesAgeKey || key == accessHistoryKey) {
+		if write.RowsAffected == 0 && (key == changesLogKey || key == changesAgeKey || key == accessHistoryKey || key == accessDiskKey) {
 			if err := tx.Create(&model.Setting{Key: key, Value: obj}).Error; err != nil {
 				return err
 			}

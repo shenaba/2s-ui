@@ -11,12 +11,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/shenaba/2s-ui/core"
 	"github.com/shenaba/2s-ui/database"
 	"github.com/shenaba/2s-ui/database/model"
 	"github.com/shenaba/2s-ui/internal/accesshistory"
 )
 
+const accessDiskKey = "accessHistoryDisk"
 const accessHistoryKey = "accessHistory"
 const accessRecordCapacity = 50_000
 
@@ -30,22 +30,22 @@ var (
 func refreshAccessHistory() (int, bool, error) {
 	historyPolicyMu.Lock()
 	defer historyPolicyMu.Unlock()
-	s := &SettingService{}
-	age, err := s.GetTrafficAge()
-	// Retaining traffic totals alone never opts a panel into recording
-	// individual users' destinations. Fail closed without interrupting stats.
-	enabled := false
-	if err == nil && age > 0 {
-		value, readErr := s.getString(accessHistoryKey)
-		enabled = readErr == nil && value == "true"
+	// Read all three switches in one snapshot. A transient database error
+	// pauses collection without turning it into a request to delete the file.
+	var rows []model.Setting
+	err := database.GetDB().Where("key IN ?", []string{"trafficAge", accessHistoryKey, accessDiskKey}).Find(&rows).Error
+	values := map[string]string{"trafficAge": defaultValueMap["trafficAge"]}
+	for _, row := range rows {
+		values[row.Key] = row.Value
 	}
-	localHistory.SetEnabled(enabled)
-	if enabled {
-		core.SetAccessHistory(localHistory)
-	} else {
-		core.SetAccessHistory(nil)
+	age, parseErr := strconv.Atoi(values["trafficAge"])
+	if err != nil || parseErr != nil {
+		pauseHistory()
+		return 0, false, errors.Join(err, parseErr)
 	}
-	return age, enabled, err
+	enabled := age > 0 && values[accessHistoryKey] == "true"
+	applyHistoryPolicy(enabled, values[accessDiskKey] == "true")
+	return age, enabled, nil
 }
 
 // AccessRecords queries this panel and, for the web API only, enabled nodes.
@@ -62,7 +62,7 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 		}, nil
 	}
 	if !cluster {
-		return localHistory.Query(f), nil
+		return queryHistory(f)
 	}
 
 	var nodes []*model.Node
@@ -84,7 +84,10 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 	}
 	slices.Sort(names)
 	if len(selected) == 0 {
-		result := localHistory.Query(f)
+		result, err := queryHistory(f)
+		if err != nil {
+			return accesshistory.Result{}, err
+		}
 		result.Nodes = names
 		return result, nil
 	}
@@ -103,7 +106,10 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 		Users: []string{}, Outbounds: []string{}, Unavailable: []string{},
 	}
 	if combined {
-		result = localHistory.Query(q)
+		result, err = queryHistory(q)
+		if err != nil {
+			return accesshistory.Result{}, err
+		}
 		result.Page, result.Limit = f.Page, f.Limit
 	}
 	result.Nodes = names

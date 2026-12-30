@@ -218,7 +218,9 @@ export default {
   selectHint: "Chọn…",
   controlPanel: "BẢNG ĐIỀU KHIỂN",
   access: {
-    retention: "Lưu tối đa 50.000 kết nối trong bộ nhớ trong 24 giờ, gồm tên người dùng và máy đích. Tắt tùy chọn này hoặc đặt thời gian lưu lưu lượng về 0 sẽ xóa các bản ghi.",
+    retention: "Giữ tối đa 50.000 kết nối trong 24 giờ, gồm tên người dùng và máy đích. Tắt tùy chọn này hoặc đặt thời gian lưu lưu lượng về 0 sẽ xóa các bản ghi.",
+    disk: "Giữ lịch sử sau khi khởi động lại",
+    diskHint: "Lưu bản ghi mới vào tệp SQLite riêng không mã hóa trên bảng điều khiển này (tối đa 128 MiB). Đổi cách lưu sẽ xóa bản ghi cũ.",
     disabled: "Lịch sử truy cập đang tắt",
     enableHint: "Bật lịch sử truy cập trong Cài đặt trên máy chủ chính và từng nút cần truy vấn. Thời gian lưu lịch sử lưu lượng phải ít nhất một ngày.",
     range: "Khoảng thời gian",

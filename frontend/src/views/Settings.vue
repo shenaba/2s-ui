@@ -94,6 +94,7 @@
         <input class="input mono" type="number" min="0" v-model.number="trafficAge" />
       </SRow>
       <ToggleRow v-model="accessHistory" :label="$t('ui.title.accessRecords')" :desc="$t('ui.access.retention')" />
+      <ToggleRow v-if="accessHistory" v-model="accessHistoryDisk" :label="$t('ui.access.disk')" :desc="$t('ui.access.diskHint')" />
       <ToggleRow v-model="changesLog" :label="$t('setting.changesLog')" :desc="$t('setting.changesLogHint')" />
       <SRow :label="$t('setting.changesAge')" :hint="$t('setting.changesAgeHint')">
         <input class="input mono" type="number" min="0" step="1" v-model.number="changesAge" />
@@ -506,6 +507,7 @@ const settings = ref({
   loginBanDuration: "15",
   trafficAge: "30",
   accessHistory: "false",
+  accessHistoryDisk: "false",
   changesLog: "true",
   changesAge: "0",
   timeLocation: "Asia/Tehran",
@@ -1059,7 +1061,15 @@ const webPort = computed({
 
 const accessHistory = computed({
   get: () => settings.value.accessHistory === "true",
-  set: (v: boolean) => { settings.value.accessHistory = String(v) },
+  set: (v: boolean) => {
+    settings.value.accessHistory = String(v)
+    if (!v) settings.value.accessHistoryDisk = "false"
+  },
+})
+
+const accessHistoryDisk = computed({
+  get: () => settings.value.accessHistoryDisk === "true",
+  set: (v: boolean) => { settings.value.accessHistoryDisk = String(v) },
 })
 
 const changesLog = computed({

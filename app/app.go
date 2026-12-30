@@ -101,6 +101,8 @@ func (a *APP) Start() error {
 		return err
 	}
 
+	service.StartAccessHistory()
+
 	// With traffic history switched off there must be nothing to read back or
 	// back up from the start. A build that captured trafficAge when the stats
 	// job was registered kept writing target_stats after it was set to 0, so a
@@ -238,6 +240,7 @@ func (a *APP) Stop() {
 	if err != nil {
 		logger.Warning("stop Core err:", err)
 	}
+	service.StopAccessHistory()
 }
 
 func (a *APP) initLog() {

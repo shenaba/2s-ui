@@ -169,3 +169,22 @@ func TestImportFileMasquerade(t *testing.T) {
 		})
 	}
 }
+
+func TestAccessDiskNotEnabledByImport(t *testing.T) {
+	t.Setenv("SUI_DB_FOLDER", t.TempDir())
+	if err := InitDB(config.GetDBPath()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = CloseDBForTest() })
+	db := GetDB()
+	opt := model.Setting{Key: "accessHistoryDisk", Value: "true"}
+	if err := db.Create(&opt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stripImportedHostOptions(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&opt, opt.Id).Error; err != nil || opt.Value != "false" {
+		t.Fatalf("disk opt-in survived restore: %v %v", opt.Value, err)
+	}
+}
