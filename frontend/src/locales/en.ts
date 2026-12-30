@@ -531,6 +531,16 @@ export default {
   types: {
     un: "Username",
     pw: "Password",
+    openvpn: {
+      proto: "Protocol",
+      cipher: "Cipher",
+      auth: "Auth Digest",
+      pool: "Address Pool",
+      maxClients: "Max Clients",
+      description: "Node Label",
+      descriptionPlaceholder: "Shown as Organization in the Pritunl client; falls back to the node name",
+      hint: "Clients import one subscription URL to get every node; per-client certificates are issued automatically.",
+    },
     direct: {
       overrideAddr: "Override Address",
       overridePort: "Override Port",

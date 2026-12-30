@@ -525,6 +525,16 @@ export default {
   types: {
     un: "Tên người dùng",
     pw: "Mật khẩu",
+    openvpn: {
+      proto: "Giao thức",
+      cipher: "Mã hóa",
+      auth: "Băm xác thực",
+      pool: "Dải địa chỉ",
+      maxClients: "Số máy khách tối đa",
+      description: "Mô tả node",
+      descriptionPlaceholder: "Hiển thị là Organization trong client Pritunl; để trống thì dùng tên node",
+      hint: "Nhập một URL đăng ký để nhận mọi node; chứng chỉ cho từng máy khách được cấp tự động.",
+    },
     direct: {
       overrideAddr: "Ghi đè Địa chỉ",
       overridePort: "Ghi đè Cổng",

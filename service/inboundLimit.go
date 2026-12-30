@@ -46,6 +46,7 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 	dt := time.Now().Unix()
 
 	var tags []string
+	var spent []model.Inbound
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var ids []uint
 		if err := tx.Model(model.Inbound{}).Where(depletedInboundsWhere, true).Pluck("id", &ids).Error; err != nil {
@@ -61,7 +62,6 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 			Updates(map[string]interface{}{"enable": false, "disabled_by_limit": true}).Error; err != nil {
 			return err
 		}
-		var spent []model.Inbound
 		if err := tx.Model(model.Inbound{}).Preload("Tls").Where("id IN ?", ids).Find(&spent).Error; err != nil {
 			return err
 		}
@@ -93,9 +93,11 @@ func (s *InboundService) DepleteInbounds() ([]string, error) {
 	// After the commit, as a save switching it off does (see Save): the row
 	// already says off, so a removal that fails only leaves it running until
 	// the next restart builds the config without it.
-	if corePtr != nil {
-		for _, tag := range tags {
-			removeFromCore(tag)()
+	for _, inb := range spent {
+		if isOurOpenVPN(inb.NodeId, inb.Type) {
+			removeOpenVPN(inb.Tag)
+		} else if corePtr != nil {
+			removeFromCore(inb.Tag)()
 		}
 	}
 	// After the core, too: the push is what shows the inbound as spent, and a
@@ -162,7 +164,7 @@ func (s *InboundService) ResetDueInbounds(now int64) error {
 			}
 			// RestartInbounds is a no-op with the core down. Keep a spent
 			// listener due until its port can actually be bound and checked.
-			if inb.DisabledByLimit && (corePtr == nil || !corePtr.IsRunning()) {
+			if inb.DisabledByLimit && inb.Type != "openvpn" && (corePtr == nil || !corePtr.IsRunning()) {
 				return nil
 			}
 			afterCommit = stageInboundReset(inb.Tag)
@@ -301,6 +303,9 @@ func (s *InboundService) resetInboundTraffic(tx *gorm.DB, inbound model.Inbound,
 	// its counters, schedule, links and enabled state roll back together.
 	if err := s.ClientService.UpdateLinksByInboundChange(tx, &[]model.Inbound{inbound}, hostname, inbound.Tag); err != nil {
 		return err
+	}
+	if isOurOpenVPN(inbound.NodeId, inbound.Type) {
+		return applyOpenVPN(inbound.Tag, inbound.Options)
 	}
 	return s.RestartInbounds(tx, []uint{inbound.Id})
 }

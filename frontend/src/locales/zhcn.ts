@@ -525,6 +525,16 @@ export default {
   types: {
     un: "用户名",
     pw: "密码",
+    openvpn: {
+      proto: "协议",
+      cipher: "加密",
+      auth: "认证摘要",
+      pool: "地址池",
+      maxClients: "最大客户端数",
+      description: "节点说明",
+      descriptionPlaceholder: "显示为 Pritunl 客户端里的 Organization，留空则用节点名",
+      hint: "客户端导入一个订阅链接即可获得全部节点；每个客户端的证书会自动签发。",
+    },
     direct: {
       overrideAddr: "覆盖地址",
       overridePort: "覆盖端口",

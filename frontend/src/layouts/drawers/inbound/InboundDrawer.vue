@@ -67,6 +67,7 @@
         <Snell v-if="inbound.type == inTypes.Snell" direction="in" :data="inbound" />
         <Cloudflared v-if="inbound.type == inTypes.Cloudflared" :data="inbound" />
         <TProxy v-if="inbound.type == inTypes.TProxy" :inbound="inbound" />
+        <Openvpn v-if="inbound.type == inTypes.Openvpn" :data="inbound" />
         <!-- mieru's transport is its own TCP/UDP string, not the V2Ray transport
              object this form edits; switching that on would overwrite it. -->
         <Transport v-if="Object.hasOwn(inbound, 'transport') && inbound.type != inTypes.Mieru" :data="inbound" />
@@ -186,6 +187,7 @@ import Tun from '@/components/forms/in/Tun.vue'
 import AnyTls from '@/components/forms/in/AnyTls.vue'
 import Mieru from '@/components/forms/in/Mieru.vue'
 import Cloudflared from '@/components/forms/in/Cloudflared.vue'
+import Openvpn from '@/components/forms/in/Openvpn.vue'
 import Snell from '@/components/forms/out/protocols/Snell.vue'
 import TProxy from '@/components/forms/in/TProxy.vue'
 import Transport from '@/components/forms/out/Transport.vue'
@@ -236,6 +238,7 @@ const localTypes = [
   InTypes.Redirect,
   InTypes.TProxy,
   InTypes.Cloudflared,
+  InTypes.Openvpn,
 ]
 
 const HasInData = [

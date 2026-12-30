@@ -525,6 +525,16 @@ export default {
   types: {
     un: "用戶名",
     pw: "密碼",
+    openvpn: {
+      proto: "協定",
+      cipher: "加密",
+      auth: "認證摘要",
+      pool: "位址池",
+      maxClients: "最大用戶端數",
+      description: "節點說明",
+      descriptionPlaceholder: "顯示為 Pritunl 用戶端裡的 Organization，留空則用節點名稱",
+      hint: "用戶端匯入一個訂閱連結即可取得全部節點；每個用戶端的憑證會自動簽發。",
+    },
     direct: {
       overrideAddr: "覆蓋地址",
       overridePort: "覆蓋端口",

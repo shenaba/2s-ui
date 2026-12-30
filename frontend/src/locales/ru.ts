@@ -526,6 +526,16 @@ export default {
   types: {
     un: "Имя пользователя",
     pw: "Пароль",
+    openvpn: {
+      proto: "Протокол",
+      cipher: "Шифр",
+      auth: "Дайджест",
+      pool: "Пул адресов",
+      maxClients: "Макс. клиентов",
+      description: "Описание узла",
+      descriptionPlaceholder: "Показывается как Organization в клиенте Pritunl; пустое — имя узла",
+      hint: "Клиенты импортируют одну ссылку подписки и получают все узлы; сертификаты выпускаются автоматически.",
+    },
     direct: {
       overrideAddr: "Переопределить адрес",
       overridePort: "Переопределить порт",

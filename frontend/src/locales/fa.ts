@@ -525,6 +525,16 @@ export default {
   types: {
     un: "نام کاربری",
     pw: "رمز",
+    openvpn: {
+      proto: "پروتکل",
+      cipher: "رمزنگاری",
+      auth: "خلاصه احراز",
+      pool: "استخر آدرس",
+      maxClients: "حداکثر کاربران",
+      description: "توضیح گره",
+      descriptionPlaceholder: "در کلاینت Pritunl به‌عنوان Organization نمایش داده می‌شود؛ خالی یعنی نام گره",
+      hint: "کلاینت‌ها با یک نشانی اشتراک همه گره‌ها را می‌گیرند؛ گواهی هر کلاینت خودکار صادر می‌شود.",
+    },
     direct: {
       overrideAddr: "جایگزین آدرس",
       overridePort: "جایگزین پورت",

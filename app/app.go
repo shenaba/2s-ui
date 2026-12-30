@@ -12,6 +12,7 @@ import (
 	"github.com/shenaba/2s-ui/logger"
 	"github.com/shenaba/2s-ui/service"
 	"github.com/shenaba/2s-ui/service/notify"
+	"github.com/shenaba/2s-ui/service/openvpn"
 	"github.com/shenaba/2s-ui/service/tgbot"
 	"github.com/shenaba/2s-ui/sub"
 	"github.com/shenaba/2s-ui/web"
@@ -27,6 +28,7 @@ type APP struct {
 	cronJob       *cronjob.CronJob
 	logger        *logging.Logger
 	core          *core.Core
+	openvpn       *openvpn.Manager
 }
 
 func NewApp() *APP {
@@ -65,6 +67,19 @@ func (a *APP) Init() error {
 	if err = service.MigrateRouting(); err != nil {
 		return fmt.Errorf("migrate routing: %w", err)
 	}
+
+	// OpenVPN subscription port: Pritunl force-upgrades http to https, so the
+	// sub server must speak TLS from the very first boot. Generate the
+	// self-signed pair and persist the paths when the operator has not
+	// configured any (spec §5.7). Before subServer.Start, which reads these
+	// settings — no restart needed.
+	if err = ensureSubTLS(&a.SettingService); err != nil {
+		logger.Warning("openvpn: subscription TLS setup failed: ", err)
+	}
+
+	// Install the OpenVPN driver before anything can save an inbound.
+	a.openvpn = openvpn.NewManager()
+	service.SetOpenVPNManager(a.openvpn)
 
 	// 升级上来的实例:把手填在设置里的证书路径归档成一条可管理的证书记录。
 	// 幂等,且不改设置本身,所以每次启动跑一遍是安全的。
@@ -150,6 +165,12 @@ func (a *APP) Start() error {
 		return err
 	}
 
+	// OpenVPN processes: reconcile from the database (restores every inbound
+	// after a restart, acceptance #11), then keep watching them.
+	if err = a.openvpn.Start(); err != nil {
+		logger.Warning("openvpn manager start failed: ", err)
+	}
+
 	// StartCore is a no-op while the core is out of service, so say why
 	// rather than leave the operator reading a boot log that just never
 	// mentions sing-box.
@@ -215,6 +236,7 @@ func (a *APP) Stop() {
 	// cron.Stop does not wait for in-flight jobs; every hub entry point is a
 	// safe no-op once StopHub has swapped the singleton out.
 	a.cronJob.Stop()
+	a.openvpn.Stop()
 	err := a.subServer.Stop()
 	if err != nil {
 		logger.Warning("stop Sub Server err:", err)

@@ -201,6 +201,24 @@
           <IconBtn name="trash" danger :title="$t('actions.del')" @click="extLinks.splice(i, 1)" />
         </div>
 
+        <!-- Pritunl subscription: the OpenVPN nodes, served by /sub/pritunl/.
+             Its own section on purpose — it must never mix with the
+             proxy-client subscription list. -->
+        <template v-if="pritunlSub">
+          <hr class="form-divider" />
+          <SectionLabel style="margin-bottom: 10px;">Pritunl</SectionLabel>
+          <div class="link-row" :title="$t('copyToClipboard')" @click="copyToClipboard(pritunlSub)">
+            <span class="mono link-uri" dir="ltr">{{ pritunlSub }}</span>
+            <Ico name="copy" :size="13" style="color: var(--text-3); flex: none;" />
+          </div>
+          <div v-for="n in ovpnDownloads" :key="n.node" style="margin-top: 8px;">
+            <a class="link-row" style="text-decoration: none;" :href="n.url" :download="n.node + '.ovpn'">
+              <span class="mono link-uri" dir="ltr">{{ n.node }}.ovpn</span>
+              <Ico name="download" :size="13" style="color: var(--text-3); flex: none;" />
+            </a>
+          </div>
+        </template>
+
         <hr class="form-divider" />
         <div style="display: flex; align-items: center; margin-bottom: 10px;">
           <SectionLabel>{{ $t('client.sub') }}</SectionLabel>
@@ -229,6 +247,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Data from '@/store/modules/data'
+import { useOpenvpnLinks } from '@/plugins/openvpnLinks'
 import { Client, Link, createClient, randomConfigs, shuffleConfigs, updateConfigs } from '@/types/clients'
 import { HumanReadable } from '@/plugins/utils'
 import Drawer from '@/components/ui/Drawer.vue'
@@ -262,6 +281,7 @@ const isNew = computed(() => props.id === 0)
 const tab = ref('general')
 const loading = ref(false)
 const client = ref<Client>(createClient())
+const { pritunlSub, ovpnDownloads } = useOpenvpnLinks(client)
 const clientConfig = ref<any>({})
 const extLinks = ref<Link[]>([])
 const subLinks = ref<Link[]>([])
