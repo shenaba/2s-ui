@@ -333,6 +333,15 @@ node, outbound and time filters. Times use the browser's time zone. Each row
 describes a routing decision. One connection can carry several requests and
 the destination may never respond.
 
+**Hide suspected health checks** is optional. Choose an exact domain (default
+`www.gstatic.com`). The filter hides TCP connections when the same named user
+reaches that host through different inbound tags within one second. It checks
+only matching rows, across nodes in the combined view. Combined counts cover
+the newest 2,000 matches before hiding. Selecting one node checks its full
+history and requires filter support on that node. Clear the checkbox to see
+all records again. Both APIs accept `hideHealthChecks=1&probeHost=probe.example`
+and return the visible `total` and the number of hidden rows in `hiddenHealthChecks`.
+
 Access history is off by default. Enable **Access history** in Settings on
 the master and on each node you want to query. Each enabled panel keeps up
 to 50,000 entries in memory for at most 24 hours. Turning the setting off

@@ -49,6 +49,10 @@
         </Field>
       </div>
       <div class="toolbar">
+        <label class="probe-toggle">
+          <input v-model="filters.hideHealthChecks" type="checkbox" />
+          {{ $t('ui.access.hideHealthChecks') }}
+        </label>
         <span class="timezone"><Ico name="globe" :size="14" /> <bdi>{{ zone }}</bdi></span>
         <div class="grow" />
         <Btn variant="subtle" sm @click="filters = defaults()">{{ $t('ui.reset') }}</Btn>
@@ -56,6 +60,19 @@
           <Ico name="refresh" :class="{ spinning: loading }" :size="15" /> {{ $t('ui.ipRefresh') }}
         </Btn>
       </div>
+      <Field v-if="filters.hideHealthChecks" :label="$t('ui.access.probeHost')" :hint="$t('ui.access.probeHint')" :mb="0">
+        <input
+          v-model.trim="filters.probeHost"
+          dir="ltr"
+          class="input"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          :aria-label="$t('ui.access.probeHost')"
+          :aria-invalid="!probeParams"
+          @keydown.enter.prevent="refresh()"
+        />
+      </Field>
       <div v-if="problem" class="invalid" role="alert">{{ $t(problem) }}</div>
     </div>
 
@@ -68,6 +85,9 @@
       <template v-else-if="result">
         <div class="toolbar summary" role="status">
           <strong>{{ $t('ui.access.matches', { n: result.total.toLocaleString(intlLocale()) }) }}</strong>
+          <span v-if="filters.hideHealthChecks && result.hiddenHealthChecks != null">
+            {{ $t('ui.access.hiddenHealthChecks', { n: result.hiddenHealthChecks.toLocaleString(intlLocale()) }) }}
+          </span>
           <span v-if="result.oldest">{{ $t('ui.access.oldest', { time: formatStamp(result.oldest) }) }}</span>
         </div>
         <div v-if="result.truncated || result.unavailable?.length" class="partial" role="status">
@@ -132,7 +152,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { intlLocale } from '@/locales'
 import HttpUtils from '@/plugins/httputil'
-import { isTarget, pageCount, timeBounds, type AccessPage, type Range } from '@/plugins/accessRecords'
+import { defaultProbeFilters, healthCheckParams, isTarget, pageCount, timeBounds, type AccessPage, type Range } from '@/plugins/accessRecords'
 import Btn from '@/components/ui/Btn.vue'
 import Chip from '@/components/ui/Chip.vue'
 import DateTimeInput from '@/components/ui/DateTimeInput.vue'
@@ -150,7 +170,7 @@ const formatStamp = (time: number) => new Date(time * 1000).toLocaleString(intlL
 
 const defaults = () => {
   const to = Math.floor(Date.now() / 60000) * 60
-  return { user: '', node: '', domain: '', outbound: '', range: 'day' as Range, from: to - 86400, to }
+  return { user: '', node: '', domain: '', outbound: '', ...defaultProbeFilters, range: 'day' as Range, from: to - 86400, to }
 }
 const filters = ref(defaults())
 const records = ref<HTMLElement>()
@@ -166,7 +186,12 @@ const bounds = computed(() => {
   return timeBounds(range, snapshot.value, from, to)
 })
 const invalidTarget = computed(() => !!filters.value.domain && !isTarget(filters.value.domain))
-const problem = computed(() => invalidTarget.value ? 'ui.access.invalidTarget' : !bounds.value ? 'ui.access.invalid' : '')
+const probeParams = computed(() => healthCheckParams(filters.value))
+const problem = computed(() => {
+  if (invalidTarget.value) return 'ui.access.invalidTarget'
+  if (!probeParams.value) return 'ui.access.invalidProbeHost'
+  return !bounds.value ? 'ui.access.invalid' : ''
+})
 
 let issued = 0
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -176,7 +201,7 @@ const load = async (page: number): Promise<void> => {
   const { user, domain, node, outbound } = filters.value
   const msg = await HttpUtils.get('api/accessRecords', {
     user: user || undefined, domain: domain || undefined, node: node || undefined, outbound: outbound || undefined,
-    ...bounds.value, page, limit: 50,
+    ...probeParams.value, ...bounds.value, page, limit: 50,
   })
   if (id !== issued) return
   failed.value = !msg.success || !Array.isArray(msg.obj?.items)
@@ -199,7 +224,9 @@ const refresh = (debounce = false) => {
   else load(1)
 }
 
-watch(() => ({ ...filters.value }), (next, prev) => refresh(!!next.domain && next.domain !== prev?.domain), { immediate: true })
+watch(() => ({ ...filters.value }), (next, prev) => {
+  refresh((!!next.domain && next.domain !== prev?.domain) || (next.hideHealthChecks && next.probeHost !== prev?.probeHost))
+}, { immediate: true })
 onBeforeUnmount(() => {
   ++issued
   clearTimeout(timer)
@@ -213,6 +240,8 @@ onBeforeUnmount(() => {
 .controls { grid-template-columns: 1fr 1.6fr 1fr 1fr 1.15fr; }
 .dates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .filters .field, .dates :deep(.input) { min-width: 0; }
+.probe-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: var(--text-2); }
+.probe-toggle input { accent-color: var(--brand); }
 .timezone { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
 .spinning { animation: spin 1s linear infinite; }
 .invalid { color: var(--rose); }

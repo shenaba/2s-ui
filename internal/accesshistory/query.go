@@ -23,6 +23,7 @@ type Filter struct {
 	User, Node, Domain, Outbound string
 	From, To                     int64
 	Page, Limit                  int
+	ProbeHost                    string // Empty unless the request opts into hiding likely health checks.
 }
 
 // Parse validates a request without including user-supplied values in errors.
@@ -35,6 +36,20 @@ func Parse(q url.Values) (Filter, error) {
 		if len(v) > 512 {
 			return Filter{}, errors.New("access filter too long")
 		}
+	}
+	switch q.Get("hideHealthChecks") {
+	case "", "0":
+	case "1":
+		host := q.Get("probeHost")
+		if host == "" {
+			host = "www.gstatic.com"
+		}
+		if !validProbeHost(host) {
+			return Filter{}, errors.New("invalid probeHost")
+		}
+		f.ProbeHost = strings.ToLower(host)
+	default:
+		return Filter{}, errors.New("invalid hideHealthChecks")
 	}
 	var err error
 	if v := q.Get("page"); v != "" {
@@ -66,18 +81,19 @@ func Parse(q url.Values) (Filter, error) {
 // Result includes filters available across all retained rows, independent of
 // the current page. MaxPage is set only when a cluster merge bounds navigation.
 type Result struct {
-	Disabled    bool     `json:"disabled,omitempty"`
-	Items       []Record `json:"items"`
-	Total       int      `json:"total"`
-	Page        int      `json:"page"`
-	Limit       int      `json:"limit"`
-	Users       []string `json:"users"`
-	Nodes       []string `json:"nodes"`
-	Outbounds   []string `json:"outbounds"`
-	Unavailable []string `json:"unavailable"`
-	Oldest      int64    `json:"oldest"`
-	Truncated   bool     `json:"truncated"`
-	MaxPage     int      `json:"maxPage,omitempty"`
+	Disabled           bool     `json:"disabled,omitempty"`
+	Items              []Record `json:"items"`
+	Total              int      `json:"total"`
+	Page               int      `json:"page"`
+	Limit              int      `json:"limit"`
+	Users              []string `json:"users"`
+	Nodes              []string `json:"nodes"`
+	Outbounds          []string `json:"outbounds"`
+	Unavailable        []string `json:"unavailable"`
+	Oldest             int64    `json:"oldest"`
+	Truncated          bool     `json:"truncated"`
+	HiddenHealthChecks int      `json:"hiddenHealthChecks"`
+	MaxPage            int      `json:"maxPage,omitempty"`
 }
 
 func (f Filter) matches(r *Record) bool {
@@ -132,6 +148,15 @@ func (h *History) Query(f Filter) Result {
 		Items: make([]Record, 0, min(f.Limit, len(rows))), Unavailable: []string{},
 	}
 	users, nodes, outbounds := labels{}, labels{}, labels{}
+	var probes probeIndex
+	if f.ProbeHost != "" {
+		probes = make(probeIndex)
+		for _, r := range rows {
+			if r.Time > cutoff && probeCandidate(r, f.ProbeHost) && f.matches(r) {
+				probes.add(r)
+			}
+		}
+	}
 	offset := (f.Page - 1) * f.Limit
 	for _, r := range rows {
 		if r.Time <= cutoff {
@@ -140,6 +165,10 @@ func (h *History) Query(f Filter) Result {
 		result.Oldest = r.Time
 		users[r.User], nodes[r.Node], outbounds[r.Outbound] = struct{}{}, struct{}{}, struct{}{}
 		if f.matches(r) {
+			if probes != nil && probes.hides(r, f.ProbeHost) {
+				result.HiddenHealthChecks++
+				continue
+			}
 			if result.Total >= offset && len(result.Items) < f.Limit {
 				result.Items = append(result.Items, *r)
 			}
