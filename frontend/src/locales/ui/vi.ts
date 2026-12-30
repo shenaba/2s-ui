@@ -1,5 +1,16 @@
 // Generated from design_handoff_2s_ui_console dictionaries (gen-ui-locales.mjs)
 export default {
+  epImportTitle: "Nhập cấu hình điểm cuối",
+  epImportHint: "Hỗ trợ OpenVPN .ovpn, WireGuard .conf và JSON sing-box. Xem trước trên thiết bị của bạn. Cấu hình chỉ được lưu khi tạo điểm cuối.",
+  epImportFile: "Chọn tệp cục bộ",
+  epImportPaste: "Hoặc dán cấu hình",
+  epImportPreview: "Xem trước",
+  epImportReview: "Kiểm tra",
+  epImportReadFailed: "Không thể đọc cấu hình.",
+  epImportTooLarge: "Cấu hình lớn hơn 512 KiB.",
+  epImportMissingTrust: "Máy khách TLS cần có CA hoặc dấu vân tay chứng chỉ nhúng trong cấu hình. Bạn cũng có thể chọn mẫu TLS có một trong hai mục này.",
+  epImportSupplementTLS: "Mẫu cung cấp thiết lập tin cậy và ghi đè các trường trùng khớp. Khóa kênh điều khiển đã nhập được giữ lại.",
+  epImportInlineTLS: "Điểm cuối này có thiết lập TLS nhúng. Mẫu TLS tương thích sẽ được ưu tiên nếu được chọn.",
   ruleNew: "Quy tắc định tuyến mới",
   ruleSub: "Khớp lưu lượng và xử lý",
   ruleEdit: "Quy tắc định tuyến",

@@ -1,5 +1,16 @@
 // Generated from design_handoff_2s_ui_console dictionaries (gen-ui-locales.mjs)
 export default {
+  epImportTitle: "Импорт конфигурации конечной точки",
+  epImportHint: "Поддерживаются OpenVPN .ovpn, WireGuard .conf и JSON sing-box. Предварительный просмотр выполняется локально. Данные сохраняются при создании конечной точки.",
+  epImportFile: "Выбрать локальный файл",
+  epImportPaste: "Или вставьте конфигурацию",
+  epImportPreview: "Предпросмотр",
+  epImportReview: "Проверить",
+  epImportReadFailed: "Не удалось прочитать конфигурацию.",
+  epImportTooLarge: "Размер конфигурации превышает 512 КиБ.",
+  epImportMissingTrust: "Клиенту TLS нужен встроенный сертификат центра сертификации или отпечаток сертификата. Можно выбрать шаблон TLS, содержащий один из них.",
+  epImportSupplementTLS: "Шаблон задаёт параметры доверия и заменяет совпадающие поля. Импортированный ключ канала управления сохраняется.",
+  epImportInlineTLS: "Конечная точка содержит встроенные параметры TLS. Выбранный совместимый шаблон TLS имеет приоритет.",
   ruleNew: "Новое правило маршрутизации",
   ruleSub: "Сопоставить трафик и применить действие",
   ruleEdit: "Правило маршрутизации",
