@@ -1,104 +1,142 @@
 package openvpn
 
 import (
+	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
-// Every client in the pool shares the server's own IP on the way out — that
-// is the whole point of a VPN node. Without MASQUERADE the exit packets keep
-// the 10.8.0.x source address, the replies can never come back, and the
-// tunnel is "connected" while carrying nothing: Google unreachable, ping0
-// showing the real ISP. The rule is tagged with a comment so cleanup only
-// ever touches this panel's own rules.
-func natComment(tag string) string {
-	return "sui-ovpn-" + tag
+// Stable, tag-specific interface names keep forwarding scoped to the
+// listener. Linux IFNAMSIZ leaves 15 bytes before the terminating NUL.
+func tunnelName(tag string) string {
+	sum := sha256.Sum256([]byte(tag))
+	return fmt.Sprintf("tun%x", sum[:6])
 }
 
-// natArgs is the rule body shared by the -C/-A/-D invocations.
-func natArgs(pool, iface, tag string) []string {
-	return []string{
-		"POSTROUTING", "-s", pool, "-o", iface, "-j", "MASQUERADE",
-		"-m", "comment", "--comment", natComment(tag),
-	}
-}
-
-// defaultIface is the interface that reaches the internet right now: parse
-// `ip route get` for a known public address instead of guessing eth0.
-func defaultIface() (string, error) {
-	out, err := exec.Command("ip", "route", "get", "1.1.1.1").Output()
+func runNetworkCommand(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("default route: %w", err)
+		return "", fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(out)))
 	}
-	for i, f := range strings.Fields(string(out)) {
-		if f == "dev" && i+1 < len(strings.Fields(string(out))) {
-			return strings.Fields(string(out))[i+1], nil
+	return string(out), nil
+}
+
+func defaultIface() (string, error) {
+	out, err := runNetworkCommand("ip", "route", "get", "1.1.1.1")
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(out)
+	for i, f := range fields {
+		if f == "dev" && i+1 < len(fields) {
+			return fields[i+1], nil
 		}
 	}
-	return "", fmt.Errorf("default route: no dev in %q", strings.TrimSpace(string(out)))
+	return "", fmt.Errorf("default route: no dev in %q", strings.TrimSpace(out))
 }
 
-// EnsureNAT makes forwarding work for one inbound: ip_forward on (idempotent,
-// best effort — a container without the sysctl still gets the rule), the
-// MASQUERADE rule present exactly once, and the pool permitted through the
-// FORWARD chain. That last one matters on machines whose FORWARD policy is
-// DROP (the default wherever Docker installed its own chains): MASQUERADE
-// alone leaves the tunnel "connected" while every forwarded packet dies in
-// the filter table. Safe to call on every save.
+// Never change a host-wide forwarding policy as a side effect of a save.
+// Operators may enable it on the host or in the container's sysctls.
 func EnsureNAT(tag, pool string) error {
-	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0644)
-
+	forward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(forward)) != "1" {
+		return errors.New("OpenVPN requires net.ipv4.ip_forward=1 on the Linux host")
+	}
 	iface, err := defaultIface()
 	if err != nil {
 		return err
 	}
-	args := natArgs(pool, iface, tag)
-	check := append([]string{"iptables", "-t", "nat", "-C"}, args...)
-	if err := exec.Command(check[0], check[1:]...).Run(); err != nil {
-		add := append([]string{"iptables", "-t", "nat", "-A"}, args...)
-		if out, err := exec.Command(add[0], add[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("iptables MASQUERADE: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-	}
-	return ensureForward(pool)
+	return syncFirewall(tag, pool, iface, runNetworkCommand)
 }
 
-// ensureForward inserts the pool's ACCEPT rules at the top of the FORWARD
-// chain, before anything Docker-specific can drop them. Idempotent.
-func ensureForward(pool string) error {
-	for _, dir := range []string{"-s", "-d"} {
-		args := []string{"FORWARD", dir, pool, "-j", "ACCEPT",
-			"-m", "comment", "--comment", "sui-ovpn-fwd-" + pool}
-		check := append([]string{"iptables", "-C"}, args...)
-		if err := exec.Command(check[0], check[1:]...).Run(); err == nil {
-			continue
-		}
-		add := append([]string{"iptables", "-I"}, args...)
-		if out, err := exec.Command(add[0], add[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("iptables FORWARD: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
-}
-
-// RemoveNAT drops every MASQUERADE rule this panel tagged for the inbound,
-// whatever interface or pool it was created with. Missing rules are fine.
 func RemoveNAT(tag string) error {
-	out, err := exec.Command("iptables-save", "-t", "nat").Output()
-	if err != nil {
-		return fmt.Errorf("iptables-save: %w", err)
+	return syncFirewall(tag, "", "", runNetworkCommand)
+}
+
+type firewallRule struct {
+	table, chain, action string
+	args                 []string
+}
+
+func rulesFor(tag, pool, iface string) []firewallRule {
+	if pool == "" {
+		return nil
 	}
-	marker := "--comment " + natComment(tag)
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "-A POSTROUTING ") || !strings.Contains(line, marker) {
+	tun := tunnelName(tag)
+	return []firewallRule{
+		{"nat", "POSTROUTING", "-A", []string{"-s", pool, "-o", iface, "-j", "MASQUERADE"}},
+		{"filter", "FORWARD", "-I", []string{"-i", tun, "-s", pool, "-o", iface, "-j", "ACCEPT"}},
+		{"filter", "FORWARD", "-I", []string{"-i", iface, "-o", tun, "-d", pool, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"}},
+	}
+}
+
+// The per-rule digest changes with the pool and interface. Read back the
+// exact installed arguments for deletion since iptables normalizes their
+// order. Our own comments and generated rule arguments contain no spaces.
+func syncFirewall(tag, pool, iface string, run func(string, ...string) (string, error)) error {
+	owner := "sui-ovpn-" + tunnelName(tag) + ":"
+	rules := rulesFor(tag, pool, iface)
+	wanted := make(map[string]bool, len(rules))
+	markers := make([]string, len(rules))
+	for i, r := range rules {
+		sum := sha256.Sum256([]byte(strings.Join(r.args, "\x00")))
+		markers[i] = fmt.Sprintf("%s%x", owner, sum[:8])
+		wanted[markers[i]] = true
+	}
+	var failures []error
+	for _, c := range [][2]string{{"filter", "FORWARD"}, {"nat", "POSTROUTING"}} {
+		table, chain := c[0], c[1]
+		out, err := run("iptables", "-w", "2", "-t", table, "-S", chain)
+		if err != nil {
+			failures = append(failures, err)
 			continue
 		}
-		args := append([]string{"iptables", "-t", "nat"}, strings.Split(strings.Replace(line, "-A POSTROUTING ", "-D POSTROUTING ", 1), " ")...)
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("iptables -D: %w: %s", err, strings.TrimSpace(string(out)))
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 4 || fields[0] != "-A" || fields[1] != chain {
+				continue
+			}
+			for i := 2; i+1 < len(fields); i++ {
+				if fields[i] != "--comment" {
+					continue
+				}
+				marker := strings.Trim(fields[i+1], `"`)
+				if !strings.HasPrefix(marker, owner) {
+					break
+				}
+				if wanted[marker] {
+					delete(wanted, marker)
+					break
+				}
+				fields[i+1] = marker
+				args := append([]string{"-w", "2", "-t", table, "-D"}, fields[1:]...)
+				if _, err := run("iptables", args...); err != nil {
+					failures = append(failures, err)
+				}
+				break
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	for i, r := range rules {
+		if !wanted[markers[i]] {
+			continue
+		}
+		args := append([]string{"-w", "2", "-t", r.table, r.action, r.chain, "-m", "comment", "--comment", markers[i]}, r.args...)
+		if _, err := run("iptables", args...); err != nil {
+			return err
 		}
 	}
 	return nil

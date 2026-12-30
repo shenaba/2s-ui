@@ -82,3 +82,27 @@ func TestMembershipRequiresExplicitBinding(t *testing.T) {
 		t.Fatal("a shared description granted access to an unassigned listener")
 	}
 }
+
+func TestServerUsesScopedTunnelAndPanelDB(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "panel's data")
+	t.Setenv("SUI_DB_FOLDER", dir)
+	const tag = "ovpn-test"
+	opts, err := ParseOptions(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := RenderServerConf(tag, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conf, "dev "+tunnelName(tag)+"\n") || strings.Contains(conf, "management ") {
+		t.Fatal("unexpected OpenVPN listener configuration")
+	}
+	if err := writeHookScripts(tag); err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(runDir(tag), "connect.sh"))
+	if err != nil || !strings.Contains(string(script), "export SUI_DB_FOLDER='") || !strings.Contains(string(script), `panel'\''s data`) {
+		t.Fatalf("hook did not keep the panel DB path: %s, %v", script, err)
+	}
+}

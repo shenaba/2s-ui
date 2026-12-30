@@ -2,6 +2,7 @@ package openvpn
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -86,8 +87,9 @@ func adopt(tag string) *process {
 // app start-up (service.SetOpenVPNManager) so inbound saves reach it without
 // an import cycle.
 type Manager struct {
-	mu    sync.Mutex
-	procs map[string]*process
+	mu      sync.Mutex
+	procs   map[string]*process
+	cleanup map[string]bool // failed firewall removals to retry on the next tick
 	// Crash-loop state: how many times in a row this tag's child died young,
 	// and when the last one did. Backoff caps at 30s (spec §5.3).
 	failCount map[string]int
@@ -100,6 +102,7 @@ type Manager struct {
 func NewManager() *Manager {
 	return &Manager{
 		procs:     map[string]*process{},
+		cleanup:   map[string]bool{},
 		failCount: map[string]int{},
 		lastFail:  map[string]time.Time{},
 		stop:      make(chan struct{}),
@@ -165,9 +168,10 @@ func (m *Manager) Stop() {
 	m.wg.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for tag, p := range m.procs {
-		killProcess(p)
-		delete(m.procs, tag)
+	for tag := range m.procs {
+		if err := m.removeLocked(tag); err != nil {
+			logger.Warning("openvpn: cleanup ", tag, ": ", err)
+		}
 	}
 }
 
@@ -205,11 +209,16 @@ func (m *Manager) reconcile() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for tag, p := range m.procs {
+	for tag := range m.procs {
 		if _, keep := want[tag]; !keep {
-			killProcess(p)
-			delete(m.procs, tag)
-			logger.Info("openvpn: stopped ", tag, " (inbound removed)")
+			m.cleanup[tag] = true
+		}
+	}
+	for tag := range m.cleanup {
+		if _, keep := want[tag]; !keep {
+			if err := m.removeLocked(tag); err != nil {
+				logger.Warning("openvpn: cleanup ", tag, ": ", err)
+			}
 		}
 	}
 	return nil
@@ -229,6 +238,9 @@ func (m *Manager) Apply(tag string, options json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if _, err = exec.LookPath("openvpn"); err != nil {
+		return fmt.Errorf("openvpn executable: %w", err)
+	}
 	if _, _, err = EnsureCA(); err != nil {
 		return fmt.Errorf("CA: %w", err)
 	}
@@ -246,10 +258,17 @@ func (m *Manager) Apply(tag string, options json.RawMessage) error {
 	// single client: without it a "connected" tunnel still cannot reach the
 	// internet (the exit packets keep their 10.8.0.x source address).
 	if err = EnsureNAT(tag, opts.Pool); err != nil {
+		if m.procs[tag] == nil {
+			return errors.Join(err, m.removeLocked(tag))
+		}
 		return err
 	}
+	delete(m.cleanup, tag)
 	changed, err := writeConf(tag, conf)
 	if err != nil {
+		if m.procs[tag] == nil {
+			return errors.Join(err, m.removeLocked(tag))
+		}
 		return err
 	}
 
@@ -294,7 +313,10 @@ func (m *Manager) Apply(tag string, options json.RawMessage) error {
 			return nil
 		}
 	}
-	return m.startLocked(tag, opts)
+	if err := m.startLocked(tag); err != nil {
+		return errors.Join(err, m.removeLocked(tag))
+	}
+	return nil
 }
 
 // Remove stops the process for a deleted inbound. Files stay under
@@ -303,23 +325,28 @@ func (m *Manager) Apply(tag string, options json.RawMessage) error {
 func (m *Manager) Remove(tag string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p, ok := m.procs[tag]; ok {
+	return m.removeLocked(tag)
+}
+
+func (m *Manager) removeLocked(tag string) error {
+	if p := m.procs[tag]; p != nil {
 		killProcess(p)
 		delete(m.procs, tag)
-		logger.Info("openvpn: stopped ", tag)
 	}
-	// Best effort: a leftover NAT rule for a deleted inbound is harmless but
-	// dirty, and if this fails there is no inbound row left to retry from.
+	delete(m.failCount, tag)
+	delete(m.lastFail, tag)
 	if err := RemoveNAT(tag); err != nil {
-		logger.Warning("openvpn: NAT cleanup for ", tag, " failed: ", err)
+		m.cleanup[tag] = true
+		return err
 	}
+	delete(m.cleanup, tag)
 	return nil
 }
 
 // startLocked launches one child. The caller holds m.mu. Restart attempts
 // back off exponentially up to 30s so a config openvpn refuses does not turn
 // into a fork bomb (spec §5.3).
-func (m *Manager) startLocked(tag string, opts Options) error {
+func (m *Manager) startLocked(tag string) error {
 	confPath := runDir(tag) + "/server.conf"
 
 	cmd := exec.Command("openvpn", "--config", confPath, "--writepid", pidFilePath(tag))

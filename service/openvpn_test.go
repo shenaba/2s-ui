@@ -73,3 +73,32 @@ func TestOpenVPNInboundLifecycle(t *testing.T) {
 		t.Fatalf("unexpected removals %v", v.removed)
 	}
 }
+
+func TestGroupOpenVPNAssignmentDoesNotReachCore(t *testing.T) {
+	s := maintenanceEnv(t)
+	maintenanceMode.Store(true)
+	db := database.GetDB()
+	in := model.Inbound{Type: "openvpn", Tag: "ovpn-group", Enable: true, Options: json.RawMessage(`{"listen_port":1194}`)}
+	if err := db.Create(&in).Error; err != nil {
+		t.Fatal(err)
+	}
+	c := seedLinkClient(t)
+	if err := db.Model(&c).UpdateColumn("group", "team").Error; err != nil {
+		t.Fatal(err)
+	}
+	patch := groupInbounds{Group: "team", Before: map[uint][]uint{c.Id: {}}, Add: []uint{in.Id}}
+	if _, err := s.Save("clients", "groupinbounds", mustJSONRaw(t, patch), "", "test", "panel.example.org", ""); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.Client
+	if err := db.First(&stored, c.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	var ids []uint
+	if err := json.Unmarshal(stored.Inbounds, &ids); err != nil || len(ids) != 1 || ids[0] != in.Id {
+		t.Fatalf("assigned inbounds = %s, err=%v", stored.Inbounds, err)
+	}
+	if inCoreConfig(t, s, in.Tag) {
+		t.Fatal("external OpenVPN listener included in sing-box config")
+	}
+}

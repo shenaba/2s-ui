@@ -556,7 +556,7 @@ export default {
       maxClients: "Max Clients",
       description: "Node Label",
       descriptionPlaceholder: "Shown as Organization in the Pritunl client; falls back to the node name",
-      hint: "Clients import one subscription URL to get every node; per-client certificates are issued automatically.",
+      hint: "Local inbounds require Linux, OpenVPN, iptables and IPv4 forwarding. Use HTTPS for subscriptions containing client private keys. Only assigned inbounds can serve as backups.",
     },
     direct: {
       overrideAddr: "Override Address",

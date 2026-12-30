@@ -550,7 +550,7 @@ export default {
       maxClients: "最大用戶端數",
       description: "節點說明",
       descriptionPlaceholder: "顯示為 Pritunl 用戶端裡的 Organization，留空則用節點名稱",
-      hint: "用戶端匯入一個訂閱連結即可取得全部節點；每個用戶端的憑證會自動簽發。",
+      hint: "本機入站需要 Linux、OpenVPN、iptables 和 IPv4 轉送。訂閱含用戶端私鑰，請使用 HTTPS。僅已指派的入站可作為備援線路。",
     },
     direct: {
       overrideAddr: "覆蓋地址",

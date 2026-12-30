@@ -3,13 +3,14 @@ package openvpn
 import (
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/shenaba/2s-ui/config"
 )
 
 // Options is the `options` JSON carried by an inbound row of type "openvpn".
@@ -180,17 +181,6 @@ func (o Options) TunMTUOrDefault() int {
 	return o.TunMTU
 }
 
-// MgmtPort derives the per-inbound management TCP port. It has to be unique
-// per process on the host, and stable across restarts so the panel (and later
-// the multi-node sync) can find it again: FNV-1a of the tag over a 250-port
-// window starting at 7505. A collision is theoretically possible; with the
-// handful of inbounds a panel runs, practically not.
-func MgmtPort(tag string) int {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(tag))
-	return 7505 + int(h.Sum32()%250)
-}
-
 // runDir is where one inbound's generated runtime material lives, relative to
 // the panel data directory (spec §4.2).
 func runDir(tag string) string {
@@ -228,15 +218,15 @@ func RenderServerConf(tag string, opts Options) (string, error) {
 	fmt.Fprintf(&b, "port %d\n", opts.ListenPort)
 	fmt.Fprintf(&b, "local %s\n", opts.Listen)
 	fmt.Fprintf(&b, "proto %s\n", proto)
-	fmt.Fprintf(&b, "dev %s\n", opts.Dev)
+	fmt.Fprintf(&b, "dev %s\n", tunnelName(tag))
 	b.WriteString("topology subnet\n")
 	fmt.Fprintf(&b, "server %s %s\n", base_, mask)
 	if opts.MaxClients > 0 {
 		fmt.Fprintf(&b, "max-clients %d\n", opts.MaxClients)
 	}
-	fmt.Fprintf(&b, "ca %s\n", filepath.Join(base, "ca.crt"))
-	fmt.Fprintf(&b, "cert %s\n", filepath.Join(base, "server", tag+".crt"))
-	fmt.Fprintf(&b, "key %s\n", filepath.Join(base, "server", tag+".key"))
+	fmt.Fprintf(&b, "ca %q\n", filepath.Join(base, "ca.crt"))
+	fmt.Fprintf(&b, "cert %q\n", filepath.Join(base, "server", tag+".crt"))
+	fmt.Fprintf(&b, "key %q\n", filepath.Join(base, "server", tag+".key"))
 	// Wrap the control channel in --tls-crypt. Without it the very first
 	// packet on the wire is an OpenVPN opcode followed by a plain TLS
 	// ClientHello: any DPI box fingerprints that instantly. With it the
@@ -246,7 +236,7 @@ func RenderServerConf(tag string, opts Options) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("tls-crypt key: %w", err)
 	}
-	fmt.Fprintf(&b, "tls-crypt %s\n", tcPath)
+	fmt.Fprintf(&b, "tls-crypt %q\n", tcPath)
 	b.WriteString("dh none\n")
 	// Restrict the key-exchange groups to X25519.
 	//
@@ -292,18 +282,17 @@ func RenderServerConf(tag string, opts Options) (string, error) {
 			b.WriteString("push \"register-dns\"\n")
 		}
 	}
-	fmt.Fprintf(&b, "status %s 10\n", filepath.Join(run, "status.log"))
+	fmt.Fprintf(&b, "status %q 10\n", filepath.Join(run, "status.log"))
 	b.WriteString("status-version 3\n")
-	fmt.Fprintf(&b, "management 127.0.0.1 %d\n", MgmtPort(tag))
-	fmt.Fprintf(&b, "client-config-dir %s\n", filepath.Join(run, "ccd"))
+	fmt.Fprintf(&b, "client-config-dir %q\n", filepath.Join(run, "ccd"))
 	// client-connect/-disconnect each take exactly ONE argument (OpenVPN runs
 	// the script directly, never a shell), so the tag rides in a per-inbound
 	// wrapper script and the hook's own argv gets the rest.
-	fmt.Fprintf(&b, "client-connect %s\n", filepath.Join(run, "connect.sh"))
-	fmt.Fprintf(&b, "client-disconnect %s\n", filepath.Join(run, "disconnect.sh"))
+	fmt.Fprintf(&b, "client-connect %q\n", filepath.Join(run, "connect.sh"))
+	fmt.Fprintf(&b, "client-disconnect %q\n", filepath.Join(run, "disconnect.sh"))
 	b.WriteString("script-security 2\n")
 	b.WriteString("verb 3\n")
-	fmt.Fprintf(&b, "log-append %s\n", filepath.Join(run, "openvpn.log"))
+	fmt.Fprintf(&b, "log-append %q\n", filepath.Join(run, "openvpn.log"))
 
 	// No `user nobody`: the connect hook opens the panel's SQLite database
 	// (0700, root-owned) and writes into ccd/. Running openvpn unprivileged
@@ -342,14 +331,17 @@ func writeConf(tag string, conf string) (bool, error) {
 	return true, nil
 }
 
-// writeHookScripts installs the per-inbound client-connect / client-disconnect
-// wrappers. OpenVPN passes those directives a single script path and runs it
-// directly (no shell), so the inbound tag cannot ride on the directive line —
-// it is baked into the wrapper, which execs the hook binary with the panel's
-// env plus whatever OpenVPN handed over ($1 = the env file, common_name &c.
-// already exported).
+// OpenVPN supplies the client's environment. Carry the absolute panel DB
+// location explicitly so installations using SUI_DB_FOLDER open the same DB.
 func writeHookScripts(tag string) error {
+	if !validTag(tag) {
+		return fmt.Errorf("invalid OpenVPN tag")
+	}
 	bin, err := binPath()
+	if err != nil {
+		return err
+	}
+	dbDir, err := filepath.Abs(config.GetDBFolderPath())
 	if err != nil {
 		return err
 	}
@@ -357,7 +349,8 @@ func writeHookScripts(tag string) error {
 		return err
 	}
 	for _, action := range []string{"connect", "disconnect"} {
-		script := fmt.Sprintf("#!/bin/sh\nexec '%s' openvpn-hook %s '%s' \"$@\"\n", strings.ReplaceAll(bin, "'", "'\\''"), action, tag)
+		script := fmt.Sprintf("#!/bin/sh\nexport SUI_DB_FOLDER='%s'\nexec '%s' openvpn-hook %s '%s' \"$@\"\n",
+			strings.ReplaceAll(dbDir, "'", "'\\''"), strings.ReplaceAll(bin, "'", "'\\''"), action, tag)
 		path := filepath.Join(runDir(tag), action+".sh")
 		old, err := os.ReadFile(path)
 		if err == nil && string(old) == script {

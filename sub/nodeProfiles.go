@@ -42,7 +42,7 @@ func fetchNodeProfiles(ctx context.Context, n *model.Node, subID string) (map[st
 	settingsURL := (&url.URL{Scheme: u.Scheme, Host: u.Host}).JoinPath(webPath, "apiv2/settings")
 	var settings struct {
 		Success bool
-		Obj     struct{ SubPort, SubCertFile, SubPath string }
+		Obj     struct{ SubPort, SubCertFile, SubCertMode, SubNginx, SubPath string }
 	}
 	if err := getNodeJSON(ctx, client, settingsURL.String(), n.Token, 1<<20, &settings); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
@@ -51,6 +51,11 @@ func fetchNodeProfiles(ctx context.Context, n *model.Node, subID string) (map[st
 		return nil, errors.New("node rejected settings request")
 	}
 	sub := settings.Obj
+	// Match GetFinalSubURI. A reverse proxy serves TLS on the public
+	// port, while ACME has no manually configured certificate file.
+	if sub.SubNginx == "true" {
+		sub.SubPort = "443"
+	}
 	if sub.SubPort == "" {
 		sub.SubPort = "2096"
 	}
@@ -62,7 +67,7 @@ func fetchNodeProfiles(ctx context.Context, n *model.Node, subID string) (map[st
 		sub.SubPath = "/sub/"
 	}
 	scheme := "http"
-	if sub.SubCertFile != "" {
+	if sub.SubNginx == "true" || sub.SubCertMode == "acme" || sub.SubCertFile != "" {
 		scheme = "https"
 	}
 	base := (&url.URL{Scheme: scheme, Host: net.JoinHostPort(u.Hostname(), sub.SubPort)}).JoinPath(sub.SubPath, "pritunl")
