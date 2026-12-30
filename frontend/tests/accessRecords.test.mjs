@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isTarget, pageCount, timeBounds } from '../src/plugins/accessRecords.ts'
+import { defaultProbeFilters, healthCheckParams, isTarget, pageCount, timeBounds } from '../src/plugins/accessRecords.ts'
+
+test('health checks are visible by default and disabling the filter omits the host', () => {
+  assert.deepEqual(healthCheckParams(defaultProbeFilters), {})
+  assert.deepEqual(healthCheckParams({ ...defaultProbeFilters, hideHealthChecks: true }), {
+    hideHealthChecks: '1', probeHost: 'www.gstatic.com',
+  })
+  assert.deepEqual(healthCheckParams({ hideHealthChecks: false, probeHost: 'https://example.org/private' }), {})
+})
+
+test('probe filters accept an exact DNS name and block URLs, IPs and malformed hosts', () => {
+  const params = probeHost => healthCheckParams({ hideHealthChecks: true, probeHost })
+  assert.deepEqual(params('A-1.Example'), { hideHealthChecks: '1', probeHost: 'a-1.example' })
+  const label = 'a'.repeat(63)
+  const longest = [label, label, label, 'b'.repeat(61)].join('.')
+  assert.equal(params(longest).probeHost, longest)
+  for (const host of [
+    '', 'example', 'user:pass@example.org', 'https://example.org', 'example.org/path', 'example.org:443',
+    '192.0.2.1', 'example.123', 'one..example', 'one.example.', '*.example', '-a.example', 'a-.example',
+    label + 'a.example', longest + 'a',
+  ]) {
+    assert.equal(params(host), undefined, host)
+  }
+})
 
 test('relative history ranges use the same snapshot time across pages', () => {
   const now = 1_800_000_017

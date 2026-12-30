@@ -13,6 +13,7 @@ export interface AccessPage {
   disabled?: boolean
   items: AccessRecord[]
   total: number
+  hiddenHealthChecks?: number
   page: number
   limit: number
   maxPage?: number
@@ -26,6 +27,18 @@ export interface AccessPage {
 
 const durations = { quarterHour: 900, hour: 3600, day: 86400 }
 export type Range = keyof typeof durations | 'custom'
+
+export const defaultProbeFilters = { hideHealthChecks: false, probeHost: 'www.gstatic.com' }
+
+// An exact DNS name only. Reject pasted URLs before they reach a GET request.
+export function healthCheckParams({ hideHealthChecks, probeHost }: typeof defaultProbeFilters) {
+  if (!hideHealthChecks) return {}
+  if (probeHost.length > 253) return
+  const labels = probeHost.split('.')
+  if (labels.length < 2 || !/[a-z]/i.test(labels[labels.length - 1])) return
+  if (!labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return
+  return { hideHealthChecks: '1', probeHost: probeHost.toLowerCase() }
+}
 
 export function timeBounds(range: Range, now: number, start: number, end: number) {
   if (range !== 'custom') return { from: now - durations[range], to: now }

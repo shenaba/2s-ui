@@ -198,3 +198,88 @@ func TestAccessRecordsRefusesRedirects(t *testing.T) {
 		t.Fatal("expected a redirect failure with the shared client unchanged")
 	}
 }
+
+func TestAccessRecordsClusterHealthChecks(t *testing.T) {
+	installSessionsDB(t)
+	resetAccessHistory(t)
+	if err := (&SettingService{}).saveSetting(accessHistoryKey, "true"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix() - 20
+	const host = "probe.example"
+	remote := accesshistory.New(accesshistory.MaxLimit + 10)
+	add := func(h *accesshistory.History, dt int64, tag string) {
+		h.Add(accesshistory.Record{Time: now + dt, User: "alice", Node: "local", Domain: host, Inbound: tag, Network: "tcp"})
+	}
+	add(localHistory, 10, "one")
+	add(remote, 9, "two")
+	add(remote, 7, "one")
+	add(remote, 7, "two")
+	add(remote, 4, "one")
+	add(localHistory, 2, "one")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, err := accesshistory.Parse(r.URL.Query())
+		if err != nil || r.Header.Get("Token") != "test-token" || r.URL.Path != "/apiv2/accessRecords" || q.Node != "" {
+			t.Errorf("unexpected node request: %+v, %v", q, err)
+		}
+		if q.ProbeHost == "" && (q.Page != 1 || q.Limit != accesshistory.MaxLimit) {
+			t.Errorf("expected unfiltered merge prefix: %+v", q)
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": remote.Query(q)}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	node := model.Node{Name: "peer", Token: "test-token", BaseUrl: srv.URL, WebPath: "/", Enable: true}
+	if err := database.GetDB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer invalidateNodeClient(node.Id)
+	f := accesshistory.Filter{ProbeHost: host, Page: 1, Limit: 1}
+	list := func() accesshistory.Result {
+		t.Helper()
+		got, err := (&NodeService{}).AccessRecords(f, true)
+		if err != nil || len(got.Unavailable) != 0 {
+			t.Fatalf("cluster query: %+v, %v", got, err)
+		}
+		return got
+	}
+	for i, name := range []string{"peer", "local"} {
+		f.Page = i + 1
+		if got := list(); got.Total != 2 || got.HiddenHealthChecks != 4 || got.Truncated || len(got.Items) != 1 || got.Items[0].Node != name {
+			t.Fatalf("merged page %d: %+v", f.Page, got)
+		}
+	}
+	f.Node = "peer"
+	if got := list(); got.Total != 2 || got.HiddenHealthChecks != 2 || len(got.Items) != 1 || got.Items[0].Time != now+4 {
+		t.Fatalf("single-node page: %+v", got)
+	}
+	for range accesshistory.MaxLimit {
+		add(remote, 0, "one")
+	}
+	f.Node, f.Page = "", 1
+	if got := list(); !got.Truncated || got.HiddenHealthChecks != 4 || got.Total != accesshistory.MaxLimit-4 || len(got.Items) != 1 {
+		t.Fatalf("limited cluster window: %+v", got)
+	}
+}
+
+func TestAccessRecordsLegacyPeer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := w.Write([]byte(`{"success":true,"obj":{"page":1,"limit":50,"items":[],"total":0}}`)); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	n := &model.Node{Id: 12346, BaseUrl: srv.URL, Token: "test-token"}
+	defer invalidateNodeClient(n.Id)
+	s := &NodeService{}
+	f := accesshistory.Filter{Page: 1, Limit: 50}
+	if _, err := s.nodeAccessRecords(n, f); err != nil {
+		t.Fatalf("legacy listing: %v", err)
+	}
+	f.ProbeHost = "probe.example"
+	if _, err := s.nodeAccessRecords(n, f); err == nil {
+		t.Fatal("accepted an unfiltered response to a filtered single-node query")
+	}
+}

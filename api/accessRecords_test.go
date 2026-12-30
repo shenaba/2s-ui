@@ -73,7 +73,7 @@ func TestAccessRecordsAPI(t *testing.T) {
 	}
 	session := cookies[0]
 	checkList(get(panel, session, ""))
-	for _, query := range []string{"?page=bad", "?from=bad"} {
+	for _, query := range []string{"?page=bad", "?from=bad", "?hideHealthChecks=2", "?hideHealthChecks=1&probeHost=example.com/path"} {
 		if _, msg := get(panel+query, session, ""); msg.Success || msg.Obj != nil {
 			t.Errorf("accepted malformed filter %s", query)
 		}
@@ -98,4 +98,5 @@ func TestAccessRecordsAPI(t *testing.T) {
 		}
 	}
 	checkList(get(node, nil, "node-token"))
+	checkList(get(node+"?hideHealthChecks=1&probeHost=probe.example", nil, "node-token"))
 }

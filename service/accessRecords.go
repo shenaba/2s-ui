@@ -97,6 +97,11 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 	combined := f.Node == ""
 	if combined {
 		q.Page, q.Limit = 1, min(f.Page*f.Limit, accesshistory.MaxLimit)
+		if f.ProbeHost != "" {
+			// Keep both halves of a cross-node burst, even across page
+			// boundaries. Use the same bounded window for every page.
+			q.Limit, q.ProbeHost = accesshistory.MaxLimit, ""
+		}
 	}
 	result := accesshistory.Result{
 		Page: f.Page, Limit: f.Limit, Items: []accesshistory.Record{},
@@ -118,6 +123,7 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 			result.Users = append(result.Users, part.Users...)
 			result.Outbounds = append(result.Outbounds, part.Outbounds...)
 			result.Total += part.Total
+			result.HiddenHealthChecks += part.HiddenHealthChecks
 			if result.Oldest == 0 || part.Oldest > 0 && part.Oldest < result.Oldest {
 				result.Oldest = part.Oldest
 			}
@@ -140,12 +146,15 @@ func (s *NodeService) AccessRecords(f accesshistory.Filter, cluster bool) (acces
 	slices.Sort(result.Outbounds)
 	result.Outbounds = slices.Compact(result.Outbounds)
 	if combined {
+		if f.ProbeHost != "" {
+			result.FilterMergedProbes(f.ProbeHost)
+		}
 		if result.Total > accesshistory.MaxLimit {
 			result.MaxPage = (accesshistory.MaxLimit + f.Limit - 1) / f.Limit
 			result.Truncated = true
 		}
 		start := min((f.Page-1)*f.Limit, len(result.Items))
-		result.Items = result.Items[start:]
+		result.Items = result.Items[start:min(start+f.Limit, len(result.Items))]
 	}
 	return result, nil
 }
@@ -158,6 +167,12 @@ func (s *NodeService) nodeAccessRecords(n *model.Node, f accesshistory.Filter) (
 		"page": {strconv.Itoa(f.Page)}, "limit": {strconv.Itoa(f.Limit)},
 	}
 	var part accesshistory.Result
+	if f.ProbeHost != "" {
+		q.Set("hideHealthChecks", "1")
+		q.Set("probeHost", f.ProbeHost)
+		// Older peers ignore unknown filters. Require a count even when zero.
+		part.HiddenHealthChecks = -1
+	}
 	// Keep the token and search terms on the configured panel. Do not
 	// change redirect handling for other users of this pooled transport.
 	client := *nodeHTTPClient(n)
@@ -168,7 +183,9 @@ func (s *NodeService) nodeAccessRecords(n *model.Node, f accesshistory.Filter) (
 	}
 	if err := json.Unmarshal(raw, &part); err != nil ||
 		part.Disabled || part.Page != f.Page || part.Limit != f.Limit || part.Items == nil ||
-		part.Total < len(part.Items) || part.Total > accessRecordCapacity || len(part.Items) > f.Limit {
+		part.Total < len(part.Items) || part.Total > accessRecordCapacity || len(part.Items) > f.Limit ||
+		part.HiddenHealthChecks < 0 || part.HiddenHealthChecks > accessRecordCapacity-part.Total ||
+		f.ProbeHost == "" && part.HiddenHealthChecks != 0 {
 		return accesshistory.Result{}, errors.New("unexpected access records response")
 	}
 	return part, nil
