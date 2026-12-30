@@ -24,14 +24,18 @@ import { ref, watch } from 'vue'
 import Modal from '@/components/ui/Modal.vue'
 import Btn from '@/components/ui/Btn.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   title: string
   content: string
   saveLabel?: string
   error?: string
   closeOnSave?: boolean
-}>()
+}>(), {
+  // Boolean props are cast to false when omitted, so the default has to be
+  // explicit: callers that do not opt out expect Save to close the modal.
+  closeOnSave: true,
+})
 const emit = defineEmits<{ close: []; save: [value: string] }>()
 
 function save() {
