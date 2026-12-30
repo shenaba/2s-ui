@@ -109,10 +109,28 @@ func (a *ApiService) canonicalHost(c *gin.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if host := bareHost(webDomain); host != "" {
+	if host := util.BareHost(webDomain); util.LinkHostUsable(host) {
 		return host, nil
 	}
-	return getHostname(c), nil
+	host := getHostname(c)
+	if util.LinkHostUsable(host) {
+		return host, nil
+	}
+	// Falling back to the request Host is how a panel driven over SSH or a
+	// loopback curl ended up advertising 127.0.0.1 to every client. Before
+	// accepting an unusable host, take the subscription domain — the operator
+	// configured it for exactly this purpose, and it is public by construction.
+	if subDomain, err := a.SettingService.GetSubDomain(); err == nil {
+		if alt := util.BareHost(subDomain); util.LinkHostUsable(alt) {
+			logger.Warning("links: request came from ", host, ", using the subscription domain ", alt)
+			return alt, nil
+		}
+	}
+	// Nothing usable configured. The value is returned as-is so read-only
+	// rendering still works; the save paths refuse to persist it.
+	logger.Warning("links: request came from ", host,
+		", which cannot be advertised to clients. Set the panel domain in settings")
+	return host, nil
 }
 
 func (a *ApiService) LoadPartialData(c *gin.Context, objs []string) error {

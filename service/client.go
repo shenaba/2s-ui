@@ -710,6 +710,14 @@ func (s *ClientService) updateLinksWithFixedInbounds(tx *gorm.DB, clients []*mod
 			if !ok {
 				continue
 			}
+			if inbound.Enable && !hasAddrs(inbound.Addrs) && linkHostFor(inbound, hostname) == "" {
+				for _, stored := range clientLinks {
+					if stored["type"] == "local" && stored["remark"] == inbound.Tag && util.LinkHostUsable(util.LinkHost(stored["uri"])) {
+						newClientLinks = append(newClientLinks, stored)
+					}
+				}
+				continue
+			}
 			newLinks := inboundLinks(client.Config, inbound, hostname, linkRemark(remarkPrefix, client.Remark), realityMLKEM)
 			for _, newLink := range newLinks {
 				newClientLinks = append(newClientLinks, map[string]string{
@@ -926,6 +934,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 		// created the inbound can differ from the one that added its users.
 		rememberHost := inbound.DisabledByLimit && !inbound.Enable && !hasAddrs(inbound.Addrs)
 		var linkHost string
+		keepAddress := inbound.Enable && !hasAddrs(inbound.Addrs) && linkHostFor(&inbound, hostname) == ""
 		for _, client := range clients {
 			var clientLinks []map[string]string
 			newClientLinks := []map[string]string{}
@@ -941,6 +950,9 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 			for _, clientLink := range clientLinks {
 				if clientLink["type"] != "local" || (clientLink["remark"] != inbound.Tag && clientLink["remark"] != oldTag) {
 					newClientLinks = append(newClientLinks, clientLink)
+				} else if keepAddress && util.LinkHostUsable(util.LinkHost(clientLink["uri"])) {
+					clientLink["remark"] = inbound.Tag
+					newClientLinks = append(newClientLinks, clientLink)
 				} else if rememberHost && linkHost == "" && clientLink["remark"] == inbound.Tag {
 					linkHost = util.LinkHost(clientLink["uri"])
 				}
@@ -955,7 +967,7 @@ func (s *ClientService) UpdateLinksByInboundChange(tx *gorm.DB, inbounds *[]mode
 				return err
 			}
 		}
-		if linkHost != "" && linkHost != inbound.LinkHost {
+		if util.LinkHostUsable(linkHost) && linkHost != inbound.LinkHost {
 			if err := tx.Model(&inbound).UpdateColumn("link_host", linkHost).Error; err != nil {
 				return err
 			}
@@ -1875,7 +1887,7 @@ func storedLinkHosts(tx *gorm.DB) (map[string]string, error) {
 			if link["type"] != "local" || link["remark"] == "" || hosts[link["remark"]] != "" {
 				continue
 			}
-			if host := util.LinkHost(link["uri"]); host != "" {
+			if host := util.LinkHost(link["uri"]); util.LinkHostUsable(host) {
 				hosts[link["remark"]] = host
 			}
 		}
@@ -1905,7 +1917,11 @@ func inboundLinks(config json.RawMessage, inbound *model.Inbound, hostname, rema
 	if !inbound.Enable {
 		return nil
 	}
-	links := util.LinkGenerator(config, inbound, hostname, remark)
+	host := linkHostFor(inbound, hostname)
+	if host == "" && !hasAddrs(inbound.Addrs) {
+		return nil
+	}
+	links := util.LinkGenerator(config, inbound, host, remark)
 	if realityMLKEM {
 		links = util.WithRealityMLKEM(links, inbound)
 	}

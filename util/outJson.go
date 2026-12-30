@@ -42,7 +42,25 @@ func FillOutJson(i *model.Inbound, hostname string) error {
 
 	outJson["type"] = i.Type
 	outJson["tag"] = i.Tag
-	outJson["server"] = NormalizeHost(hostname)
+	// server is a snapshot, not a rendering: whatever is written here is what
+	// every later subscription serves, until something saves the inbound again.
+	// A loopback host therefore must not be written — it is how 127.0.0.1 gets
+	// baked into live links and silently replaces an address that worked.
+	// An unusable host keeps the previous value when that one is usable, and
+	// otherwise fails the save: better an error naming the fix (set the panel
+	// domain, or reach the panel on its public address) than a link nobody can
+	// connect to.
+	server := NormalizeHost(hostname)
+	if !LinkHostUsable(server) {
+		if prev, _ := outJson["server"].(string); LinkHostUsable(prev) {
+			server = prev
+		} else {
+			return common.NewErrorf("inbound %s: cannot build shareable links from host %q "+
+				"(it is a loopback or unspecified address, so clients would dial themselves). "+
+				"Set the panel domain in settings, or open the panel on its public address, then save again", i.Tag, hostname)
+		}
+	}
+	outJson["server"] = server
 	outJson["server_port"] = (*inbound)["listen_port"]
 
 	switch i.Type {
