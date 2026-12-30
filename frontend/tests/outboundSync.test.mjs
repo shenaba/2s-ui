@@ -72,3 +72,28 @@ test('recheck the reviewed target and tag after waiting, including on retries', 
   await runSync(tasks, runner)
   assert.equal(tasks[1].state, 'stale')
 })
+
+test('WireGuard routes use only endpoint and node IDs, even when an outbound shares the ID', async () => {
+  const endpoint = {
+    id: policies[0].id, tag: 'wg', type: 'wireguard', private_key: 'private',
+    address: ['192.0.2.1/32'], peers: [{ pre_shared_key: 'secret' }],
+  }
+  const mixed = [...policies, endpoint, { ...endpoint, id: 5, type: 'warp' }]
+  assert.deepEqual(planSync([node], mixed, [endpoint.id]).map(t => t.policy), policies)
+  const tasks = planSync([node, second, { ...node, tokenSet: false }], mixed, 'wireguard')
+  assert.equal(tasks.length, 2)
+  assert.ok(tasks.every(t => t.includeRules))
+  assert.deepEqual(tasks[0].policy, { id: endpoint.id, tag: 'wg', type: 'wireguard' })
+  assert.equal(stillSelected(tasks[0], [node], policies), false)
+  assert.equal(stillSelected(tasks[0], [node], [{ ...endpoint, tag: 'renamed' }]), false)
+
+  const calls = []
+  const send = async data => {
+    calls.push(data)
+    return calls.length === 2 ? { success: false, msg: 'unsupported' } : reply(false)
+  }
+  await runSync(tasks, { ...runner, send })
+  assert.deepEqual(tasks.map(t => t.state), ['unchanged', 'failed'])
+  await runSync(tasks, { ...runner, send })
+  assert.deepEqual(calls, [1, 2, 2].map(nodeId => ({ nodeId, endpointId: endpoint.id })))
+})

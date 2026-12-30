@@ -63,6 +63,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 		a.ApiService.ReconcileNode(c)
 	case "applyOutboundToNode":
 		a.applyOutboundToNode(c)
+	case "applyWireGuardRoutesToNode":
+		a.applyWireGuardRoutesToNode(c)
 	case "excludePkgRefresh":
 		a.ApiService.RefreshExcludePkgs(c)
 	case "restartApp":

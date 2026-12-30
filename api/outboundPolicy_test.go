@@ -40,7 +40,13 @@ func TestOutboundPolicyAPI(t *testing.T) {
 	if err := json.Unmarshal([]byte(policy), &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []any{&node, &out} {
+	ep := model.Endpoint{Type: "wireguard", Tag: "wg", Options: json.RawMessage(`{"private_key":"test-secret"}`)}
+	const rules = `[{"outbound":"wg","auth_user":"client","domain":"test.example"}]`
+	const routes = `{"tag":"wg","rules":` + rules + `}`
+	if err := nodeAPI.SettingService.SetConfig(`{"route":{"rules":` + rules + `}}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []any{&node, &out, &ep} {
 		if err := database.GetDB().Create(record).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -68,6 +74,12 @@ func TestOutboundPolicyAPI(t *testing.T) {
 	}
 	const push = "/api/applyOutboundToNode"
 	const receive = "/panel/apiv2/applyOutboundPolicy"
+	const pushRoutes = "/api/applyWireGuardRoutesToNode"
+	const receiveRoutes = "/panel/apiv2/applyWireGuardRoutes"
+	wgForm := fmt.Sprintf("nodeId=%d&endpointId=%d", node.Id, ep.Id)
+	if code, _ := post(pushRoutes, "node-token", wgForm); code != http.StatusUnauthorized {
+		t.Errorf("token alone initiated WireGuard sync: HTTP %d", code)
+	}
 	form := fmt.Sprintf("nodeId=%d&outboundId=%d&includeRules=false", node.Id, out.Id)
 	if code, _ := post(push, "node-token", form); code != http.StatusUnauthorized {
 		t.Errorf("token alone reached the panel: HTTP %d", code)
@@ -89,6 +101,22 @@ func TestOutboundPolicyAPI(t *testing.T) {
 	for _, invalid := range []string{policy + " {}", `{"url":"test-secret"}`} {
 		if _, msg := post(receive, "node-token", "data="+url.QueryEscape(invalid)); msg.Success || msg.Msg != "invalid outbound policy" {
 			t.Error("accepted trailing data or unknown fields")
+		}
+	}
+	_, msg = post(pushRoutes, "", wgForm)
+	result, _ = msg.Obj.(map[string]any)
+	if !msg.Success || len(result) != 1 || result["changed"] != false {
+		t.Fatalf("WireGuard round trip failed: %+v", msg)
+	}
+	if _, msg := post(pushRoutes, "", form); msg.Success {
+		t.Error("accepted an outbound ID instead of an endpoint ID")
+	}
+	if _, msg := post(receiveRoutes, "", "data="+url.QueryEscape(routes)); msg.Success || !strings.Contains(msg.Msg, "invalid token") {
+		t.Error("session alone authorized WireGuard route changes")
+	}
+	for _, invalid := range []string{routes + " {}", policy, strings.Replace(routes, "{", `{"private_key":"test-secret",`, 1)} {
+		if _, msg := post(receiveRoutes, "node-token", "data="+url.QueryEscape(invalid)); msg.Success || msg.Msg != "invalid outbound policy" {
+			t.Error("accepted extra data or endpoint options in WireGuard routes")
 		}
 	}
 }

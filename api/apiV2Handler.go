@@ -105,6 +105,8 @@ func (a *APIv2Handler) postHandler(c *gin.Context) {
 		a.ApiService.ApplyClusterBans(c)
 	case "applyOutboundPolicy":
 		a.applyOutboundPolicy(c, username)
+	case "applyWireGuardRoutes":
+		a.applyWireGuardRoutes(c, username)
 	default:
 		jsonMsg(c, "failed", common.NewError("unknown action: ", action))
 	}

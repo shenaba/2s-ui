@@ -87,3 +87,30 @@ func TestApplyOutboundToNode(t *testing.T) {
 		t.Errorf("unexpected number of node requests: %d", calls.Load())
 	}
 }
+
+func TestWireGuardRoutesOnlySendTagAndRules(t *testing.T) {
+	_, ep := wireGuardPanel(t)
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		data := r.PostFormValue("data")
+		want := json.RawMessage(`{"tag":"wg","rules":[{"outbound":"wg","auth_user":"client","domain":"old.example"}]}`)
+		if r.Method != http.MethodPost || r.URL.Path != "/panel/apiv2/applyWireGuardRoutes" || r.Header.Get("Token") != "node-token" ||
+			len(r.PostForm) != 1 || !jsonEqual([]byte(data), want) {
+			t.Error("unexpected destination, token or WireGuard payload")
+		}
+		fmt.Fprint(w, `{"success":false,"msg":"failed: unknown action:  applyWireGuardRoutes\n"}`)
+	}))
+	defer server.Close()
+	node := model.Node{
+		Name: "target", Enable: true, BaseUrl: server.URL, WebPath: "panel", Token: "node-token",
+		CertPin: fmt.Sprintf("%x", sha256.Sum256(server.Certificate().Raw)),
+	}
+	if err := database.GetDB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	changed, err := (&NodeSyncService{}).ApplyWireGuardRoutesToNode(node.Id, ep.Id)
+	if changed || err == nil || !strings.Contains(err.Error(), "Upgrade") || calls.Load() != 1 {
+		t.Fatalf("expected old node rejection without fallback, changed=%v err=%v", changed, err)
+	}
+}

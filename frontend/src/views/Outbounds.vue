@@ -13,7 +13,7 @@
   />
   <ApplyOutboundModal
     v-if="applyTarget !== undefined"
-    :outbounds="policies"
+    :policies="policies"
     :initial-id="applyTarget"
     :nodes="enabledNodes"
     @close="applyTarget = undefined"

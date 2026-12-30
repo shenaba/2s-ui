@@ -1,8 +1,7 @@
 import type { Node } from '../types/node.ts'
-import type { Outbound } from '../types/outbounds.ts'
 
 type Target = Pick<Node, 'id' | 'name' | 'enable' | 'baseUrl' | 'webPath' | 'insecure' | 'certPin' | 'tokenSet'>
-export type Policy = Pick<Outbound, 'id' | 'tag' | 'type'>
+export type Policy = { id: number; tag: string; type: string }
 export type Task = {
   node: Target
   policy: Policy
@@ -21,11 +20,13 @@ function target(n: Target): Target {
   return { id, name, enable, baseUrl, webPath, insecure, certPin, tokenSet }
 }
 
-export function planSync(nodes: Target[], policies: Policy[], withRules: number[]): Task[] {
+export function planSync(nodes: Target[], policies: Policy[], withRules: number[] | 'wireguard'): Task[] {
+  // Endpoints and outbounds have independent IDs. Never mix the two selections.
+  const wireGuard = withRules === 'wireguard'
   return nodes.filter(canApply).flatMap(n => policies
-    .filter(p => p.type === 'http' || p.type === 'socks')
+    .filter(p => wireGuard ? p.type === 'wireguard' : p.type === 'http' || p.type === 'socks')
     .map(({ id, tag, type }): Task => ({
-      node: target(n), policy: { id, tag, type }, includeRules: withRules.includes(id), state: 'pending',
+      node: target(n), policy: { id, tag, type }, includeRules: wireGuard || withRules.includes(id), state: 'pending',
     })))
 }
 
@@ -43,7 +44,7 @@ interface Runner {
   current: (task: Task) => boolean
   stopped: () => boolean
   wait: () => Promise<void>
-  send: (data: { nodeId: number; outboundId: number; includeRules: string }) =>
+  send: (data: { nodeId: number; outboundId: number; includeRules: string } | { nodeId: number; endpointId: number }) =>
     Promise<{ success: boolean; msg: string; obj: { changed?: boolean } | null }>
 }
 
@@ -69,9 +70,10 @@ export async function runSync(tasks: Task[], runner: Runner) {
     task.error = undefined
     pause = true
     try {
-      const reply = await runner.send({
-        nodeId: task.node.id, outboundId: task.policy.id, includeRules: String(task.includeRules),
-      })
+      const nodeId = task.node.id
+      const reply = await runner.send(task.policy.type === 'wireguard'
+        ? { nodeId, endpointId: task.policy.id }
+        : { nodeId, outboundId: task.policy.id, includeRules: String(task.includeRules) })
       if (reply.success && typeof reply.obj?.changed === 'boolean') {
         pause = reply.obj.changed
         task.state = pause ? 'changed' : 'unchanged'
