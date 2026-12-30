@@ -335,13 +335,26 @@ the destination may never respond.
 
 Access history is off by default. Enable **Access history** in Settings on
 the master and on each node you want to query. Each enabled panel keeps up
-to 50,000 entries in memory for at most 24 hours. Turning the setting off
+to 50,000 entries for at most 24 hours. Turning the setting off
 clears these entries without changing traffic totals.
-Restarting the panel clears its entries. Setting traffic history retention to
+By default a restart clears the in-memory history. Setting traffic retention to
 zero clears and disables collection on that node. Setting it to zero on the
 master also stops cluster queries. The history stores domain names or masked
 destination IP prefixes (/24 or /48), timestamps, user and route labels and
 transport. It omits client IPs, URL paths and payloads.
+
+To retain new records across restarts, enable **Keep history across restarts**
+on each panel separately. This starts an empty SQLite history. Switching back
+to memory removes the file. The panel stores the unencrypted file next to
+its database as `s-ui.db.access.sqlite` (0600 on Unix). The main file has a
+128 MiB limit. Allow extra space for a temporary rollback journal. Panel
+exports omit this file. Re-enable disk history after a database import.
+
+Only the latest 1,024 pending records are buffered for the writer. It flushes
+once a second, on queries and on a graceful stop. A crash can lose the last
+batch. A full queue or failed write can leave gaps, indicated by the partial
+results warning. Expired records are filtered at read time and removed during
+startup and periodic cleanup. Files on a stopped panel remain until it runs again.
 
 The master marks unavailable or older nodes and shows the remaining results.
 The combined view pages through the newest 2,000 matches. Narrow the filters or

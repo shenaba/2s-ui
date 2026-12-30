@@ -11,12 +11,14 @@ import (
 )
 
 // Protected by historyPolicyMu. The core only sees a bounded memory queue.
-var historyDisk *accesshistory.Disk
-var historyStopped bool
-var historyImporting bool
-var historyNeedsCleanup bool
-var historyPurgeFailed bool
-var historyOpenFailed bool
+var storagePolicy struct {
+	disk         *accesshistory.Disk
+	stopped      bool
+	importing    bool
+	needsCleanup bool // check once at startup and after closing a disk store
+	mustPurge    bool // never reopen data left by an opt-out or a previous installation
+	unavailable  bool
+}
 
 func historyPath() string { return config.GetDBPath() + ".access.sqlite" }
 
@@ -25,9 +27,9 @@ func historyPath() string { return config.GetDBPath() + ".access.sqlite" }
 func StartAccessHistory() {
 	historyPolicyMu.Lock()
 	defer historyPolicyMu.Unlock()
-	historyStopped = false
-	historyNeedsCleanup = true
-	historyImporting = database.PendingImport()
+	storagePolicy.stopped = false
+	storagePolicy.needsCleanup = true
+	storagePolicy.importing = database.PendingImport()
 }
 
 // StopAccessHistory drains outstanding records and prevents an in-flight
@@ -35,7 +37,7 @@ func StartAccessHistory() {
 func StopAccessHistory() {
 	historyPolicyMu.Lock()
 	defer historyPolicyMu.Unlock()
-	historyStopped = true
+	storagePolicy.stopped = true
 	pauseHistory()
 }
 
@@ -46,49 +48,49 @@ func pauseHistory() {
 }
 
 func closeHistoryDisk() {
-	if historyDisk != nil {
-		if err := historyDisk.Close(); err != nil {
+	if storagePolicy.disk != nil {
+		if err := storagePolicy.disk.Close(); err != nil {
 			logger.Warning("closing access history failed: ", err)
 		}
-		historyDisk = nil
-		historyNeedsCleanup = true
+		storagePolicy.disk = nil
+		storagePolicy.needsCleanup = true
 	}
 }
 
 func purgeHistoryFile() {
 	if err := accesshistory.RemoveDisk(historyPath()); err != nil {
-		historyPurgeFailed = true
+		storagePolicy.mustPurge = true
 		logger.Warning("removing access history failed: ", err)
 		return
 	}
-	historyPurgeFailed = false
-	historyNeedsCleanup = false
+	storagePolicy.mustPurge = false
+	storagePolicy.needsCleanup = false
 }
 
 // Only newly routed connections go to disk. Switching storage never copies
 // previously collected in-memory destinations to a more durable medium.
 func applyHistoryPolicy(enabled, persist bool) {
-	if historyStopped {
+	if storagePolicy.stopped {
 		return
 	}
-	if historyImporting {
+	if storagePolicy.importing {
 		// Until activation succeeds the old database may still be restored.
 		// Do not let the candidate panel read or purge the old destinations.
 		if database.PendingImport() {
 			return
 		}
-		historyImporting = false
-		historyPurgeFailed = true
+		storagePolicy.importing = false
+		storagePolicy.mustPurge = true
 	}
-	historyOpenFailed = false
+	storagePolicy.unavailable = false
 	localHistory.SetEnabled(enabled && !persist)
 	if enabled && persist {
-		if historyDisk == nil {
+		if storagePolicy.disk == nil {
 			core.SetAccessHistory(nil)
-			if historyPurgeFailed {
+			if storagePolicy.mustPurge {
 				purgeHistoryFile()
-				if historyPurgeFailed {
-					historyOpenFailed = true
+				if storagePolicy.mustPurge {
+					storagePolicy.unavailable = true
 					return
 				}
 			}
@@ -96,14 +98,14 @@ func applyHistoryPolicy(enabled, persist bool) {
 				logger.Warning("writing access history failed: ", err)
 			})
 			if err != nil {
-				historyOpenFailed = true
-				historyNeedsCleanup = true
+				storagePolicy.unavailable = true
+				storagePolicy.needsCleanup = true
 				logger.Warning("opening access history failed: ", err)
 				return
 			}
-			historyDisk = disk
+			storagePolicy.disk = disk
 		}
-		core.SetAccessHistory(historyDisk.Queue)
+		core.SetAccessHistory(storagePolicy.disk.Queue)
 		return
 	}
 	if enabled {
@@ -112,14 +114,14 @@ func applyHistoryPolicy(enabled, persist bool) {
 		core.SetAccessHistory(nil)
 	}
 	closeHistoryDisk()
-	if historyNeedsCleanup {
+	if storagePolicy.needsCleanup {
 		purgeHistoryFile()
 	}
 }
 
 func queryHistory(f accesshistory.Filter) (accesshistory.Result, error) {
 	historyPolicyMu.Lock()
-	disk, failed := historyDisk, historyOpenFailed
+	disk, failed := storagePolicy.disk, storagePolicy.unavailable
 	historyPolicyMu.Unlock()
 	if failed {
 		return accesshistory.Result{}, errors.New("access history unavailable")

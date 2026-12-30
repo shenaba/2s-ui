@@ -74,7 +74,7 @@ func OpenDisk(path string, limit int, report func(error)) (*Disk, error) {
 				d.mu.Lock()
 				err := d.flush(false)
 				d.mu.Unlock()
-				if err != nil {
+				if err != nil && report != nil {
 					report(err)
 				}
 			}
@@ -242,7 +242,8 @@ func (d *Disk) Close() error {
 	<-d.done
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return errors.Join(d.flush(true), d.db.Close())
+	err := d.flush(true)
+	return errors.Join(err, d.db.Close())
 }
 
 // RemoveDisk runs only after Close. Remove SQLite companions left by a crash.
