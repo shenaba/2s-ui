@@ -11,8 +11,9 @@ require (
 	github.com/gin-contrib/sessions v1.1.7
 	github.com/gin-gonic/gin v1.13.0
 	github.com/go-chi/chi/v5 v5.5.0
-	github.com/go-telegram/bot v1.32.0
+	github.com/go-telegram/bot v1.33.0
 	github.com/gofrs/uuid/v5 v5.5.1
+	github.com/miekg/dns v1.1.73
 	github.com/op/go-logging v0.0.0-20160315200505-970db520ece7
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/refraction-networking/utls v1.8.2
@@ -120,7 +121,6 @@ require (
 	github.com/mdlayher/socket v0.6.0 // indirect
 	github.com/metacubex/utls v1.9.0-alpha.1 // indirect
 	github.com/mholt/acmez/v3 v3.1.7 // indirect
-	github.com/miekg/dns v1.1.73 // indirect
 	github.com/mitchellh/go-ps v1.0.0 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
