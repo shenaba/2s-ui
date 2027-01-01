@@ -11,7 +11,7 @@
     "lint": "eslint . --fix"
   },
   "dependencies": {
-    "@fontsource/jetbrains-mono": "^6.0.0",
+    "@fontsource/jetbrains-mono": "^6.0.1",
     "@fontsource/manrope": "^6.0.0",
     "@vue/devtools-api": "^8.2.1",
     "axios": "^1.23.0",
@@ -21,7 +21,7 @@
     "pinia": "^4.1.1",
     "qrcode.vue": "^3.11.1",
     "vue": "^3.5.48",
-    "vue-i18n": "^11.7.2",
+    "vue-i18n": "^11.7.3",
     "vue-router": "^5.7.7",
     "vue3-persian-datetime-picker": "^1.2.2",
     "yaml": "^2.9.1"
