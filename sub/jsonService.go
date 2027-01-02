@@ -244,6 +244,10 @@ func (j *JsonService) getOutboundsWith(clientConfig json.RawMessage, inbounds []
 			util.NormalizeTlsServerName(outTlsBase)
 			if opts.clashCertificatePin {
 				restoreClashCertificateFingerprint(outTlsBase, inData.Tls)
+			} else {
+				// A leaf pin kept in the snapshot for links and Clash is not a
+				// sing-box field; its SPKI pin stays in certificate_public_key_sha256.
+				delete(outTlsBase, util.ClashCertificateFingerprintKey)
 			}
 		}
 		// Stored out_json may also predate dropping uTLS from QUIC protocols,
