@@ -265,8 +265,53 @@ func addTls(out *map[string]interface{}, tls *model.Tls) {
 	for _, field := range endpointOnlyTlsFields {
 		delete(tlsConfig, field)
 	}
+	// Links and the Clash export pin a leaf certificate by its SHA-256 hex,
+	// while sing-box's client config pins the SPKI. Keep the leaf pin in the
+	// snapshot too: a node replica has no local TLS row (and so no server
+	// certificate) to derive it from, and its link generation reads pinSHA256
+	// directly. The sing-box JSON export strips this Clash/link-only field.
+	delete(tlsConfig, ClashCertificateFingerprintKey)
+	if tlsConfig["certificate_public_key_sha256"] != nil {
+		if pin := CertSha256Hex(CertPEMFromTLS(tlsServer)); pin != "" {
+			tlsConfig[ClashCertificateFingerprintKey] = pin
+		}
+	}
 
 	(*out)["tls"] = tlsConfig
+}
+
+// WithTLSLinkPin adds the leaf certificate pin to an out_json snapshot whose
+// client TLS pins the server's public key. Older snapshots only carry
+// certificate_public_key_sha256, which link builders and Clash cannot turn into
+// a leaf fingerprint on a node replica (the replica has no local TLS row or
+// server certificate). Full inbound reads use this so a master adopting or
+// refreshing a replica still receives the pin.
+func WithTLSLinkPin(outJson json.RawMessage, tls *model.Tls) json.RawMessage {
+	if tls == nil || len(outJson) == 0 {
+		return outJson
+	}
+	var out map[string]interface{}
+	if json.Unmarshal(outJson, &out) != nil {
+		return outJson
+	}
+	tlsConfig, _ := out["tls"].(map[string]interface{})
+	if tlsConfig == nil || tlsConfig["certificate_public_key_sha256"] == nil {
+		return outJson
+	}
+	var tlsServer map[string]interface{}
+	if json.Unmarshal(tls.Server, &tlsServer) != nil {
+		return outJson
+	}
+	pin := CertSha256Hex(CertPEMFromTLS(tlsServer))
+	if pin == "" || tlsConfig[ClashCertificateFingerprintKey] == pin {
+		return outJson
+	}
+	tlsConfig[ClashCertificateFingerprintKey] = pin
+	raw, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return outJson
+	}
+	return raw
 }
 
 // naiveUnsupportedTls are the TLS fields sing-box's naive outbound refuses to

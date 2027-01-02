@@ -37,11 +37,14 @@ func (s *InboundService) getById(ids string) (*[]map[string]interface{}, error) 
 	var inbound []model.Inbound
 	var result []map[string]interface{}
 	db := database.GetDB()
-	err := db.Model(model.Inbound{}).Where("id in ?", strings.Split(ids, ",")).Scan(&inbound).Error
+	err := db.Model(model.Inbound{}).Preload("Tls").Where("id in ?", strings.Split(ids, ",")).Find(&inbound).Error
 	if err != nil {
 		return nil, err
 	}
 	for _, inb := range inbound {
+		if inb.NodeId == nil && inb.TlsId > 0 && inb.Tls != nil {
+			inb.OutJson = util.WithTLSLinkPin(inb.OutJson, inb.Tls)
+		}
 		inbData, err := inb.MarshalFull()
 		if err != nil {
 			return nil, err
@@ -62,13 +65,14 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 	for _, inbound := range inbounds {
 		var restFields map[string]json.RawMessage
 		inbData := map[string]interface{}{
-			"id":        inbound.Id,
-			"type":      inbound.Type,
-			"tag":       inbound.Tag,
-			"enable":    inbound.Enable,
-			"volume":    inbound.Volume,
-			"nextReset": inbound.NextReset,
-			"tls_id":    inbound.TlsId,
+			"id":          inbound.Id,
+			"type":        inbound.Type,
+			"tag":         inbound.Tag,
+			"enable":      inbound.Enable,
+			"volume":      inbound.Volume,
+			"nextReset":   inbound.NextReset,
+			"tls_id":      inbound.TlsId,
+			"tls_enabled": inboundListTLSEnabled(inbound),
 			// A master adopting from this panel keys its replicas on it.
 			"panel_uid": inbound.PanelUid,
 		}
@@ -102,6 +106,25 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 		data = append(data, inbData)
 	}
 	return &data, nil
+}
+
+// inboundListTLSEnabled reports whether the list card should show TLS as on.
+// Local inbounds reference a TLS template directly; replicas drop that local
+// foreign key at adoption, so their node-side TLS state comes from the client
+// snapshot in out_json.
+func inboundListTLSEnabled(inbound model.Inbound) bool {
+	if inbound.TlsId > 0 {
+		return true
+	}
+	if inbound.NodeId == nil {
+		return false
+	}
+	var out map[string]interface{}
+	if json.Unmarshal(inbound.OutJson, &out) != nil {
+		return false
+	}
+	tls, _ := out["tls"].(map[string]interface{})
+	return util.AsBool(tls["enabled"])
 }
 
 func (s *InboundService) FromIds(ids []uint) ([]*model.Inbound, error) {

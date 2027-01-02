@@ -106,6 +106,8 @@ interface InboundBasics extends Listen {
   up?: number
   down?: number
   tls_id: number
+  // List projection: replicas have tls_id 0 but carry their node-side TLS state here.
+  tls_enabled?: boolean
   // Set when this inbound is a read-only replica of one living on a node.
   node_id?: number
   addrs?: Addr[]

@@ -61,7 +61,7 @@
           </div>
           <div>
             <div class="m-k">{{ $t('ui.tlsLbl') }}</div>
-            <Chip v-if="item.tls_id > 0" color="emerald">{{ $t('ui.enabled') }}</Chip>
+            <Chip v-if="inboundTlsEnabled(item)" color="emerald">{{ $t('ui.enabled') }}</Chip>
             <div v-else class="m-v">{{ $t('ui.off') }}</div>
           </div>
           <div>
@@ -108,6 +108,7 @@ import { useI18n } from 'vue-i18n'
 import { intlLocale } from '@/locales'
 import Data from '@/store/modules/data'
 import { createInbound, followListenPort } from '@/types/inbounds'
+import { inboundTlsEnabled } from './inboundStatus'
 import RandomUtil from '@/plugins/randomUtil'
 import { protoColor } from '@/plugins/colors'
 import { HumanReadable } from '@/plugins/utils'
@@ -155,7 +156,7 @@ const filterOptions = computed((): [string | number, string][] => {
 const rows = computed((): any[] =>
   inbounds.value.filter((i: any) => {
     if (filter.value === 'local') return !i.node_id
-    if (filter.value === 'tls') return i.tls_id > 0
+    if (filter.value === 'tls') return inboundTlsEnabled(i)
     if (filter.value === 'online') return isOnline(i.tag)
     if (typeof filter.value === 'string' && filter.value.startsWith('node:')) {
       return String(i.node_id) === filter.value.slice(5)
